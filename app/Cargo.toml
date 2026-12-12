@@ -1,0 +1,24 @@
+[package]
+name = "almanach"
+version = "0.21.2"
+edition = "2021"
+description = "Almanach - tableau de bord local pour Farming Simulator 25"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.18"
+earcutr = "0.4"
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+# Linux : seulement pour compiler et lancer les tests sur le VPS (la vraie cible est Windows)
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "x11"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

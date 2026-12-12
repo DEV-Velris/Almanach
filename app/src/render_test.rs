@@ -1,0 +1,517 @@
+//! Rendu logiciel d'un écran egui vers un PNG, pour les tests seulement : permet de VOIR l'interface sur le VPS (pas de GPU ni de fenêtre).
+//! Le pipeline est celui d'egui : `Context::run_ui` -> formes -> `tessellate` -> triangles, que l'on rastérise ici (couleurs prémultipliées,
+//! mélange en espace gamma comme egui_glow, texture de police et images via les deltas de textures, mipmaps pour les grandes images).
+//! Sert à contrôler visuellement les écrans ; aucun code de production n'en dépend.
+use eframe::egui::{self, epaint::Primitive, TextureId};
+use std::collections::HashMap;
+
+struct Tex {
+    nearest: bool,
+    /// niveaux de mipmap : (largeur, hauteur, pixels RGBA prémultipliés)
+    mips: Vec<(usize, usize, Vec<[u8; 4]>)>,
+}
+
+pub struct Frame {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<[u8; 4]>,
+}
+
+impl Frame {
+    pub fn save(&self, path: &std::path::Path) {
+        let file = std::fs::File::create(path).expect("png");
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.w as u32, self.h as u32);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().expect("png header");
+        let mut data = Vec::with_capacity(self.w * self.h * 3);
+        for p in &self.px {
+            data.extend_from_slice(&p[..3]);
+        }
+        w.write_image_data(&data).expect("png data");
+    }
+
+    /// Recadrage (x, y, largeur, hauteur) pour zoomer sur une zone.
+    pub fn crop(&self, x: usize, y: usize, w: usize, h: usize) -> Frame {
+        let (w, h) = (w.min(self.w - x), h.min(self.h - y));
+        let mut px = Vec::with_capacity(w * h);
+        for j in 0..h {
+            px.extend_from_slice(&self.px[(y + j) * self.w + x..(y + j) * self.w + x + w]);
+        }
+        Frame { w, h, px }
+    }
+}
+
+fn build_mips(w: usize, h: usize, base: Vec<[u8; 4]>) -> Vec<(usize, usize, Vec<[u8; 4]>)> {
+    let mut mips = vec![(w, h, base)];
+    while mips.last().map(|m| m.0 > 8 && m.1 > 8).unwrap_or(false) {
+        let (pw, ph, prev) = mips.last().unwrap();
+        let (nw, nh) = (pw / 2, ph / 2);
+        let mut out = vec![[0u8; 4]; nw * nh];
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut acc = [0u32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let p = prev[(2 * y + dy) * pw + 2 * x + dx];
+                    for c in 0..4 {
+                        acc[c] += p[c] as u32;
+                    }
+                }
+                out[y * nw + x] = [(acc[0] / 4) as u8, (acc[1] / 4) as u8, (acc[2] / 4) as u8, (acc[3] / 4) as u8];
+            }
+        }
+        mips.push((nw, nh, out));
+    }
+    mips
+}
+
+fn sample(t: &Tex, level: usize, u: f32, v: f32) -> [f32; 4] {
+    let (w, h, px) = &t.mips[level.min(t.mips.len() - 1)];
+    let (fx, fy) = (u * *w as f32 - 0.5, v * *h as f32 - 0.5);
+    let at = |x: i64, y: i64| -> [f32; 4] {
+        let p = px[(y.clamp(0, *h as i64 - 1) as usize) * w + x.clamp(0, *w as i64 - 1) as usize];
+        [p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32]
+    };
+    if t.nearest {
+        return at((fx + 0.5).floor() as i64, (fy + 0.5).floor() as i64);
+    }
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let (tx, ty) = (fx - x0, fy - y0);
+    let (a, b, c, d) = (at(x0 as i64, y0 as i64), at(x0 as i64 + 1, y0 as i64), at(x0 as i64, y0 as i64 + 1), at(x0 as i64 + 1, y0 as i64 + 1));
+    let mut out = [0.0; 4];
+    for k in 0..4 {
+        out[k] = (a[k] * (1.0 - tx) + b[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty;
+    }
+    out
+}
+
+/// Rend `ui_fn` dans une fenêtre de `size` points (échelle 1). `passes` images sont calculées : les premières servent à la mise en page
+/// d'egui et au chargement des polices ; la dernière est dessinée. `setup` configure le contexte (thème, polices).
+pub fn render(size: (f32, f32), passes: usize, setup: impl Fn(&egui::Context), mut ui_fn: impl FnMut(&mut egui::Ui)) -> Frame {
+    let ctx = egui::Context::default();
+    setup(&ctx);
+    let mut textures: HashMap<TextureId, Tex> = HashMap::new();
+    let mut last: Option<(Vec<egui::ClippedPrimitive>, f32)> = None;
+    for pass in 0..passes.max(1) {
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1)));
+        input.time = Some(pass as f64 * 0.1);
+        let out = ctx.run_ui(input, |ui| ui_fn(ui));
+        for (id, deltas) in out.textures_delta.set.clone() {
+            for d in deltas {
+                let egui::ImageData::Color(img) = &d.image;
+                let [iw, ih] = img.size();
+                let px: Vec<[u8; 4]> = img.pixels().iter().map(|c| c.to_array()).collect();
+                match d.pos {
+                    None => {
+                        let nearest = d.options.magnification == egui::TextureFilter::Nearest;
+                        textures.insert(id, Tex { nearest, mips: build_mips(iw, ih, px) });
+                    }
+                    Some([px0, py0]) => {
+                        if let Some(t) = textures.get_mut(&id) {
+                            let base = &mut t.mips[0];
+                            let bw = base.0;
+                            for y in 0..ih {
+                                for x in 0..iw {
+                                    base.2[(py0 + y) * bw + px0 + x] = px[y * iw + x];
+                                }
+                            }
+                            let (w, h, b) = (base.0, base.1, base.2.clone());
+                            t.mips = build_mips(w, h, b);
+                        }
+                    }
+                }
+            }
+        }
+        let ppp = out.pixels_per_point;
+        let prims = ctx.tessellate(out.shapes, ppp);
+        last = Some((prims, ppp));
+    }
+    let (prims, ppp) = last.unwrap();
+    let (w, h) = ((size.0 * ppp) as usize, (size.1 * ppp) as usize);
+    let bg = crate::theme::BG;
+    let mut fb = vec![[bg.r(), bg.g(), bg.b(), 255u8]; w * h];
+    for cp in &prims {
+        let Primitive::Mesh(mesh) = &cp.primitive else { continue };
+        let Some(tex) = textures.get(&mesh.texture_id) else { continue };
+        let clip = (
+            (cp.clip_rect.min.x * ppp).floor().max(0.0) as usize,
+            (cp.clip_rect.min.y * ppp).floor().max(0.0) as usize,
+            ((cp.clip_rect.max.x * ppp).ceil() as usize).min(w),
+            ((cp.clip_rect.max.y * ppp).ceil() as usize).min(h),
+        );
+        for tri in mesh.indices.chunks_exact(3) {
+            let (a, b, c) = (mesh.vertices[tri[0] as usize], mesh.vertices[tri[1] as usize], mesh.vertices[tri[2] as usize]);
+            let p = |v: &egui::epaint::Vertex| (v.pos.x * ppp, v.pos.y * ppp);
+            let ((ax, ay), (bx, by), (cx, cy)) = (p(&a), p(&b), p(&c));
+            let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            // niveau de mipmap d'après le rapport texels / pixels du triangle
+            let (tw, th) = (tex.mips[0].0 as f32, tex.mips[0].1 as f32);
+            let uv_area = ((b.uv.x - a.uv.x) * (c.uv.y - a.uv.y) - (b.uv.y - a.uv.y) * (c.uv.x - a.uv.x)).abs() * tw * th;
+            let ratio = (uv_area / area.abs()).max(1.0).sqrt();
+            let level = ratio.log2().floor().max(0.0) as usize;
+            let (minx, maxx) = (ax.min(bx).min(cx).floor().max(clip.0 as f32) as usize, (ax.max(bx).max(cx).ceil() as usize).min(clip.2));
+            let (miny, maxy) = (ay.min(by).min(cy).floor().max(clip.1 as f32) as usize, (ay.max(by).max(cy).ceil() as usize).min(clip.3));
+            let inv = 1.0 / area;
+            for y in miny..maxy {
+                for x in minx..maxx {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * inv;
+                    let w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * inv;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                        continue;
+                    }
+                    let u = w0 * a.uv.x + w1 * b.uv.x + w2 * c.uv.x;
+                    let v = w0 * a.uv.y + w1 * b.uv.y + w2 * c.uv.y;
+                    let t = sample(tex, level, u, v);
+                    let col = |k: usize| w0 * a.color.to_array()[k] as f32 + w1 * b.color.to_array()[k] as f32 + w2 * c.color.to_array()[k] as f32;
+                    let src: [f32; 4] = [col(0) * t[0] / 255.0, col(1) * t[1] / 255.0, col(2) * t[2] / 255.0, col(3) * t[3] / 255.0];
+                    let d = &mut fb[y * w + x];
+                    let inv_a = 1.0 - src[3] / 255.0;
+                    for k in 0..3 {
+                        d[k] = (src[k] + d[k] as f32 * inv_a).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+    }
+    Frame { w, h, px: fb }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::{Shared, Snapshot};
+    use crate::pages::map::{self, MapState};
+    use crate::settings::{Lang, Settings};
+    use std::sync::{Arc, RwLock};
+
+    fn snapshot() -> Option<Shared> {
+        let dir = std::env::var_os("ALMANACH_TEST_DATA")?;
+        let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
+        crate::data::poll_once(&std::path::PathBuf::from(dir), &snap);
+        Some(snap)
+    }
+
+    fn out_dir() -> std::path::PathBuf {
+        let d = std::env::var_os("ALMANACH_RENDER_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("almanach_render"));
+        std::fs::create_dir_all(&d).ok();
+        d
+    }
+
+    /// Écran Carte tel que dans l'application (panneau central, marges) : une image par état demandé.
+    fn map_frame(snap: &Shared, st: &mut MapState, size: (f32, f32)) -> Frame {
+        let guard = snap.read().unwrap();
+        let settings = Settings::default();
+        render(
+            size,
+            4,
+            |ctx| {
+                crate::theme::apply(ctx);
+                crate::icons::install(ctx);
+            },
+            |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        let _ = map::show(ui, &guard, Lang::Fr, &settings, &[], st);
+                    });
+                });
+            },
+        )
+    }
+
+    #[test]
+    fn render_map_pages() {
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let names = ["crops", "growth", "soil", "points", "lands", "todo", "pf_soil", "pf_ph", "pf_n", "pf_yield", "pf_seed"];
+        for (n, name) in names.iter().enumerate() {
+            let mut st = MapState::default();
+            // pages : 0 cultures, 1 croissance, 2 sol, 3 points, 4 terres, 5 à faire, 6 PF (sous-pages 0 sol, 1 pH, 2 azote, 3 rendement, 4 taux de semis)
+            st.page = n.min(6);
+            st.pf_sub = if n >= 6 { n - 6 } else { 0 };
+            if n == 4 {
+                st.selected = Some((crate::pages::map::Kind::Field, "14".into())); // un champ sélectionné pour la page Terres
+            }
+            // 2 images : la première laisse le panneau choisir le mode, la seconde le rend avec le bon mode
+            let _ = map_frame(&snap, &mut st, (1500.0, 900.0));
+            st.release_texture(); // le fond appartient au contexte de la 1re image : le recharger dans le 2e
+            let f = map_frame(&snap, &mut st, (1500.0, 900.0));
+            f.save(&dir.join(format!("map_{n}_{name}.png")));
+            f.crop(1010, 0, 490, 900).save(&dir.join(format!("map_{n}_{name}_panel.png")));
+            let distinct: std::collections::HashSet<[u8; 4]> = f.px.iter().step_by(37).copied().collect();
+            assert!(distinct.len() > 150, "{name} : rendu quasi vide ({} couleurs)", distinct.len());
+        }
+        println!("rendu : {}", dir.display());
+    }
+
+    #[test]
+    fn render_brand_header() {
+        // en-tête de la barre latérale (logo + nom) sur le fond de la barre, rendu en x1 puis agrandi par le script de contrôle
+        let f = render(
+            (240.0, 64.0),
+            4,
+            |ctx| {
+                crate::theme::apply(ctx);
+                crate::icons::install(ctx);
+            },
+            |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(14, 14))).show(ui, |ui| {
+                    crate::brand::header(ui);
+                });
+            },
+        );
+        f.save(&out_dir().join("brand_header.png"));
+        // le logo est dessiné : le coin haut-gauche de l'image n'est pas le fond uni (pastille verte + A doré)
+        let gold = f.px.iter().filter(|p| p[0] > 200 && p[1] > 150 && p[2] < 120).count();
+        assert!(gold > 30, "A doré absent de l'en-tête ({gold} pixels dorés)");
+    }
+
+    #[test]
+    fn render_todo_page() {
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let guard = snap.read().unwrap();
+        let settings = Settings::default();
+        let hist = crate::history::HistoryView::default();
+        // petite fenêtre en anglais : la mise en page doit rester propre au minimum supporté (900 × 600)
+        {
+            let mut st = crate::pages::todo::TodoState::default();
+            let _ = render((900.0, 600.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        let _ = crate::pages::todo::show(ui, &guard, Lang::En, &settings, &hist, &mut st);
+                    });
+                });
+            })
+            .save(&dir.join("todo_en_small.png"));
+        }
+        for (n, name) in ["todo", "todo_harvest"].iter().enumerate() {
+            let mut st = crate::pages::todo::TodoState::default();
+            if n == 1 {
+                st.filter = crate::pages::todo::Filter::Harvest;
+            }
+            let _ = render((1500.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        let _ = crate::pages::todo::show(ui, &guard, Lang::Fr, &settings, &hist, &mut st);
+                    });
+                });
+            })
+            .save(&dir.join(format!("{name}.png")));
+        }
+    }
+
+    /// Fenêtre de recherche globale (Ctrl+K) : champ « 39 » et mot « blé ».
+    #[test]
+    fn render_search_window() {
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let guard = snap.read().unwrap();
+        let pages: Vec<(&'static str, &str)> = vec![("nav.finances", "Finances"), ("nav.fields", "Champs")];
+        for (name, q) in [("search_39", "39"), ("search_ble", "ble")] {
+            let mut st = crate::search::SearchState { open: true, query: q.into(), sel: 1 };
+            let f = render((1200.0, 700.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG)).show(ui, |_| {});
+                let _ = crate::search::show(ui.ctx(), &mut st, &guard, Lang::Fr, &pages);
+            });
+            f.save(&dir.join(format!("{name}.png")));
+        }
+    }
+
+    /// Écran Ferme : KPI d'entretien (chiffre réel du jeu) et ligne de pluie.
+    #[test]
+    fn render_farm_page() {
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let guard = snap.read().unwrap();
+        let hist = crate::history::HistoryView::default();
+        let _ = render((1500.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let _ = crate::pages::farm::show(ui, &guard, Lang::Fr, &[], &hist, None);
+                });
+            });
+        })
+        .save(&dir.join("farm.png"));
+    }
+
+    /// Écran Finances : avec le mod « Bank And Credit » (bank.json + rules.bank) et sans lui, FR grande fenêtre et EN petite fenêtre.
+    #[test]
+    fn render_finances_page() {
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let guard = snap.read().unwrap();
+        let hist = crate::history::HistoryView::default();
+        for (name, lang, size) in [("finances_fr", Lang::Fr, (1500.0, 1900.0)), ("finances_en_small", Lang::En, (900.0, 600.0))] {
+            let mut st = crate::pages::finances::FinancesState::default();
+            let _ = render(size, 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        crate::pages::finances::show(ui, &guard, lang, &hist, &mut st);
+                    });
+                });
+            })
+            .save(&dir.join(format!("{name}.png")));
+        }
+    }
+
+    /// Carte « Diagnostic » de l'écran Paramètres, avec les JSON réels (mod 0.7.1.0 : des fonctions récentes manquent).
+    #[test]
+    fn render_diagnostic_card() {
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let guard = snap.read().unwrap();
+        for (name, lang, size) in [("diagnostic_fr", Lang::Fr, (1100.0, 1000.0)), ("diagnostic_en_small", Lang::En, (900.0, 700.0))] {
+            let _ = render(size, 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        crate::pages::diagnostic::show(ui, &guard, lang, "0.20.0");
+                    });
+                });
+            })
+            .save(&dir.join(format!("{name}.png")));
+        }
+    }
+
+    /// Écran Productions avec un site marqué « non surveillé » (bouton + étiquette).
+    #[test]
+    fn render_productions_page() {
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let guard = snap.read().unwrap();
+        let settings = Settings::default();
+        let mut hist = crate::history::HistoryView::default();
+        hist.ignored = vec!["prod:raisinEtape2".to_string()];
+        // le silage du BGA baisse de 1 000 L par heure de jeu depuis 48 h : mesure = « tient ≈ 1 j » ; les autres matières : plein régime
+        hist.levels.insert("in:BGA:SILAGE".to_string(), (0..=48).map(|h| (h as f64, 100000.0 - 1000.0 * h as f64)).collect());
+        let mut st = crate::pages::productions::ProductionsState::default();
+        let _ = render((1500.0, 1000.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let _ = crate::pages::productions::show(ui, &guard, Lang::Fr, &settings, &hist, &mut st);
+                });
+            });
+        })
+        .save(&dir.join("productions_fr.png"));
+    }
+
+    /// Écran Alertes avec deux alertes en sourdine.
+    #[test]
+    fn render_alerts_snoozed() {
+        let dir = out_dir();
+        let mut settings = Settings::default();
+        let mut hist = crate::history::HistoryView::default();
+        hist.game_day = 167;
+        hist.journal = vec![
+            crate::history::AlertRow { id: 1, kind: "prodin".into(), obj_id: "BGA:SILAGE".into(), subject: "Usine de biogaz 250 kW · Ensilage".into(), detail: String::new(), value: 12.0, severity: 1, day: 167, clock: "08:20".into(), resolved: false, read: false },
+            crate::history::AlertRow { id: 2, kind: "production".into(), obj_id: "BGA:biogasManure".into(), subject: "Usine de biogaz 250 kW · Fumier".into(), detail: String::new(), value: 1.0, severity: 1, day: 167, clock: "08:10".into(), resolved: false, read: true },
+        ];
+        hist.snoozed = vec![
+            crate::history::Snoozed { key: "prodin:raisinEtape2:BARREL".into(), kind: "prodin".into(), subject: "Production et conditionnement de jus de raisin · Tonneau".into(), value: 5.0, until_day: 177 },
+            crate::history::Snoozed { key: "fuel:7".into(), kind: "fuel".into(), subject: "Tracteur".into(), value: 12.0, until_day: 168 },
+        ];
+        let mut st = crate::pages::alerts::AlertsState::default();
+        let _ = render((1400.0, 800.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                let _ = crate::pages::alerts::show(ui, &hist, &mut settings, &mut st);
+            });
+        })
+        .save(&dir.join("alerts_snoozed.png"));
+    }
+
+    /// Écran Marché avec une courbe de prix (30 jours de points synthétiques pour chaque produit).
+    #[test]
+    fn render_market_prices() {
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let guard = snap.read().unwrap();
+        let settings = Settings::default();
+        let mut hist = crate::history::HistoryView::default();
+        for m in crate::data::arr(guard.data("market"), "fillTypes") {
+            let best = crate::data::f(m, "bestPrice");
+            let pts: Vec<(f64, f64)> = (0..=24 * 20).step_by(6).map(|h| (4000.0 + h as f64, best * (1.0 + 0.12 * (h as f64 / 60.0).sin()))).collect();
+            hist.prices.insert(crate::data::s(m, "fillType").to_string(), pts);
+        }
+        let mut st = crate::pages::market::MarketState::default();
+        let _ = render((1500.0, 1000.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    crate::pages::market::show(ui, &guard, Lang::Fr, &settings, &hist, &mut st);
+                });
+            });
+        })
+        .save(&dir.join("market_prices.png"));
+    }
+
+    /// Écrans × données × langue × taille de fenêtre : aucun ne doit paniquer (le build release est en `panic = "abort"` : une panique
+    /// fermerait l'application sans message). Pas d'image écrite, seulement l'exécution.
+    #[test]
+    fn smoke_all_pages() {
+        use crate::pages::*;
+        let empty: Shared = Arc::new(RwLock::new(Snapshot::default()));
+        let mut sets: Vec<(&str, Shared)> = vec![("vide", empty)];
+        for var in ["ALMANACH_TEST_DATA", "ALMANACH_TEST_DATA2"] {
+            if let Some(dir) = std::env::var_os(var) {
+                let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
+                crate::data::poll_once(&std::path::PathBuf::from(dir), &snap);
+                sets.push((if var.ends_with('2') { "synthétique" } else { "réel" }, snap));
+            }
+        }
+        let settings = Settings::default();
+        let hist = crate::history::HistoryView::default();
+        let mut runs = 0;
+        for (label, snap) in &sets {
+            let g = snap.read().unwrap();
+            for lang in [Lang::Fr, Lang::En] {
+                for size in [(900.0, 600.0), (1280.0, 800.0), (1920.0, 1080.0)] {
+                    let mut st_c = contracts::ContractsState::default();
+                    let mut st_f = fields::FieldsState::default();
+                    let mut st_s = storage::StorageState::default();
+                    let mut st_v = vehicles::VehiclesState::default();
+                    let mut st_p = productions::ProductionsState::default();
+                    let mut st_a = animals::AnimalsState::default();
+                    let mut st_m = market::MarketState::default();
+                    let mut st_fi = finances::FinancesState::default();
+                    let mut st_t = todo::TodoState::default();
+                    let mut st_map = MapState::default();
+                    let mut alerts_state = alerts::AlertsState::default();
+                    let mut set_a = settings.clone();
+                    // un élément sélectionné par écran (fiches de détail) : premier élément des données, ou un identifiant absent
+                    let first = |section: &str, key: &str| crate::data::list(g.data(section)).first().map(|v| crate::data::s(v, key).to_string());
+                    st_f.selected = Some(first("fields", "id").unwrap_or_else(|| "999".into()));
+                    st_v.selected = Some(first("vehicles", "id").unwrap_or_else(|| "999".into()));
+                    st_a.selected = Some(first("husbandries", "id").unwrap_or_else(|| "999".into()));
+                    st_c.selected = Some(first("contracts", "id").unwrap_or_else(|| "999".into()));
+                    st_s.selected = Some(first("storage", "id").unwrap_or_else(|| "999".into()));
+                    st_m.selected = Some("WHEAT".into());
+                    st_t.selected = Some((todo::Kind::Harvest, first("fields", "id").unwrap_or_else(|| "999".into())));
+                    st_map.selected = Some((map::Kind::Field, first("fields", "id").unwrap_or_else(|| "999".into())));
+                    render(size, 3, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                            let _ = farm::show(ui, &g, lang, &[], &hist, None);
+                            let _ = todo::show(ui, &g, lang, &settings, &hist, &mut st_t);
+                            contracts::show(ui, &g, lang, &mut st_c);
+                            let _ = fields::show(ui, &g, lang, &settings, &hist, &mut st_f);
+                            vehicles::show(ui, &g, lang, &hist, &mut st_v);
+                            let _ = productions::show(ui, &g, lang, &settings, &hist, &mut st_p);
+                            let _ = animals::show(ui, &g, lang, &settings, &hist, &mut st_a);
+                            market::show(ui, &g, lang, &settings, &hist, &mut st_m);
+                            finances::show(ui, &g, lang, &hist, &mut st_fi);
+                            storage::show(ui, &g, lang, &settings, &hist, &mut st_s);
+                            let _ = alerts::show(ui, &hist, &mut set_a, &mut alerts_state);
+                            let _ = map::show(ui, &g, lang, &settings, &[], &mut st_map);
+                        });
+                    });
+                    runs += 1;
+                    let _ = label;
+                }
+            }
+        }
+        println!("{runs} combinaisons sans panique");
+    }
+}

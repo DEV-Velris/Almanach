@@ -1,0 +1,15 @@
+pub mod alerts;
+pub mod animals;
+pub mod contracts;
+pub mod diagnostic;
+pub mod farm;
+pub mod fields;
+pub mod bank;
+pub mod finances;
+pub mod map;
+pub mod map_layers;
+pub mod market;
+pub mod productions;
+pub mod storage;
+pub mod todo;
+pub mod vehicles;

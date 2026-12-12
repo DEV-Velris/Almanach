@@ -1,0 +1,854 @@
+//! Règles d'alerte calculées à partir du dernier instantané des données du mod.
+use crate::data::*;
+use crate::i18n::{fmt_dec, fmt_int};
+use crate::settings::{Lang, Rules};
+use serde_json::Value;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Severity {
+    Info = 0,
+    Warn = 1,
+    Critical = 2,
+}
+
+impl Severity {
+    pub fn from_i64(v: i64) -> Self {
+        match v {
+            2 => Severity::Critical,
+            1 => Severity::Warn,
+            _ => Severity::Info,
+        }
+    }
+}
+
+/// Une alerte : le texte est construit à l'affichage (donc dans la langue choisie), seuls type/objet/valeur sont mémorisés.
+#[derive(Clone, Debug)]
+pub struct Alert {
+    pub severity: Severity,
+    /// harvest, ph, weeds, food, straw, contract, fuel, silo
+    pub kind: String,
+    /// identifiant stable de l'objet (numéro de champ, id du bâtiment...)
+    pub id: String,
+    /// nom affiché de l'objet
+    pub subject: String,
+    pub value: f64,
+    /// précision (culture, nombre d'animaux...)
+    pub detail: String,
+}
+
+/// Ordre de priorité : gravité décroissante, puis le type le plus pressé (un contrat a une échéance, un champ prêt peut attendre),
+/// puis dans un même type le plus urgent d'abord (heures restantes, niveau le plus bas, remplissage le plus haut, herbes les plus étendues),
+/// enfin l'identifiant comparé comme un nombre (champ 9 avant champ 10).
+pub fn urgency_cmp(a: &Alert, b: &Alert) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    fn rank(kind: &str) -> u8 {
+        match kind {
+            "contract" | "loan" => 0,
+            "food" => 1,
+            "straw" => 2,
+            "fuel" => 3,
+            "production" => 4,
+            "prodin" | "prodout" => 5,
+            "silo" => 6,
+            "ph" => 7,
+            "weeds" => 8,
+            "rain" => 8,
+            "harvest" => 9,
+            _ => 10,
+        }
+    }
+    // valeur « plus petit = plus urgent » à l'intérieur d'un type
+    fn urgency(a: &Alert) -> f64 {
+        match a.kind.as_str() {
+            "silo" | "weeds" => -a.value,
+            "harvest" => 0.0,
+            _ => a.value,
+        }
+    }
+    fn num(id: &str) -> Option<i64> {
+        id.parse().ok()
+    }
+    b.severity
+        .cmp(&a.severity)
+        .then(rank(&a.kind).cmp(&rank(&b.kind)))
+        .then(urgency(a).partial_cmp(&urgency(b)).unwrap_or(Ordering::Equal))
+        .then_with(|| match (num(&a.id), num(&b.id)) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            _ => a.id.cmp(&b.id),
+        })
+}
+
+impl Alert {
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.kind, self.id)
+    }
+
+    pub fn title(&self, lang: Lang) -> String {
+        title_for(lang, &self.kind, &self.subject, self.value)
+    }
+
+    /// champs, animaux, machines, contrats, stockage
+    pub fn category(&self) -> &'static str {
+        category_of(&self.kind)
+    }
+}
+
+pub fn category_of(kind: &str) -> &'static str {
+    match kind {
+        "harvest" | "ph" | "weeds" | "rain" => "fields",
+        "food" | "straw" => "animals",
+        "contract" => "contracts",
+        "fuel" => "machines",
+        "silo" | "bunker" => "storage",
+        "production" | "prodin" | "prodout" => "productions",
+        "loan" => "finances",
+        "demand" => "market",
+        _ => "other",
+    }
+}
+
+pub fn title_for(lang: Lang, kind: &str, subject: &str, value: f64) -> String {
+    let fr = lang == Lang::Fr;
+    let field = if fr { "Champ" } else { "Field" };
+    match kind {
+        "harvest" => format!("{field} {subject} {}", if fr { "prêt à récolter" } else { "ready to harvest" }),
+        "ph" => format!("{field} {subject} : {} ({})", if fr { "pH bas" } else { "low pH" }, fmt_dec(lang, value, 2)),
+        "weeds" => format!("{field} {subject} : {} ({:.0} %)", if fr { "mauvaises herbes" } else { "weeds" }, value),
+        "food" => format!("{subject} : {} ({:.0} %)", if fr { "nourriture basse" } else { "food running low" }, value),
+        "straw" => format!("{subject} : {} ({:.0} %)", if fr { "paille basse" } else { "straw running low" }, value),
+        "contract" => format!("{subject} : {} {:.0} h", if fr { "expire dans" } else { "expires in" }, value),
+        "fuel" => format!("{subject} : {} ({:.0} %)", if fr { "carburant bas" } else { "fuel low" }, value),
+        "silo" => format!("{subject} : {} ({:.0} %)", if fr { "presque plein" } else { "almost full" }, value),
+        // subject = « prélèvement|heures de jeu avant le changement de période|1 si le solde est insuffisant » ; value = solde
+        "loan" => {
+            let mut p = subject.split('|');
+            let due: f64 = p.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+            let hours: f64 = p.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+            let short = p.next() == Some("1");
+            let when = if hours < 24.0 { format!("{} h", hours.ceil() as i64) } else { format!("{} {}", (hours / 24.0).ceil() as i64, if fr { "j" } else { "d" }) };
+            let (due_s, money_s) = (fmt_int(lang, due), fmt_int(lang, value));
+            match (fr, short) {
+                (true, true) => format!("Prêts : {due_s} € à payer dans {when}, solde insuffisant ({money_s} €)"),
+                (true, false) => format!("Prêts : {due_s} € à payer dans {when}, solde juste ({money_s} €)"),
+                (false, true) => format!("Loans: {due_s} € due in {when}, balance too low ({money_s} €)"),
+                (false, false) => format!("Loans: {due_s} € due in {when}, balance is tight ({money_s} €)"),
+            }
+        }
+        // subject = « silo|produit » ; la fermentation est terminée, il suffit d'ouvrir le silo
+        "bunker" => {
+            let mut p = subject.split('|');
+            let (silo, product) = (p.next().unwrap_or(""), p.next().unwrap_or(""));
+            let what = if product.is_empty() { String::new() } else { format!(" ({product})") };
+            if fr { format!("{silo} : fermentation terminée{what}, prêt à ouvrir") } else { format!("{silo}: fermentation finished{what}, ready to open") }
+        }
+        // subject = « acheteur|produit » ; value = multiplicateur de prix (0 si inconnu)
+        "demand" => {
+            let mut p = subject.split('|');
+            let (station, product) = (p.next().unwrap_or(""), p.next().unwrap_or(""));
+            let mult = if value > 0.0 { format!(" (×{})", fmt_dec(lang, value, 2)) } else { String::new() };
+            if fr { format!("Grande demande : {product} chez {station}{mult}, tu en as en stock") } else { format!("Great demand: {product} at {station}{mult}, you have it in stock") }
+        }
+        // subject = « heure d'horloge de l'averse|champs prêts séparés par des virgules » ; value = heures avant l'averse
+        "rain" => {
+            let mut p = subject.split('|');
+            let hour = p.next().unwrap_or("");
+            let ids: Vec<&str> = p.next().unwrap_or("").split(',').filter(|x| !x.is_empty()).collect();
+            let shown = ids.iter().take(4).copied().collect::<Vec<_>>().join(", ");
+            let more = if ids.len() > 4 { format!(" +{}", ids.len() - 4) } else { String::new() };
+            let n = value.round() as i64;
+            if fr {
+                format!("Pluie à {hour} h (dans {n} h) : {} prêt{} à récolter {shown}{more}", if ids.len() > 1 { "champs" } else { "champ" }, if ids.len() > 1 { "s" } else { "" })
+            } else {
+                format!("Rain at {hour} h (in {n} h): {} ready to harvest {shown}{more}", if ids.len() > 1 { "fields" } else { "field" })
+            }
+        }
+        // value : pourcentage restant (stock d'entrée) / pourcentage de place restante (sortie)
+        "prodin" => format!("{subject} : {} ({:.0} %)", if fr { "stock d'entrée bas" } else { "input stock low" }, value),
+        "prodout" => format!("{subject} : {} ({:.0} %)", if fr { "sortie presque pleine, place restante" } else { "output almost full, room left" }, value),
+        // value : 1 entrée manquante, 2 sortie pleine, autre = arrêtée sans raison connue
+        "production" => format!(
+            "{subject} : {}",
+            match (value as i64, fr) {
+                (1, true) => "arrêtée, entrée manquante",
+                (1, false) => "stopped, missing input",
+                (2, true) => "arrêtée, sortie pleine",
+                (2, false) => "stopped, output full",
+                (_, true) => "arrêtée",
+                (_, false) => "stopped",
+            }
+        ),
+        _ => subject.to_string(),
+    }
+}
+
+/// État des mauvaises herbes d'un champ. Dans le jeu, la carte des herbes contient des ÉTATS par point (maps_weed.xml) :
+/// 0 aucune, 1-2 naissantes, 3 petites, 4 moyennes, 5 grandes, 6 affaiblies par la herse étrille, 7/8/9 flétries après
+/// un passage d'herbicide. On lit l'histogramme `weedStates` du mod (v0.3.7.0+) ; avec un export plus ancien (moyenne des
+/// états seulement) on déduit : moyenne >= 6,5 = traitées, entre 2,5 et 6,5 = vivantes sur tout le champ.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Weeds {
+    /// part (0..1) des points avec des herbes vivantes (états 3 à 6)
+    pub active: f64,
+    /// part (0..1) des points avec des herbes flétries par l'herbicide (états 7 à 9)
+    pub treated: f64,
+    /// état vivant dominant : 3 petites, 4 moyennes, 5 grandes, 6 affaiblies ; 0 si aucune
+    pub dominant: u8,
+    /// false = estimation faite à partir de la moyenne (ancien export)
+    pub exact: bool,
+}
+
+/// Le jeu définit par culture si elle « plante » des mauvaises herbes (`seeding#plantsWeed`, exporté par le mod en `plantsWeed`).
+/// Pour l'herbe de prairie de la carte Le Mechet (`fieldGrass.xml`) c'est `false` : ses herbes ne comptent pas.
+/// Export plus ancien sans ce champ : on ne connaît que FIELDGRASS (lu dans le fichier de la carte).
+pub fn weeds_apply(field: &Value) -> bool {
+    field.get("plantsWeed").and_then(Value::as_bool).unwrap_or_else(|| field.get("crop").and_then(Value::as_str) != Some("FIELDGRASS"))
+}
+
+pub fn weeds(field: &Value) -> Weeds {
+    if !weeds_apply(field) {
+        return Weeds { active: 0.0, treated: 0.0, dominant: 0, exact: true };
+    }
+    if let Some(h) = field.get("weedStates").and_then(Value::as_array) {
+        let c: Vec<f64> = h.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
+        let total: f64 = c.iter().sum();
+        if total > 0.0 {
+            let get = |i: usize| c.get(i).copied().unwrap_or(0.0);
+            let active: f64 = (3..=6).map(get).sum::<f64>() / total;
+            let treated: f64 = (7..=9).map(get).sum::<f64>() / total;
+            let mut dominant = 0u8;
+            let mut best = 0.0;
+            for st in 3..=6usize {
+                if get(st) > best {
+                    best = get(st);
+                    dominant = st as u8;
+                }
+            }
+            return Weeds { active, treated, dominant, exact: true };
+        }
+    }
+    let m = field.get("soil").map(|s| f(s, "weed")).unwrap_or(0.0);
+    if m >= 6.5 {
+        Weeds { active: 0.0, treated: 1.0, dominant: 0, exact: false }
+    } else if m >= 2.5 {
+        Weeds { active: 1.0, treated: 0.0, dominant: m.round().clamp(3.0, 6.0) as u8, exact: false }
+    } else {
+        Weeds { active: 0.0, treated: 0.0, dominant: 0, exact: false }
+    }
+}
+
+pub fn weed_level_name(lang: Lang, dominant: u8) -> &'static str {
+    match (dominant, lang) {
+        (3, Lang::Fr) => "petites",
+        (4, Lang::Fr) => "moyennes",
+        (5, Lang::Fr) => "grandes",
+        (6, Lang::Fr) => "affaiblies",
+        (3, Lang::En) => "small",
+        (4, Lang::En) => "medium",
+        (5, Lang::En) => "large",
+        (6, Lang::En) => "weakened",
+        _ => "",
+    }
+}
+
+/// Un champ est un pâturage s'il est à moins de 60 m d'un bâtiment d'animaux (règle validée avec l'auteur, champ 136).
+pub fn is_pasture(field: &Value, husbandries: &[Value]) -> bool {
+    let (x, z) = (f(field, "x"), f(field, "z"));
+    husbandries.iter().any(|h| {
+        let (hx, hz) = (f(h, "x"), f(h, "z"));
+        h.get("x").is_some() && ((x - hx).powi(2) + (z - hz).powi(2)).sqrt() < 60.0
+    })
+}
+
+/// Un même bâtiment peut contenir plusieurs stockages (ex. « Stockage de cultures racines » : 50 000 + 500 000 L) :
+/// on les regroupe par identifiant, en additionnant niveaux et capacités par produit. Les autres types passent tels quels.
+pub fn merged_silos(storage: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for si in arr(storage, "silos") {
+        let mergeable = s(si, "kind") == "silo";
+        let existing = if mergeable { out.iter_mut().find(|o| s(o, "kind") == "silo" && s(o, "id") == s(si, "id") && !s(si, "id").is_empty()) } else { None };
+        match existing {
+            None => out.push(si.clone()),
+            Some(o) => {
+                let cap = f(o, "capacity") + f(si, "capacity");
+                // capacité par produit déjà présente dans o : on ajoute celle de si (ou sa capacité totale s'il est vide)
+                let mut contents: Vec<Value> = arr(o, "contents").to_vec();
+                let o_total_cap = f(o, "capacity");
+                for c in arr(si, "contents") {
+                    let c_cap = if f(c, "capacity") > 0.0 { f(c, "capacity") } else { f(si, "capacity") };
+                    if let Some(m) = contents.iter_mut().find(|m| s(m, "fillType") == s(c, "fillType")) {
+                        let lvl = f(m, "level") + f(c, "level");
+                        let mc = if f(m, "capacity") > 0.0 { f(m, "capacity") } else { o_total_cap };
+                        m["level"] = serde_json::json!(lvl);
+                        m["capacity"] = serde_json::json!(mc + c_cap);
+                    } else {
+                        let mut n = c.clone();
+                        // les stockages précédents n'avaient pas ce produit : on compte leur capacité
+                        n["capacity"] = serde_json::json!(c_cap + o_total_cap);
+                        contents.push(n);
+                    }
+                }
+                // produits de o absents de si : si (vide pour eux) apporte sa capacité totale
+                for m in contents.iter_mut() {
+                    if !arr(si, "contents").iter().any(|c| s(c, "fillType") == s(m, "fillType")) {
+                        let mc = if f(m, "capacity") > 0.0 { f(m, "capacity") } else { o_total_cap };
+                        m["capacity"] = serde_json::json!(mc + f(si, "capacity"));
+                    }
+                }
+                o["capacity"] = serde_json::json!(cap);
+                o["contents"] = Value::Array(contents);
+            }
+        }
+    }
+    out
+}
+
+/// Remplissage d'un stockage en % : silos et bunkers en litres (le plus rempli de ses produits, avec la capacité propre à chaque produit
+/// quand elle est connue) ; stockages d'objets (balles, palettes) en nombre d'objets (leur `capacity` est un nombre d'objets, pas des litres).
+/// None si la donnée est incohérente (> 100,5 %).
+pub fn silo_pct(si: &Value) -> Option<f64> {
+    let cap = f(si, "capacity");
+    if cap <= 0.0 {
+        return None;
+    }
+    let pct = if s(si, "kind") == "objectStorage" {
+        f(si, "stored") / cap * 100.0
+    } else {
+        arr(si, "contents").iter().map(|c| f(c, "level") / if f(c, "capacity") > 0.0 { f(c, "capacity") } else { cap } * 100.0).fold(0.0, f64::max)
+    };
+    if pct <= 100.5 {
+        Some(pct)
+    } else {
+        None
+    }
+}
+
+pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String]) -> Vec<Alert> {
+    let mut out = Vec::new();
+    let fields = list(snap.data("fields"));
+    let husb = list(snap.data("husbandries"));
+
+    for fl in fields {
+        let id = s(fl, "id");
+        if is_pasture(fl, husb) || ignored_fields.iter().any(|i| i == id) {
+            continue;
+        }
+        let crop = s(fl, "cropTitle").to_string();
+        if rules.harvest && b(fl, "harvestReady") {
+            out.push(Alert { severity: Severity::Info, kind: "harvest".into(), id: id.into(), subject: id.into(), value: 0.0, detail: crop.clone() });
+        }
+        let w = weeds(fl);
+        if rules.weeds && w.active >= rules.weeds_pct / 100.0 {
+            out.push(Alert { severity: Severity::Warn, kind: "weeds".into(), id: id.into(), subject: id.into(), value: w.active * 100.0, detail: crop.clone() });
+        }
+        // pH bas : seulement si Precision Farming a analysé le champ (≥ 0,99), sinon la valeur est masquée dans le jeu
+        if let Some(pf) = fl.get("pf") {
+            let ph = f(pf, "ph");
+            if rules.ph && f(pf, "sampled") >= 0.99 && ph > 0.0 && ph < rules.ph_min {
+                out.push(Alert { severity: Severity::Warn, kind: "ph".into(), id: id.into(), subject: id.into(), value: ph, detail: crop.clone() });
+            }
+        }
+    }
+
+    for h in husb {
+        let animals = f(h, "animals");
+        let (name, id) = (s(h, "name"), s(h, "id"));
+        // bâtiment que le joueur n'utilise pas pour des animaux (stockage...) : « husb:<id> » dans la liste des ignorés
+        if animals <= 0.0 || ignored_fields.iter().any(|i| i.strip_prefix("husb:") == Some(id)) {
+            continue;
+        }
+        let detail = format!("{} / {}", animals as i64, f(h, "maxAnimals") as i64);
+        let cap = f(h, "foodCapacity");
+        if rules.food && cap > 0.0 {
+            let pct = f(h, "foodTotal") / cap * 100.0;
+            if pct < rules.food_min {
+                out.push(Alert { severity: if pct < rules.food_min / 2.0 { Severity::Critical } else { Severity::Warn }, kind: "food".into(), id: id.into(), subject: name.into(), value: pct, detail: detail.clone() });
+            }
+        }
+        if let Some(st) = h.get("straw") {
+            let cap = f(st, "capacity");
+            if rules.straw && cap > 0.0 {
+                let pct = f(st, "level") / cap * 100.0;
+                if pct < rules.straw_min {
+                    out.push(Alert { severity: if pct < rules.straw_min / 2.0 { Severity::Critical } else { Severity::Warn }, kind: "straw".into(), id: id.into(), subject: name.into(), value: pct, detail });
+                }
+            }
+        }
+    }
+
+    if rules.contract {
+        for c in list(snap.data("contracts")) {
+            if b(c, "mine") && !b(c, "finished") {
+                let hours = f(c, "minutesLeft") / 60.0;
+                if hours > 0.0 && hours < rules.contract_hours {
+                    out.push(Alert { severity: if hours < 3.0 { Severity::Critical } else { Severity::Warn }, kind: "contract".into(), id: s(c, "id").into(), subject: s(c, "title").into(), value: hours.ceil(), detail: format!("#{}", f(c, "field") as i64) });
+                }
+            }
+        }
+    }
+
+    if rules.fuel {
+        for v in list(snap.data("vehicles")) {
+            if !b(v, "motorOn") {
+                continue;
+            }
+            for fu in arr(v, "fuels") {
+                if s(fu, "type") == "DIESEL" && f(fu, "capacity") > 0.0 {
+                    let pct = f(fu, "level") / f(fu, "capacity") * 100.0;
+                    if pct < rules.fuel_min {
+                        out.push(Alert { severity: Severity::Warn, kind: "fuel".into(), id: s(v, "id").into(), subject: s(v, "name").into(), value: pct, detail: String::new() });
+                    }
+                }
+            }
+        }
+    }
+
+    if rules.silo {
+        for si in &merged_silos(snap.data("storage")) {
+            if let Some(pct) = silo_pct(si) {
+                if pct > rules.silo_max {
+                    out.push(Alert { severity: if pct > 98.0 { Severity::Critical } else { Severity::Warn }, kind: "silo".into(), id: s(si, "id").into(), subject: s(si, "name").into(), value: pct, detail: String::new() });
+                }
+            }
+        }
+    }
+    out.extend(production_alerts(snap.data("productions"), rules, ignored_fields));
+    if rules.loan_due {
+        out.extend(loan_alert(snap, rules));
+    }
+    if rules.demand {
+        out.extend(demand_alerts(snap));
+    }
+    if rules.bunker {
+        out.extend(bunker_alerts(snap.data("storage")));
+    }
+    if rules.rain {
+        let rain = rain_alert(snap, rules, &out);
+        out.extend(rain);
+    }
+    out.sort_by(urgency_cmp);
+    out
+}
+
+/// Une alerte (information) quand une averse commence dans moins de `rain_hours` heures alors que des champs sont prêts à récolter
+/// (alertes « harvest » déjà calculées, donc hors pâturages et champs ignorés). Un seul identifiant (`rain:rain`) : le toast ne part
+/// qu'une fois même si la liste des champs ou l'heure change. Pas d'alerte s'il pleut déjà (la prévision ne dit rien de mieux).
+pub fn rain_alert(snap: &Snapshot, rules: &Rules, current: &[Alert]) -> Option<Alert> {
+    let ids: Vec<&str> = current.iter().filter(|a| a.kind == "harvest").map(|a| a.id.as_str()).collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let o = crate::weather::outlook(&crate::weather::slots(snap));
+    let (ahead, hour) = o.rain_at?;
+    if o.wet_now || ahead < 1 || ahead as f64 > rules.rain_hours {
+        return None;
+    }
+    Some(Alert { severity: Severity::Info, kind: "rain".into(), id: "rain".into(), subject: format!("{hour}|{}", ids.join(",")), value: ahead as f64, detail: String::new() })
+}
+
+/// Silo-couloir dont la fermentation est terminée (`state == FERMENTED` dans l'export du mod, contenu non vide) : une alerte verte par silo,
+/// tant que le silo n'est pas ouvert (état « vidange » ou vide : plus d'alerte). Le toast ne part qu'une fois, à l'apparition ;
+/// la règle se coupe dans Alertes, et chaque alerte peut être mise en sourdine.
+pub fn bunker_alerts(storage: &Value) -> Vec<Alert> {
+    arr(storage, "silos")
+        .iter()
+        .filter(|si| s(si, "kind") == "bunkerSilo" && s(si, "state") == "FERMENTED")
+        .filter_map(|si| {
+            let c = arr(si, "contents").first()?;
+            if f(c, "level") <= 0.0 {
+                return None;
+            }
+            Some(Alert { severity: Severity::Info, kind: "bunker".into(), id: s(si, "id").into(), subject: format!("{}|{}", s(si, "name"), s(c, "title")), value: f(c, "level"), detail: String::new() })
+        })
+        .collect()
+}
+
+/// Une alerte (information, verte) par grande demande dont tu as le produit en stock : c'est le bon moment pour vendre.
+pub fn demand_alerts(snap: &Snapshot) -> Vec<Alert> {
+    crate::pages::market::great_demands(snap)
+        .into_iter()
+        .filter(|d| d.stock > 0.0)
+        .map(|d| Alert { severity: Severity::Info, kind: "demand".into(), id: format!("{}|{}", d.station, d.fill), subject: format!("{}|{}", d.station, d.title), value: d.multiplier.unwrap_or(0.0), detail: String::new() })
+        .collect()
+}
+
+/// Prélèvement des prêts de « Bank And Credit » : la banque prélève tout au changement de période (règles lues dans LoanService.lua,
+/// prélèvement du 10 déc. vérifié au centime). Alerte si le solde est sous le prélèvement (critique) ou sous le prélèvement + marge (avertissement).
+pub fn loan_alert(snap: &Snapshot, rules: &Rules) -> Option<Alert> {
+    let bank = crate::pages::bank::Bank::read(snap)?;
+    let due = bank.next_due().total();
+    if due < 1.0 {
+        return None;
+    }
+    let money = f(snap.data("farm"), "money");
+    let short = money < due;
+    if !short && money >= due * (1.0 + rules.loan_margin / 100.0) {
+        return None;
+    }
+    let gt = snap.sections.get("farm").map(|s_| &s_.game_time).unwrap_or(&Value::Null);
+    let (dpp, dip) = (f(gt, "daysPerPeriod"), f(gt, "dayInPeriod"));
+    let hours = if dpp > 0.0 && dip > 0.0 { ((dpp - dip) * 24.0 + (24.0 - f(gt, "hour")) - f(gt, "minute") / 60.0).max(0.0) } else { 0.0 };
+    Some(Alert {
+        severity: if short { Severity::Critical } else { Severity::Warn },
+        kind: "loan".into(),
+        id: "due".into(),
+        subject: format!("{}|{}|{}", due.round() as i64, hours.round() as i64, short as u8),
+        value: money.round(),
+        detail: String::new(),
+    })
+}
+
+/// Alertes de production, par site :
+/// - une par chaîne activée mais arrêtée (matière manquante ou sortie pleine) ;
+/// - une par matière d'entrée d'une chaîne activée dont le stock tombe sous `prod_in_min` % de la capacité (avant l'arrêt) ;
+/// - une par sortie dont la place restante tombe sous `prod_out_free` % de la capacité.
+/// Une usine ignorée par le joueur (`prod:<id>`) n'est jamais signalée. Une chaîne désactivée non plus. Une matière déjà couverte par l'alerte « arrêtée » ne reçoit pas de seconde alerte.
+pub fn production_alerts(productions: &Value, rules: &Rules, ignored: &[String]) -> Vec<Alert> {
+    use crate::pages::productions::{chain_state, Chain, Why};
+    let level_of = |items: &[Value], fill: &str| items.iter().find(|i| s(i, "fillType") == fill).map(|i| f(i, "level"));
+    let mut out = Vec::new();
+    for site in list(productions) {
+        let site_id = s(site, "id");
+        // usine que le joueur ne veut plus suivre : « prod:<id> » dans la liste des éléments ignorés de la sauvegarde
+        if ignored.iter().any(|i| i.strip_prefix("prod:") == Some(site_id)) {
+            continue;
+        }
+        let site_name = if s(site, "name").is_empty() { s(site, "ppName") } else { s(site, "name") };
+        let (inputs, outputs) = (arr(site, "inputs"), arr(site, "outputs"));
+        let (mut covered_in, mut covered_out): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+        for c in arr(site, "chains") {
+            let Chain::Blocked(why) = chain_state(site, c) else { continue };
+            if !rules.production {
+                continue;
+            }
+            let value = match why {
+                Why::MissingInput => {
+                    for i in arr(c, "inputs") {
+                        if level_of(inputs, s(i, "fillType")).map(|l| l < f(i, "amountPerCycle")).unwrap_or(false) {
+                            covered_in.push(s(i, "fillType"));
+                        }
+                    }
+                    1.0
+                }
+                Why::OutputFull => {
+                    covered_out.extend(arr(c, "outputs").iter().map(|o| s(o, "fillType")));
+                    2.0
+                }
+                Why::Unknown => 0.0,
+            };
+            let chain_name = s(c, "name");
+            let subject = if chain_name.is_empty() { site_name.to_string() } else { format!("{site_name} · {chain_name}") };
+            out.push(Alert { severity: Severity::Warn, kind: "production".into(), id: format!("{site_id}:{}", s(c, "id")), subject, value, detail: String::new() });
+        }
+        // `needed` = consommée / produite par une chaîne activée (calculé par le mod)
+        if rules.prod_in {
+            for i in inputs {
+                let (fill, cap) = (s(i, "fillType"), f(i, "capacity"));
+                if !b(i, "needed") || cap <= 0.0 || covered_in.contains(&fill) {
+                    continue;
+                }
+                let pct = f(i, "level") / cap * 100.0;
+                if pct < rules.prod_in_min {
+                    let sev = if pct < rules.prod_in_min / 2.0 { Severity::Critical } else { Severity::Warn };
+                    out.push(Alert { severity: sev, kind: "prodin".into(), id: format!("{site_id}:{fill}"), subject: format!("{site_name} · {}", s(i, "title")), value: pct, detail: String::new() });
+                }
+            }
+        }
+        if rules.prod_out {
+            for o in outputs {
+                let (fill, cap) = (s(o, "fillType"), f(o, "capacity"));
+                if !b(o, "needed") || cap <= 0.0 || covered_out.contains(&fill) {
+                    continue;
+                }
+                let free = (cap - f(o, "level")).max(0.0) / cap * 100.0;
+                if free < rules.prod_out_free {
+                    let sev = if free < rules.prod_out_free / 2.0 { Severity::Critical } else { Severity::Warn };
+                    out.push(Alert { severity: sev, kind: "prodout".into(), id: format!("{site_id}:{fill}"), subject: format!("{site_name} · {}", s(o, "title")), value: free, detail: String::new() });
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rain_alert_needs_ready_fields_and_rain_soon() {
+        let mk = |hourly: serde_json::Value, ready: bool| {
+            let mut snap = crate::data::Snapshot::default();
+            for (name, data) in [
+                ("farm", serde_json::json!({"weather": {"isRaining": false, "hourly": hourly}})),
+                ("fields", serde_json::json!([{"id": "39", "harvestReady": ready, "cropTitle": "Blé"}, {"id": "47", "harvestReady": ready, "cropTitle": "Orge"}])),
+            ] {
+                let json = serde_json::json!({"seq": 1, "gameTime": {}, "data": data});
+                snap.sections.insert(name.into(), std::sync::Arc::new(crate::data::parse_section(&json.to_string(), std::time::SystemTime::now()).unwrap()));
+            }
+            snap
+        };
+        let h = |t: f64, ty: &str| serde_json::json!({"type": ty, "timeMs": t * 3_600_000.0});
+        let soon = serde_json::json!([h(10.0, "SUN"), h(11.0, "SUN"), h(12.0, "RAIN")]);
+        let rules = Rules::default();
+        let a: Vec<_> = compute(&mk(soon.clone(), true), &rules, &[]).into_iter().filter(|x| x.kind == "rain").collect();
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].key().as_str(), a[0].value, a[0].subject.as_str()), ("rain:rain", 2.0, "12|39,47"));
+        assert_eq!(title_for(Lang::Fr, "rain", &a[0].subject, a[0].value), "Pluie à 12 h (dans 2 h) : champs prêts à récolter 39, 47");
+        assert_eq!(title_for(Lang::En, "rain", "12|39", 2.0), "Rain at 12 h (in 2 h): field ready to harvest 39");
+        // aucun champ prêt : pas d'alerte
+        assert!(!compute(&mk(soon.clone(), false), &rules, &[]).iter().any(|x| x.kind == "rain"));
+        // averse trop lointaine (au-delà du seuil)
+        let far = serde_json::json!([h(10.0, "SUN"), h(11.0, "SUN"), h(12.0, "SUN"), h(13.0, "SUN"), h(14.0, "SUN"), h(15.0, "SUN"), h(16.0, "SUN"), h(17.0, "SUN"), h(18.0, "SUN"), h(19.0, "SUN"), h(20.0, "RAIN")]);
+        assert!(!compute(&mk(far, true), &rules, &[]).iter().any(|x| x.kind == "rain"));
+        // il pleut déjà : pas d'alerte
+        let now = serde_json::json!([h(10.0, "RAIN"), h(11.0, "SUN"), h(12.0, "RAIN")]);
+        assert!(!compute(&mk(now, true), &rules, &[]).iter().any(|x| x.kind == "rain"));
+        // règle coupée
+        let mut off = Rules::default();
+        off.rain = false;
+        assert!(!compute(&mk(soon, true), &off, &[]).iter().any(|x| x.kind == "rain"));
+    }
+
+    #[test]
+    fn fermented_bunker_silos_raise_one_alert_until_opened() {
+        let st = |state: &str, level: f64| serde_json::json!({"silos": [
+            {"id": "b1", "kind": "bunkerSilo", "name": "Silo à ensilage", "state": state, "contents": [{"fillType": "SILAGE", "title": "Ensilage", "level": level}]},
+            {"id": "b2", "kind": "bunkerSilo", "name": "Autre silo", "state": "FILL", "contents": [{"fillType": "SILAGE", "title": "Ensilage", "level": 900.0}]},
+            {"id": "s1", "kind": "silo", "name": "Silo", "state": "FERMENTED", "contents": [{"fillType": "WHEAT", "title": "Blé", "level": 5.0}]}
+        ]});
+        let a = bunker_alerts(&st("FERMENTED", 120000.0));
+        assert_eq!(a.len(), 1, "seulement le silo-couloir fermenté");
+        assert_eq!((a[0].kind.as_str(), a[0].key().as_str(), a[0].severity), ("bunker", "bunker:b1", Severity::Info));
+        assert_eq!(a[0].title(Lang::Fr), "Silo à ensilage : fermentation terminée (Ensilage), prêt à ouvrir");
+        assert_eq!(a[0].title(Lang::En), "Silo à ensilage: fermentation finished (Ensilage), ready to open");
+        assert_eq!(a[0].category(), "storage");
+        // ouvert (vidange) ou vide : l'alerte disparaît
+        assert!(bunker_alerts(&st("DRAIN", 120000.0)).is_empty());
+        assert!(bunker_alerts(&st("FERMENTED", 0.0)).is_empty());
+        // règle coupée : aucune alerte dans le calcul complet
+        let mut snap = Snapshot::default();
+        let j = serde_json::json!({"seq": 1, "gameTime": null, "data": st("FERMENTED", 120000.0)});
+        snap.sections.insert("storage".into(), std::sync::Arc::new(crate::data::parse_section(&j.to_string(), std::time::SystemTime::now()).unwrap()));
+        let mut rules = Rules::default();
+        assert!(rules.bunker && compute(&snap, &rules, &[]).iter().any(|x| x.kind == "bunker"));
+        rules.bunker = false;
+        assert!(!compute(&snap, &rules, &[]).iter().any(|x| x.kind == "bunker"));
+    }
+
+    #[test]
+    fn urgency_order() {
+        let al = |sev, kind: &str, id: &str, value: f64| Alert { severity: sev, kind: kind.into(), id: id.into(), subject: String::new(), value, detail: String::new() };
+        let mut v = vec![
+            al(Severity::Info, "harvest", "10", 0.0),
+            al(Severity::Info, "harvest", "9", 0.0),
+            al(Severity::Warn, "fuel", "7", 20.0),
+            al(Severity::Warn, "contract", "5", 11.0),
+            al(Severity::Warn, "contract", "6", 4.0),
+            al(Severity::Critical, "silo", "a", 99.0),
+            al(Severity::Warn, "weeds", "3", 30.0),
+            al(Severity::Warn, "weeds", "4", 60.0),
+            al(Severity::Warn, "fuel", "8", 10.0),
+        ];
+        v.sort_by(urgency_cmp);
+        let order: Vec<String> = v.iter().map(|a| a.key()).collect();
+        assert_eq!(order, ["silo:a", "contract:6", "contract:5", "fuel:8", "fuel:7", "weeds:4", "weeds:3", "harvest:9", "harvest:10"]);
+    }
+
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pasture_by_distance() {
+        let h = vec![json!({"x": 100.0, "z": 100.0})];
+        assert!(is_pasture(&json!({"x": 130.0, "z": 100.0}), &h));
+        assert!(!is_pasture(&json!({"x": 200.0, "z": 100.0}), &h));
+    }
+
+    #[test]
+    fn weeds_from_histogram_and_fallback() {
+        // 20 points : 5 grandes (état 5), 15 flétries après herbicide (états 7 et 9)
+        let mut h = vec![0.0; 16];
+        h[5] = 5.0;
+        h[7] = 10.0;
+        h[9] = 5.0;
+        let w = weeds(&json!({"weedStates": h, "soil": {"weed": 7.6}}));
+        assert!(w.exact && (w.active - 0.25).abs() < 1e-9 && (w.treated - 0.75).abs() < 1e-9 && w.dominant == 5);
+        // champ 39 de l'auteur avec l'ancien export : moyenne 7,6 -> traitées, aucune alerte
+        let old = weeds(&json!({"soil": {"weed": 7.6}}));
+        assert!(!old.exact && old.active == 0.0 && old.treated == 1.0);
+        // l'ancien export avec 5,0 (tous les points en grandes herbes) reste une alerte
+        assert_eq!(weeds(&json!({"soil": {"weed": 5.0}})).active, 1.0);
+        assert_eq!(weeds(&json!({"soil": {"weed": 0.4}})).active, 0.0);
+    }
+
+    #[test]
+    fn crops_that_plant_no_weeds_are_ignored() {
+        // champ 15 de l'auteur : herbe de prairie, 3 points sur 8 à l'état 6
+        let mut h = vec![0.0; 16];
+        h[0] = 5.0;
+        h[6] = 3.0;
+        let grass = json!({"crop": "FIELDGRASS", "plantsWeed": false, "weedStates": h.clone(), "soil": {"weed": 2.25}});
+        assert_eq!(weeds(&grass).active, 0.0);
+        assert!(!weeds_apply(&grass));
+        // ancien export sans `plantsWeed` : FIELDGRASS reconnu quand même
+        assert_eq!(weeds(&json!({"crop": "FIELDGRASS", "weedStates": h.clone()})).active, 0.0);
+        // une culture qui plante des mauvaises herbes reste comptée
+        let wheat = json!({"crop": "WHEAT", "plantsWeed": true, "weedStates": h});
+        assert!((weeds(&wheat).active - 0.375).abs() < 1e-9);
+    }
+
+    #[test]
+    fn titles_in_both_languages() {
+        assert_eq!(title_for(Lang::Fr, "weeds", "39", 62.0), "Champ 39 : mauvaises herbes (62 %)");
+        assert_eq!(title_for(Lang::Fr, "ph", "115", 6.03), "Champ 115 : pH bas (6,03)");
+        assert_eq!(title_for(Lang::En, "ph", "115", 6.03), "Field 115 : low pH (6.03)");
+        assert_eq!(category_of("straw"), "animals");
+        assert_eq!(category_of("production"), "productions");
+        assert_eq!(title_for(Lang::Fr, "production", "Usine de biogaz · Fumier", 1.0), "Usine de biogaz · Fumier : arrêtée, entrée manquante");
+        assert_eq!(title_for(Lang::En, "production", "Mill · Flour", 2.0), "Mill · Flour : stopped, output full");
+    }
+
+    /// Données réelles (ALMANACH_TEST_DATA) : on affiche ce que l'app signalerait ; avec le BGA de l'auteur (export 0.7.0, sans `enabled`)
+    /// les chaînes fumier / lisier / betteraves vides doivent sortir, la luzerne désactivée non.
+    #[test]
+    fn real_production_alerts_if_available() {
+        let Some(dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
+        let Ok(text) = std::fs::read_to_string(std::path::Path::new(&dir).join("productions.json")) else { return };
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let al = production_alerts(&v["data"], &Rules::default(), &[]);
+        for a in &al {
+            println!("{} | {} | {}", a.key(), a.title(Lang::Fr), a.severity as i32);
+        }
+        if let Some(bga) = list(&v["data"]).iter().find(|p| s(p, "id") == "BGA") {
+            let ids: Vec<&str> = al.iter().filter(|a| a.id.starts_with("BGA:")).map(|a| a.id.as_str()).collect();
+            assert!(!ids.contains(&"BGA:biogasalfalfa") && !ids.contains(&"BGA:biogas"), "{ids:?} {}", bga["name"]);
+        }
+    }
+
+    #[test]
+    fn production_stock_thresholds_before_the_stop() {
+        // BGA : ensilage à 12 % (sous 15 %), fumier à 60 % (bon), digestat presque plein (4 % de place), luzerne désactivée à 0 % (ignorée),
+        // lisier vide mais déjà couvert par l'alerte « arrêtée »
+        let site = json!({"id": "BGA", "name": "Usine", "chains": [
+            {"id": "silage", "name": "Ensilage", "status": "running", "enabled": true, "active": true, "inputs": [{"fillType": "SILAGE", "amountPerCycle": 2120.0}], "outputs": [{"fillType": "DIGESTATE", "amountPerCycle": 1910.0}]},
+            {"id": "manure", "name": "Fumier", "status": "running", "enabled": true, "active": true, "inputs": [{"fillType": "MANURE", "amountPerCycle": 505.0}], "outputs": []},
+            {"id": "liquid", "name": "Lisier", "status": "missing_inputs", "enabled": true, "active": false, "inputs": [{"fillType": "LIQUIDMANURE", "amountPerCycle": 505.0}], "outputs": []}
+        ], "inputs": [
+            {"fillType": "SILAGE", "title": "Ensilage", "level": 18000.0, "capacity": 150000.0, "needed": true},
+            {"fillType": "MANURE", "title": "Fumier", "level": 14400.0, "capacity": 24000.0, "needed": true},
+            {"fillType": "LIQUIDMANURE", "title": "Lisier", "level": 0.0, "capacity": 24000.0, "needed": true},
+            {"fillType": "ALFALFA_FERMENTED", "title": "Luzerne", "level": 0.0, "capacity": 150000.0, "needed": false}
+        ], "outputs": [{"fillType": "DIGESTATE", "title": "Digestat", "level": 720000.0, "capacity": 750000.0, "needed": true}]});
+        let al = production_alerts(&json!([site.clone()]), &Rules::default(), &[]);
+        let keys: Vec<String> = al.iter().map(|a| a.key()).collect();
+        assert_eq!(keys, vec!["production:BGA:liquid", "prodin:BGA:SILAGE", "prodout:BGA:DIGESTATE"]);
+        assert!((al[1].value - 12.0).abs() < 1e-9 && (al[2].value - 4.0).abs() < 1e-9);
+        assert_eq!(al[1].severity, Severity::Warn);
+        assert_eq!(al[1].title(Lang::Fr), "Usine · Ensilage : stock d'entrée bas (12 %)");
+        assert_eq!(al[2].title(Lang::En), "Usine · Digestat : output almost full, room left (4 %)");
+        // seuils réglés plus bas / règles coupées
+        let mut r = Rules::default();
+        r.prod_in_min = 10.0;
+        r.prod_out = false;
+        let keys: Vec<String> = production_alerts(&json!([site.clone()]), &r, &[]).iter().map(|a| a.key()).collect();
+        assert_eq!(keys, vec!["production:BGA:liquid"]);
+        // règle « arrêtée » coupée : le lisier vide reçoit alors l'alerte de stock bas (critique : sous la moitié du seuil)
+        r.production = false;
+        r.prod_in_min = 15.0;
+        let al = production_alerts(&json!([site]), &r, &[]);
+        assert!(al.iter().any(|a| a.key() == "prodin:BGA:LIQUIDMANURE" && a.severity == Severity::Critical));
+    }
+
+    /// Prêts de Bank And Credit de l'auteur après le prélèvement du 10 déc. : prochain prélèvement 36 308 €.
+    #[test]
+    fn loan_alert_follows_balance_and_margin() {
+        use crate::data::Section;
+        use std::sync::Arc;
+        let mk = |data: Value, gt: Value| Arc::new(Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: gt, data, mod_version: String::new(), role: String::new() });
+        let build = |money: f64| {
+            let mut snap = Snapshot::default();
+            snap.sections.insert("rules".into(), mk(json!({"bank": {"present": true}}), Value::Null));
+            snap.sections.insert("farm".into(), mk(json!({"money": money}), json!({"daysPerPeriod": 2.0, "dayInPeriod": 1.0, "hour": 10.0, "minute": 30.0})));
+            snap.sections.insert("bank".into(), mk(json!({"loans": [
+                {"id": 4, "type": 1, "amount": 1300000.0, "restAmount": 617202.07, "interestRate": 4.0, "riskLevel": 1, "duration": 60, "restDuration": 27, "paidOff": false, "monthlyPayment": 23941.48},
+                {"id": 5, "type": 1, "amount": 684000.0, "restAmount": 545071.74, "interestRate": 3.25, "riskLevel": 1, "duration": 60, "restDuration": 47, "paidOff": false, "monthlyPayment": 12366.72}]}), Value::Null));
+            snap
+        };
+        let r = Rules::default();
+        // confortable : 99 677 € pour 36 308 € (marge 20 % = 43 570 €)
+        assert!(loan_alert(&build(99677.0), &r).is_none());
+        // juste : sous le prélèvement + 20 %
+        let a = loan_alert(&build(40000.0), &r).unwrap();
+        assert_eq!(a.severity, Severity::Warn);
+        assert_eq!(a.key(), "loan:due");
+        // insuffisant : sous le prélèvement
+        let a = loan_alert(&build(20000.0), &r).unwrap();
+        assert_eq!(a.severity, Severity::Critical);
+        // 1 jour restant dans une période de 2 jours à 10 h 30 : 24 + 13,5 h = 38 h
+        assert_eq!(a.subject, "36308|38|1");
+        assert_eq!(a.title(Lang::Fr), "Prêts : 36 308 € à payer dans 2 j, solde insuffisant (20 000 €)");
+        assert_eq!(a.title(Lang::En), "Loans: 36,308 € due in 2 d, balance too low (20,000 €)");
+        // marge à 0 : seulement sous le prélèvement ; règle de prêt sans le mod = aucune alerte
+        let mut r0 = Rules::default();
+        r0.loan_margin = 0.0;
+        assert!(loan_alert(&build(40000.0), &r0).is_none());
+        assert!(loan_alert(&Snapshot::default(), &r).is_none());
+        assert_eq!(category_of("loan"), "finances");
+    }
+
+    #[test]
+    fn an_ignored_factory_raises_nothing() {
+        // jus de raisin de l'auteur : tonneaux à 5 % mais consommation très lente, usine marquée « ne plus surveiller »
+        let sites = json!([
+            {"id": "raisinEtape2", "name": "Jus", "chains": [{"id": "a", "name": "Jus", "status": "running", "enabled": true, "active": true, "inputs": [{"fillType": "BARREL", "amountPerCycle": 1.0}], "outputs": []}],
+             "inputs": [{"fillType": "BARREL", "title": "Tonneau", "level": 50.0, "capacity": 1000.0, "needed": true}], "outputs": []},
+            {"id": "Boulangerie", "name": "Boulangerie", "chains": [], "inputs": [{"fillType": "FLOUR", "title": "Farine", "level": 10.0, "capacity": 1000.0, "needed": true}], "outputs": []}
+        ]);
+        let all = production_alerts(&sites, &Rules::default(), &[]);
+        assert_eq!(all.iter().map(|a| a.key()).collect::<Vec<_>>(), vec!["prodin:raisinEtape2:BARREL", "prodin:Boulangerie:FLOUR"]);
+        let kept = production_alerts(&sites, &Rules::default(), &["prod:raisinEtape2".to_string(), "136".to_string()]);
+        assert_eq!(kept.iter().map(|a| a.key()).collect::<Vec<_>>(), vec!["prodin:Boulangerie:FLOUR"]);
+        // « husb:… » ou un numéro de champ ne masquent pas une usine du même nom
+        assert_eq!(production_alerts(&sites, &Rules::default(), &["husb:Boulangerie".to_string(), "Boulangerie".to_string()]).len(), 2);
+    }
+
+    #[test]
+    fn enabled_but_stopped_chains_raise_an_alert() {
+        // site de l'auteur (BGA) le 10 déc. : ensilage en marche, fumier / lisier / betteraves activés mais vides, luzerne désactivée
+        let site = json!({"id": "BGA", "name": "Usine de biogaz", "chains": [
+            {"id": "biogas", "name": "Ensilage", "status": "running", "enabled": true, "active": true, "inputs": [], "outputs": []},
+            {"id": "biogasManure", "name": "Fumier", "status": "missing_inputs", "enabled": true, "active": false, "inputs": [], "outputs": []},
+            {"id": "biogasLiquidManure", "name": "Lisier", "status": "missing_inputs", "enabled": true, "active": false, "inputs": [], "outputs": []},
+            {"id": "biogasalfalfa", "name": "Luzerne", "status": "inactive", "enabled": false, "active": false, "inputs": [], "outputs": []},
+            {"id": "x", "name": "Plein", "status": "no_output_space", "enabled": true, "active": false, "inputs": [], "outputs": []}
+        ]});
+        let al = production_alerts(&json!([site]), &Rules::default(), &[]);
+        assert_eq!(al.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["BGA:biogasManure", "BGA:biogasLiquidManure", "BGA:x"]);
+        assert_eq!(al[0].subject, "Usine de biogaz · Fumier");
+        assert_eq!(al.iter().map(|a| a.value).collect::<Vec<_>>(), vec![1.0, 1.0, 2.0]);
+        assert!(al.iter().all(|a| a.severity == Severity::Warn && a.category() == "productions"));
+        assert!(production_alerts(&json!([]), &Rules::default(), &[]).is_empty());
+    }
+
+    #[test]
+    fn two_storages_of_one_building_are_merged() {
+        let st = serde_json::json!({"silos": [
+            {"id": "p1", "kind": "silo", "name": "Racines", "capacity": 50000.0, "contents": [{"fillType": "SUGARBEET", "level": 50000.0, "capacity": 50000.0}]},
+            {"id": "p1", "kind": "silo", "name": "Racines", "capacity": 500000.0, "contents": [{"fillType": "SUGARBEET", "level": 128476.0, "capacity": 500000.0}]},
+            {"id": "p2", "kind": "silo", "name": "Autre", "capacity": 1000.0, "contents": []}
+        ]});
+        let m = merged_silos(&st);
+        assert_eq!(m.len(), 2);
+        assert_eq!(f(&m[0], "capacity"), 550000.0);
+        assert_eq!(f(&m[0]["contents"][0], "level"), 178476.0);
+        assert_eq!(f(&m[0]["contents"][0], "capacity"), 550000.0);
+        assert!((silo_pct(&m[0]).unwrap() - 32.45).abs() < 0.01);
+        // ancien export (sans capacité par produit, 100 000 + 100 000) : jamais au-dessus de 100 %
+        let old = serde_json::json!({"silos": [
+            {"id": "p1", "kind": "silo", "name": "R", "capacity": 100000.0, "contents": [{"fillType": "SUGARBEET", "level": 50000.0}]},
+            {"id": "p1", "kind": "silo", "name": "R", "capacity": 100000.0, "contents": [{"fillType": "SUGARBEET", "level": 128476.0}]}
+        ]});
+        let m = merged_silos(&old);
+        assert!(silo_pct(&m[0]).unwrap() < 100.0);
+    }
+}

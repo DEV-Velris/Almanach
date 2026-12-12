@@ -1,0 +1,16 @@
+# compilation
+app/target/
+dist/
+*.zip
+
+# fichiers systeme et editeurs
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# notes de travail internes et maquettes (hors depot)
+AGENTS.md
+JOURNAL.md
+TEST_WEEKEND.md
+maquettes/

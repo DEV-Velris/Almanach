@@ -1,0 +1,168 @@
+# Almanach
+
+[English](README.md) · **Français**
+
+Un tableau de bord local pour ta ferme **Farming Simulator 25**. Un petit mod en lecture seule écrit les données de la ferme dans des fichiers JSON ; une application Windows native les lit et affiche toute la ferme sur un second écran, avec un historique que le jeu ne conserve pas.
+
+- **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas d'accès réseau, pas de navigateur intégré. L'application est un seul exécutable d'environ 14 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
+- **Lecture seule.** Le mod ne modifie jamais ta partie. Il observe.
+- Interface en **français et en anglais**, avec une page Paramètres (unités, langue, seuils, notifications).
+- Développé et testé sur la carte **Le Mechet** en solo, avec Precision Farming, Advanced Damage System, Bank And Credit et un mod litres → tonnes. Les autres cartes se lisent aussi, mais seuls les fonds de carte de Le Mechet et de Deutschland sont intégrés.
+
+> Sans lien avec GIANTS Software. *Farming Simulator* est une marque de GIANTS Software.
+
+![Vue d'ensemble de la ferme](docs/screenshots/01-farm.png)
+
+## Fonctionnement
+
+```
+Farming Simulator 25  --mod FS25_FarmExport (Lua)-->  fichiers JSON dans
+Documents\My Games\FarmingSimulator2025\modSettings\FS25_FarmExport\
+                                    |
+                     Almanach (app Rust) les lit et tient un historique SQLite par sauvegarde
+```
+
+Le mod écrit un fichier par sujet (ferme et météo, finances, véhicules, stockage, productions, animaux, champs, marché, contrats, terres, bâtiments, contours des champs, …) et un `status.json` avec les erreurs et le temps pris par chaque section. L'application les relit chaque seconde, ignore un fichier en cours d'écriture, et n'écrit jamais dans le dossier du jeu.
+
+## Fonctionnalités
+
+### Ferme
+Argent, prêt, surface et entretien mensuel des bâtiments ; courbe d'argent sur 30 jours (tirée de l'historique propre à l'app) ; une **carte météo détaillée** avec la fin de la pluie en cours, le retour du beau temps, la prochaine averse, une frise de 24 heures et les jours suivants ; les alertes à surveiller, les contrats acceptés et les machines en service (barres de carburant et d'AdBlue, un clic ouvre le véhicule).
+
+### À faire
+Une seule liste des travaux qui attendent sur tes champs, par ordre d'urgence : contrats qui expirent, retourner les cultures flétries, récolte, désherbage, azote, chaux, semis (« sol prêt » ou « à travailler d'abord »), pierres. Les prévisions de pluie s'affichent à côté des récoltes. Filtres, colonnes triables, panneau de détail et bouton pour ouvrir le champ.
+
+![À faire](docs/screenshots/02-todo.png)
+
+### Carte
+La carte du jeu avec un fond zoomable et déplaçable et **le vrai contour de chaque champ**. Le panneau latéral fonctionne comme celui du jeu : types de cultures (rangés par catégorie), croissance, composition du sol, points importants (champs, véhicules, bâtiments), terres, **à faire** et, avec Precision Farming, type de sol, pH, azote, rendement et taux de semis. Chaque ligne de légende se coche et se décoche ; un clic sur un objet ouvre sa fiche.
+
+![Carte](docs/screenshots/03-map.png)
+
+### Champs
+Cultures en cours, champs prêts à récolter, pâturages (détectés près des bâtiments d'animaux, ou désignés par toi), mauvaises herbes (d'après les états de herbes du jeu, pas une moyenne), chaux et engrais. Avec **Precision Farming** : azote face à la cible de la culture, pH, type de sol, dernier rendement et taux de semis, affichés seulement une fois le champ analysé (comme dans le jeu).
+
+![Champs](docs/screenshots/05-fields.png)
+
+### Véhicules
+Tous les véhicules avec carburant, état, heures, valeur et statut. Filtres réparation, carburant, **lavage** et **peinture** ; consommation moyenne mesurée par l'app. Les machines gérées par **Advanced Damage System** montrent leur vrai état et les pannes connues (le jeu y lit 0 dégât).
+
+![Véhicules](docs/screenshots/04-vehicles.png)
+
+### Stockage
+Silos, silos-couloirs, balles et palettes, avec la valeur du stock au meilleur prix du moment, le meilleur acheteur, la tendance et une courbe d'historique par produit. Prévient quand un silo est presque plein, et quand un silo-couloir a **fini de fermenter et peut être ouvert**.
+
+![Stockage](docs/screenshots/06-storage.png)
+
+### Productions
+Chaque site et chaque chaîne : en marche, arrêtée faute d'entrée ou sortie pleine, stocks d'entrée et de sortie, **combien de temps tient le stock**, et une **marge estimée à l'heure** aux meilleurs prix de vente du moment. Un site peut être exclu des alertes.
+
+### Animaux
+Santé, productivité, nourriture et paille par bâtiment, avec **« tient N jours »** mesuré sur l'historique de l'app. Les bâtiments que tu n'utilises pas pour des animaux peuvent être ignorés.
+
+![Animaux](docs/screenshots/08-animals.png)
+
+### Marché
+Tous les points de vente et les produits, tendances, meilleur acheteur, un **facteur saisonnier** sur 12 mois, une courbe de prix sur 30 jours et une vue « attendre ou vendre ». Les **grandes demandes** ont un bandeau, une étiquette et une alerte si tu as le produit en stock.
+
+![Marché](docs/screenshots/09-market.png)
+
+### Finances
+Revenus et dépenses, et un **bilan mensuel** qui sépare le résultat d'exploitation des investissements (véhicules, bâtiments, terres) et du capital du prêt. Avec **Bank And Credit** : les prêts (taux, reste dû, prochain prélèvement, risque), le taux de la banque et ta capacité d'emprunt, et une alerte quand ton solde ne couvrira pas le prochain prélèvement. Des bulles d'aide expliquent chaque chiffre.
+
+![Finances](docs/screenshots/10-finances.png)
+
+### Contrats
+Contrats disponibles et acceptés avec la récompense, le coût du matériel loué et le **net**, triables, avec le temps restant.
+
+![Contrats](docs/screenshots/11-contracts.png)
+
+### Alertes et notifications
+Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourriture ou paille basse, contrats qui expirent, carburant, silos presque pleins, usines arrêtées ou à sec, prélèvements de prêts, grande demande, pluie annoncée alors que des champs sont prêts, silo-couloir fermenté). Chaque règle a un interrupteur et un seuil. Tu peux **mettre une alerte en sourdine** de 1 à 30 jours de jeu ou ne plus surveiller un bâtiment ou une usine. Notifications Windows en option, regroupées quand plusieurs alertes arrivent ensemble.
+
+![Alertes](docs/screenshots/12-alerts.png)
+
+### Et aussi
+- **Recherche avec `Ctrl+K`** depuis n'importe où : un numéro de champ, un nom de véhicule, un bâtiment, un contrat, un écran.
+- **Unités** : litres ou tonnes, prix au 1 000 L, à la tonne ou aux 100 kg (suit automatiquement un mod litres → tonnes).
+- **Diagnostic** dans Paramètres : version du mod, erreurs, mods détectés, temps par section, et un bouton qui copie tout pour un rapport de bug.
+
+![Diagnostic](docs/screenshots/13-diagnostic.png)
+
+## Installation
+
+1. Ferme le jeu. Copie **`FS25_FarmExport.zip`** dans `Documents\My Games\FarmingSimulator2025\mods`. Ne le renomme pas et ne le décompresse pas.
+2. Lance le jeu, active le mod pour ta sauvegarde et charge-la. Le mod écrit ses fichiers au démarrage de la sauvegarde (une courte pause d'environ 4 secondes au clic sur « Démarrer ») puis les tient à jour pendant la partie.
+3. Lance **`almanach.exe`** (aucune installation). Il retrouve les fichiers tout seul ; si tu as déplacé le dossier du jeu, indique-le dans Paramètres.
+
+Le zip et l'exécutable se construisent avec les commandes plus bas (pas encore de téléchargement de version).
+
+## Réglages et fichiers
+
+- Réglages de l'app et historique : `%APPDATA%\Almanach\` (`settings.json`, `saves\<carte>_<n>.sqlite` : un historique par sauvegarde, séparés).
+- Sortie du mod : `Documents\My Games\FarmingSimulator2025\modSettings\FS25_FarmExport\`.
+- La seule chose que l'app écrit hors de son dossier : l'enregistrement d'une identité de notification Windows « Almanach » (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, utilisateur courant, sans droits administrateur) quand les notifications sont utilisées, envoyées via PowerShell.
+
+## Performances
+
+Le mod est conçu pour ne jamais se sentir : chaque section a son propre intervalle, une section qui dépasse 40 ms voit son intervalle doublé, et les lectures lourdes (échantillonnage du sol de Precision Farming) n'ont lieu que lorsqu'un menu est ouvert. Mesuré en jeu sur Le Mechet : 5 à 30 ms par passage pour les plus grosses sections, environ 3,7 s de travail concentrées sur l'écran « Démarrer » au début de la sauvegarde. Les temps par section sont dans `status.json` et dans la carte Diagnostic de l'app.
+
+## Compatibilité
+
+| Mod / fonction | État |
+|---|---|
+| Precision Farming | Lu en jeu (azote, pH, type de sol, rendement, taux de semis, état d'analyse). |
+| Advanced Damage System (0.9.x) | État, statut et pannes découvertes. ADS 0.12 est géré dans le code mais **pas testé en jeu**. |
+| Bank And Credit | Prêts, taux, capacité, prochain prélèvement (vérifié au centime sur un vrai prélèvement). |
+| Mod litres → tonnes (`FS25_ChangeLiter2Tonnes`) | Détecté ; les unités le suivent. |
+| GreatDemandNotification | Pas nécessaire : la grande demande est lue dans le jeu lui-même. |
+| Multijoueur | **Expérimental et non testé.** Chaque joueur ferait tourner le mod et lirait sa propre ferme ; rien n'a encore tourné sur un serveur. |
+| Autres cartes | Les données se lisent sur toutes les cartes. Fonds de carte intégrés : Le Mechet et Deutschland. Les contours et positions des champs de Deutschland n'ont jamais été exportés en jeu. |
+
+## État du projet
+
+Projet personnel, développé face à une seule sauvegarde (Le Mechet, solo). Attends-toi à des aspérités et [ouvre une issue](https://github.com/DEV-Velris/Almanach/issues) avec le texte du Diagnostic. Les seuils qui sont des hypothèses (par exemple le niveau de chaux sans Precision Farming) sont signalés dans le code et se règlent dans Paramètres quand ils ont un réglage.
+
+## Contenu du dépôt
+
+| Dossier | Contenu |
+|---|---|
+| `app/` | l'application Rust (`src/`, `assets/`, `Cargo.toml`) |
+| `mod/FS25_FarmExport/` | le mod du jeu (`FarmExport.lua`, `modDesc.xml`, icône) |
+| `tools/` | `build_zip.py` (construit le zip du mod), `test_farmexport*.py` (tests Lua avec un faux jeu), `make_logo.py` (logo et icônes) |
+| `docs/screenshots/` | les images ci-dessus |
+
+## Compilation
+
+**Le zip du mod** (Python 3) :
+
+```sh
+python3 -I tools/build_zip.py        # crée mod/FS25_FarmExport.zip
+```
+
+**L'application** (Rust stable) :
+
+```sh
+cd app
+cargo build --release                 # Windows : target\release\almanach.exe
+ALMANACH_TEST_DATA=<dossier de JSON exportés> cargo test --release
+```
+
+Le projet est compilé en croisé depuis Linux (`app/build.sh`, MinGW) par son auteur ; une compilation native sous Windows avec la chaîne GNU devrait fonctionner, mais n'a pas été essayée. Les deux fonds de carte sont intégrés à l'exécutable (`app/assets/*_map.png`).
+
+Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le paquet `lupa`.
+
+## Crédits
+
+- Icônes : [Lucide](https://lucide.dev) (licence ISC, `app/assets/LUCIDE-LICENSE.txt`).
+- Interface : [egui / eframe](https://github.com/emilk/egui). Stockage : SQLite via `rusqlite`.
+- [FS25_FarmMonitor](https://github.com/Cypris2010/FS25_FarmMonitor) (MIT) a servi de référence pour l'API ; aucun code n'a été copié.
+- Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*. Ils appartiennent à leurs auteurs.
+
+## Licence
+
+Almanach est un logiciel libre, sous [licence publique générale GNU v3.0](LICENSE). Tu peux l'utiliser, le modifier et le partager, à condition de citer l'auteur, de garder la même licence et de publier le code source de tes modifications.
+
+## Auteur
+
+Velris
