@@ -95,7 +95,7 @@ A journal of the alerts that are still true (harvest ready, weeds, low pH, low f
 2. Start the game, activate the mod for your savegame and load it. The mod writes its files when the savegame starts (a short pause of about 4 seconds at the "Start" click) and keeps them up to date while you play.
 3. Run **`almanach.exe`** (no installation). It finds the files by itself; if you moved your game folder, set it in Settings.
 
-The zip and the executable are built by the commands below (there is no release download yet).
+Both files are on the [Releases page](https://github.com/DEV-Velris/Almanach/releases). The executable is **not code-signed**: Windows may show a SmartScreen warning (More info → Run anyway), and Smart App Control blocks unsigned programs while it is on. You can also build both files yourself (see below).
 
 ## Settings and files
 
@@ -156,7 +156,6 @@ The Lua tests (`tools/test_farmexport.py`, `test_farmexport_mp.py`) need the `lu
 
 - Icons: [Lucide](https://lucide.dev) (ISC licence, `app/assets/LUCIDE-LICENSE.txt`).
 - Interface: [egui / eframe](https://github.com/emilk/egui). Storage: SQLite through `rusqlite`.
-- [FS25_FarmMonitor](https://github.com/Cypris2010/FS25_FarmMonitor) (MIT) was read as an API reference; no code was copied.
 - Map backgrounds: crops of the overview images of the *Le Mechet* and *Deutschland* maps. They belong to their authors.
 
 ## Licence

@@ -1,6 +1,6 @@
 [package]
 name = "almanach"
-version = "0.21.2"
+version = "1.0.0"
 edition = "2021"
 description = "Almanach - tableau de bord local pour Farming Simulator 25"
 

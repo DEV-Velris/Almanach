@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <modDesc descVersion="114">
     <author>DEV-Velris</author>
-    <version>0.8.2.0</version>
+    <version>1.0.0.0</version>
     <iconFilename>icon_farmExport.dds</iconFilename>
     <title>
         <en>Farm Export</en>

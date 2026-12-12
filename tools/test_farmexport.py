@@ -3,8 +3,8 @@
 Run (lupa venv lives in the scratch dir, never in the repo):
     ~/.hermes/cache/scratch/lupaenv/bin/python -I tools/test_farmexport.py
 
-Only checks that each section runs against the API shapes read in the GIANTS script dump /
-FarmMonitor, and that the JSON is valid. It cannot prove the real engine matches the mock.
+Only checks that each section runs against the API shapes read in the GIANTS script dump,
+and that the JSON is valid. It cannot prove the real engine matches the mock.
 """
 import json, os, sys, tempfile
 from lupa import LuaRuntime

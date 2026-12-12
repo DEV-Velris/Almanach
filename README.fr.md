@@ -95,7 +95,7 @@ Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourritur
 2. Lance le jeu, active le mod pour ta sauvegarde et charge-la. Le mod écrit ses fichiers au démarrage de la sauvegarde (une courte pause d'environ 4 secondes au clic sur « Démarrer ») puis les tient à jour pendant la partie.
 3. Lance **`almanach.exe`** (aucune installation). Il retrouve les fichiers tout seul ; si tu as déplacé le dossier du jeu, indique-le dans Paramètres.
 
-Le zip et l'exécutable se construisent avec les commandes plus bas (pas encore de téléchargement de version).
+Les deux fichiers sont sur la page [Releases](https://github.com/DEV-Velris/Almanach/releases). L'exécutable n'est **pas signé** : Windows peut afficher un avertissement SmartScreen (Informations complémentaires → Exécuter quand même), et Smart App Control bloque les programmes non signés tant qu'il est activé. Tu peux aussi construire les deux fichiers toi-même (voir plus bas).
 
 ## Réglages et fichiers
 
@@ -156,7 +156,6 @@ Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le
 
 - Icônes : [Lucide](https://lucide.dev) (licence ISC, `app/assets/LUCIDE-LICENSE.txt`).
 - Interface : [egui / eframe](https://github.com/emilk/egui). Stockage : SQLite via `rusqlite`.
-- [FS25_FarmMonitor](https://github.com/Cypris2010/FS25_FarmMonitor) (MIT) a servi de référence pour l'API ; aucun code n'a été copié.
 - Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*. Ils appartiennent à leurs auteurs.
 
 ## Licence

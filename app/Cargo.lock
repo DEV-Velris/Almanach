@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "almanach"
-version = "0.21.2"
+version = "1.0.0"
 dependencies = [
  "earcutr",
  "eframe",

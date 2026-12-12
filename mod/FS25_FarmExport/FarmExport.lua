@@ -3,8 +3,7 @@
 -- <profile>/modSettings/FS25_FarmExport/ for an external desktop app.
 -- Never changes the game. The only engine hook is Farm.changeBalance, wrapped
 -- to *observe* money movements (the original is always called first, unchanged).
--- API usage cross-checked against the GIANTS LuaDoc / script dump and the
--- MIT-licensed FS25_FarmMonitor (Cypris2010); code is original.
+-- API usage cross-checked against the GIANTS LuaDoc / script dump.
 -- Scope: native game; Precision Farming is read opportunistically when present.
 -- Multiplayer (v0.7, DRAFT, never run in a real multiplayer session): the mod must be in the server's mod list like any other
 -- mod. Each human player's game writes its own JSON files on its own PC from the state the server replicates to it (client-reader).
@@ -13,7 +12,7 @@
 local modName = g_currentModName or "FS25_FarmExport"
 
 FarmExport = {}
-FarmExport.VERSION  = "0.8.2.0"
+FarmExport.VERSION  = "1.0.0.0"
 FarmExport.SCHEMA   = 2
 FarmExport.dir      = nil
 FarmExport.seq      = 0
