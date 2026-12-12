@@ -11,8 +11,6 @@ Un tableau de bord local pour ta ferme **Farming Simulator 25**. Un petit mod en
 
 > Sans lien avec GIANTS Software. *Farming Simulator* est une marque de GIANTS Software.
 
-![Vue d'ensemble de la ferme](docs/screenshots/01-farm.png)
-
 ## Fonctionnement
 
 ```
@@ -28,6 +26,8 @@ Le mod écrit un fichier par sujet (ferme et météo, finances, véhicules, stoc
 
 ### Ferme
 Argent, prêt, surface et entretien mensuel des bâtiments ; courbe d'argent sur 30 jours (tirée de l'historique propre à l'app) ; une **carte météo détaillée** avec la fin de la pluie en cours, le retour du beau temps, la prochaine averse, une frise de 24 heures et les jours suivants ; les alertes à surveiller, les contrats acceptés et les machines en service (barres de carburant et d'AdBlue, un clic ouvre le véhicule).
+
+![Ferme](docs/screenshots/01-farm.png)
 
 ### À faire
 Une seule liste des travaux qui attendent sur tes champs, par ordre d'urgence : contrats qui expirent, retourner les cultures flétries, récolte, désherbage, azote, chaux, semis (« sol prêt » ou « à travailler d'abord »), pierres. Les prévisions de pluie s'affichent à côté des récoltes. Filtres, colonnes triables, panneau de détail et bouton pour ouvrir le champ.

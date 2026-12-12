@@ -11,8 +11,6 @@ A local dashboard for your **Farming Simulator 25** farm. A small read-only mod 
 
 > Not affiliated with GIANTS Software. *Farming Simulator* is a trademark of GIANTS Software.
 
-![Farm overview](docs/screenshots/01-farm.png)
-
 ## How it works
 
 ```
@@ -28,6 +26,8 @@ The mod writes one file per topic (farm and weather, finances, vehicles, storage
 
 ### Farm
 Cash, loan, owned area and monthly building upkeep; a 30-day money curve (from the app's own history); a detailed **weather card** with the end of the current rain, the return of fair weather, the next shower, a 24-hour strip and the following days; the alerts to watch, accepted contracts and the machines currently working (fuel and AdBlue bars, click to open the vehicle).
+
+![Farm](docs/screenshots/01-farm.png)
 
 ### To do
 One list of the work waiting on your fields, ordered by urgency: contracts about to expire, till under withered crops, harvest, weeding, nitrogen, lime, sowing (with "soil ready" or "to work first"), stones. Rain forecasts appear next to harvest jobs. Filters, sortable columns, a detail panel and a button to open the field.
