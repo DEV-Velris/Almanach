@@ -12,7 +12,7 @@
 local modName = g_currentModName or "FS25_FarmExport"
 
 FarmExport = {}
-FarmExport.VERSION  = "1.0.0.0"
+FarmExport.VERSION  = "1.0.1.0"
 FarmExport.SCHEMA   = 2
 FarmExport.dir      = nil
 FarmExport.seq      = 0

@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <modDesc descVersion="114">
     <author>DEV-Velris</author>
-    <version>1.0.0.0</version>
+    <version>1.0.1.0</version>
     <iconFilename>icon_farmExport.dds</iconFilename>
     <title>
-        <en>Farm Export</en>
-        <fr>Farm Export</fr>
+        <en>Almanach</en>
+        <fr>Almanach</fr>
     </title>
     <description>
-        <en>Writes live farm data (money and finances, weather forecast, vehicles, fields and soil, storage, bales and pallets, productions, animals, market prices, contracts, farmlands, buildings) as JSON files in modSettings/FS25_FarmExport for an external desktop app. Read-only: it never changes the game.</en>
-        <fr>Ecrit les donnees de la ferme en direct (argent et finances, previsions meteo, vehicules, champs et sol, stockage, balles et palettes, productions, animaux, prix du marche, contrats, parcelles, batiments) en JSON dans modSettings/FS25_FarmExport pour une application externe. Lecture seule : ne modifie jamais le jeu.</fr>
+        <en>Writes live farm data (money and finances, weather forecast, vehicles, fields and soil, storage, bales and pallets, productions, animals, market prices, contracts, farmlands, buildings) as JSON files in modSettings/FS25_FarmExport for the Almanach desktop app (separate download, the mod shows nothing in game). Read-only: it never changes the game.</en>
+        <fr>Ecrit les donnees de la ferme en direct (argent et finances, previsions meteo, vehicules, champs et sol, stockage, balles et palettes, productions, animaux, prix du marche, contrats, parcelles, batiments) en JSON dans modSettings/FS25_FarmExport pour l'application Almanach (a telecharger a part, le mod n'affiche rien en jeu). Lecture seule : ne modifie jamais le jeu.</fr>
     </description>
     <multiplayer supported="true"/>
     <extraSourceFiles>

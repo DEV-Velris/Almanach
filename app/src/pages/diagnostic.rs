@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Version du mod que cette version de l'application attend (à relever à chaque nouvelle version du mod utile à l'application).
-pub const EXPECTED_MOD: &str = "1.0.0.0";
+pub const EXPECTED_MOD: &str = "1.0.1.0";
 
 /// Fonctions de l'application qui demandent une version minimale du mod : (version, français, anglais).
 const FEATURES: &[(&str, &str, &str)] = &[
