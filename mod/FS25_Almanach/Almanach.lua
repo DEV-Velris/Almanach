@@ -1,28 +1,28 @@
--- FarmExport.lua  (v0.3)
+-- Almanach.lua  (v0.3)
 -- Read-only exporter: writes the player's farm state as JSON files in
--- <profile>/modSettings/FS25_FarmExport/ for an external desktop app.
+-- <profile>/modSettings/FS25_Almanach/ for an external desktop app.
 -- Never changes the game. The only engine hook is Farm.changeBalance, wrapped
 -- to *observe* money movements (the original is always called first, unchanged).
 -- API usage cross-checked against the GIANTS LuaDoc / script dump.
 -- Scope: native game; Precision Farming is read opportunistically when present.
 -- Multiplayer (v0.7, DRAFT, never run in a real multiplayer session): the mod must be in the server's mod list like any other
 -- mod. Each human player's game writes its own JSON files on its own PC from the state the server replicates to it (client-reader).
--- A dedicated server writes nothing. See FarmExport.detectRole and the `mpdiag` section (what a client really receives).
+-- A dedicated server writes nothing. See Almanach.detectRole and the `mpdiag` section (what a client really receives).
 
-local modName = g_currentModName or "FS25_FarmExport"
+local modName = g_currentModName or "FS25_Almanach"
 
-FarmExport = {}
-FarmExport.VERSION  = "1.0.1.0"
-FarmExport.SCHEMA   = 2
-FarmExport.dir      = nil
-FarmExport.seq      = 0
-FarmExport.failed   = {}   -- section -> error message (logged once per failure streak)
-FarmExport.storeCache = {}
-FarmExport.fin      = {}   -- farmId -> { [statName] = { income, expense, count } }
-FarmExport.maxSamples = 20 -- field sample points
+Almanach = {}
+Almanach.VERSION  = "1.1.0.0"
+Almanach.SCHEMA   = 2
+Almanach.dir      = nil
+Almanach.seq      = 0
+Almanach.failed   = {}   -- section -> error message (logged once per failure streak)
+Almanach.storeCache = {}
+Almanach.fin      = {}   -- farmId -> { [statName] = { income, expense, count } }
+Almanach.maxSamples = 20 -- field sample points
 
 -- milliseconds between exports, per section
-FarmExport.sections = {
+Almanach.sections = {
     { name = "farm",        every = 2000,  fn = "collectFarm", anyFarm = true },
     { name = "finances",    every = 5000,  fn = "collectFinances" },
     -- loans of the "Bank And Credit" mod (FS25_BankCredit): nothing is written when that mod is not loaded
@@ -50,11 +50,11 @@ FarmExport.sections = {
     { name = "catalog",     every = 8000,  fn = "collectCatalog", once = true },
     { name = "probe",       every = 20000, fn = "collectProbe",   once = true },
 }
-for i, s in ipairs(FarmExport.sections) do
+for i, s in ipairs(Almanach.sections) do
     s.timer = math.max(0, s.every - 400 * i) -- stagger the first tick over a few frames
 end
 
-addModEventListener(FarmExport)
+addModEventListener(Almanach)
 
 -- ---------------------------------------------------------------------------
 -- JSON encoder (arrays are tagged with arr(); everything else is an object)
@@ -117,7 +117,7 @@ local function encode(v, out)
     end
 end
 
-function FarmExport.toJSON(v)
+function Almanach.toJSON(v)
     local out = {}
     encode(v, out)
     return table.concat(out)
@@ -237,7 +237,7 @@ end
 -- Multiplayer role, read from the engine (flags per the Premiumlike LS25 guide: single = server+client, host = listen server =
 -- server+client with isMultiplayer, client = client only, dedicated = g_dedicatedServer set). Every flag is also exported by mpdiag so a
 -- wrong assumption shows up in the first real test.
-function FarmExport.detectRole()
+function Almanach.detectRole()
     local m = g_currentMission
     local mdi = (m ~= nil and type(m.missionDynamicInfo) == "table") and m.missionDynamicInfo or nil
     local isServer = call(m, "getIsServer") == true
@@ -327,20 +327,20 @@ local function infoRows(list)
     return out
 end
 
-function FarmExport.writeFile(name, payload)
-    local f = io.open(FarmExport.dir .. name .. ".json", "w")
+function Almanach.writeFile(name, payload)
+    local f = io.open(Almanach.dir .. name .. ".json", "w")
     if f == nil then
-        if not FarmExport.failed["io:" .. name] then
-            FarmExport.failed["io:" .. name] = "cannot open file"
-            print("[FarmExport] ERROR: cannot open " .. FarmExport.dir .. name .. ".json")
+        if not Almanach.failed["io:" .. name] then
+            Almanach.failed["io:" .. name] = "cannot open file"
+            print("[Almanach] ERROR: cannot open " .. Almanach.dir .. name .. ".json")
         end
         return
     end
-    f:write(FarmExport.toJSON(payload))
+    f:write(Almanach.toJSON(payload))
     f:close()
 end
 
-function FarmExport.gameTime()
+function Almanach.gameTime()
     local env = g_currentMission.environment
     if env == nil then return nil end
     return {
@@ -356,17 +356,17 @@ function FarmExport.gameTime()
     }
 end
 
-function FarmExport.header(section)
-    FarmExport.seq = FarmExport.seq + 1
+function Almanach.header(section)
+    Almanach.seq = Almanach.seq + 1
     return {
-        schema   = FarmExport.SCHEMA,
-        mod      = FarmExport.VERSION,
+        schema   = Almanach.SCHEMA,
+        mod      = Almanach.VERSION,
         section  = section,
-        seq      = FarmExport.seq,
+        seq      = Almanach.seq,
         wall     = getDate and getDate("%Y-%m-%dT%H:%M:%S") or nil,
-        gameTime = FarmExport.gameTime(),
+        gameTime = Almanach.gameTime(),
         farmId   = myFarmId(),
-        role     = FarmExport.role and FarmExport.role.name or nil, -- single | host | client (never dedicated: nothing is written there)
+        role     = Almanach.role and Almanach.role.name or nil, -- single | host | client (never dedicated: nothing is written there)
     }
 end
 
@@ -375,24 +375,24 @@ end
 -- the movement per MoneyType (session totals). Any failure here is swallowed.
 -- ---------------------------------------------------------------------------
 
-function FarmExport.installMoneyObserver()
-    if FarmExport.origChangeBalance ~= nil then return end
+function Almanach.installMoneyObserver()
+    if Almanach.origChangeBalance ~= nil then return end
     if Farm == nil or type(Farm.changeBalance) ~= "function" then return end
     local orig = Farm.changeBalance
-    FarmExport.origChangeBalance = orig
+    Almanach.origChangeBalance = orig
     Farm.changeBalance = function(farm, amount, moneyType, ...)
         local r1, r2 = orig(farm, amount, moneyType, ...)
         pcall(function()
             if type(amount) ~= "number" or amount == 0 then return end
             local fid = farm.farmId
             if fid == nil or fid == 0 then return end
-            FarmExport.moneyHits = (FarmExport.moneyHits or 0) + 1
+            Almanach.moneyHits = (Almanach.moneyHits or 0) + 1
             local key = "other"
             if type(moneyType) == "table" then
                 key = moneyType.statistic or moneyType.name or moneyType.title or tostring(moneyType.id or "other")
             end
-            local perFarm = FarmExport.fin[fid]
-            if perFarm == nil then perFarm = {}; FarmExport.fin[fid] = perFarm end
+            local perFarm = Almanach.fin[fid]
+            if perFarm == nil then perFarm = {}; Almanach.fin[fid] = perFarm end
             local e = perFarm[key]
             if e == nil then e = { income = 0, expense = 0, count = 0 }; perFarm[key] = e end
             if amount > 0 then e.income = e.income + amount else e.expense = e.expense - amount end
@@ -402,58 +402,58 @@ function FarmExport.installMoneyObserver()
     end
 end
 
-function FarmExport.removeMoneyObserver()
-    if FarmExport.origChangeBalance ~= nil and Farm ~= nil then
-        Farm.changeBalance = FarmExport.origChangeBalance
+function Almanach.removeMoneyObserver()
+    if Almanach.origChangeBalance ~= nil and Farm ~= nil then
+        Farm.changeBalance = Almanach.origChangeBalance
     end
-    FarmExport.origChangeBalance = nil
+    Almanach.origChangeBalance = nil
 end
 
 -- ---------------------------------------------------------------------------
 -- Lifecycle
 -- ---------------------------------------------------------------------------
 
-function FarmExport:loadMap(name)
-    FarmExport.role = FarmExport.detectRole()
-    if FarmExport.role.dedicated then
+function Almanach:loadMap(name)
+    Almanach.role = Almanach.detectRole()
+    if Almanach.role.dedicated then
         -- no player, no dashboard: a dedicated server must not spend CPU or touch the disk for this
-        FarmExport.disabled = true
-        print("[FarmExport] v" .. FarmExport.VERSION .. " dedicated server: export disabled, nothing is written here")
+        Almanach.disabled = true
+        print("[Almanach] v" .. Almanach.VERSION .. " dedicated server: export disabled, nothing is written here")
         return
     end
-    FarmExport.dir = getUserProfileAppPath() .. "modSettings/" .. modName .. "/"
-    createFolder(FarmExport.dir)
-    FarmExport.installMoneyObserver()
-    print("[FarmExport] v" .. FarmExport.VERSION .. " loaded, role " .. FarmExport.role.name .. ", output: " .. FarmExport.dir)
+    Almanach.dir = getUserProfileAppPath() .. "modSettings/" .. modName .. "/"
+    createFolder(Almanach.dir)
+    Almanach.installMoneyObserver()
+    print("[Almanach] v" .. Almanach.VERSION .. " loaded, role " .. Almanach.role.name .. ", output: " .. Almanach.dir)
 end
 
-function FarmExport:deleteMap()
-    FarmExport.removeMoneyObserver()
-    if FarmExport.dir ~= nil then
-        FarmExport.writeFile("status", {
-            schema = FarmExport.SCHEMA, mod = FarmExport.VERSION, running = false,
+function Almanach:deleteMap()
+    Almanach.removeMoneyObserver()
+    if Almanach.dir ~= nil then
+        Almanach.writeFile("status", {
+            schema = Almanach.SCHEMA, mod = Almanach.VERSION, running = false,
             wall = getDate and getDate("%Y-%m-%dT%H:%M:%S") or nil,
         })
     end
 end
 
-function FarmExport.writeStatus()
+function Almanach.writeStatus()
     local errs = {}
-    for k, v in pairs(FarmExport.failed) do errs[k] = tostring(v) end
-    FarmExport.writeFile("status", {
-        schema = FarmExport.SCHEMA, mod = FarmExport.VERSION, running = true,
+    for k, v in pairs(Almanach.failed) do errs[k] = tostring(v) end
+    Almanach.writeFile("status", {
+        schema = Almanach.SCHEMA, mod = Almanach.VERSION, running = true,
         wall = getDate and getDate("%Y-%m-%dT%H:%M:%S") or nil,
-        seq = FarmExport.seq,
+        seq = Almanach.seq,
         errors = errs,
-        timingMs = FarmExport.timing, -- per section: last / max duration in ms of collect + encode + write, and run count
+        timingMs = Almanach.timing, -- per section: last / max duration in ms of collect + encode + write, and run count
     })
 end
 
-FarmExport.statusTimer = 0
-FarmExport.timing = {}
+Almanach.statusTimer = 0
+Almanach.timing = {}
 
 -- high resolution clock in seconds: engine getTimeSec (os.clock is not available in the game sandbox)
-function FarmExport.now()
+function Almanach.now()
     if type(getTimeSec) == "function" then
         local ok, t = pcall(getTimeSec)
         if ok and type(t) == "number" then return t end
@@ -462,38 +462,38 @@ function FarmExport.now()
     return nil
 end
 
-function FarmExport.runSection(s)
+function Almanach.runSection(s)
     -- spectator / no farm yet: only the sections that say something useful without a farm (connection heartbeat, rules, diagnostic)
     if not s.anyFarm and not hasFarm() then return end
-    local t0 = FarmExport.now()
-    local ok, data = pcall(FarmExport[s.fn], FarmExport)
+    local t0 = Almanach.now()
+    local ok, data = pcall(Almanach[s.fn], Almanach)
     if ok and data ~= nil then
-        local payload = FarmExport.header(s.name)
+        local payload = Almanach.header(s.name)
         payload.data = data
-        FarmExport.writeFile(s.name, payload)
-        FarmExport.failed[s.name] = nil
-        local t1 = FarmExport.now()
+        Almanach.writeFile(s.name, payload)
+        Almanach.failed[s.name] = nil
+        local t1 = Almanach.now()
         if t0 ~= nil and t1 ~= nil then
             local ms = (t1 - t0) * 1000
-            local tm = FarmExport.timing[s.name]
-            if tm == nil then tm = { last = 0, max = 0, runs = 0 }; FarmExport.timing[s.name] = tm end
+            local tm = Almanach.timing[s.name]
+            if tm == nil then tm = { last = 0, max = 0, runs = 0 }; Almanach.timing[s.name] = tm end
             tm.last = round(ms, 2)
             tm.max = math.max(tm.max, tm.last)
             tm.runs = tm.runs + 1
             -- watchdog: a pass slower than 40 ms (about 2.5 frames) gets its interval doubled, up to x4
-            if ms > 40 and s.name ~= "pfsampled" and not FarmExport.pfForceAll then
+            if ms > 40 and s.name ~= "pfsampled" and not Almanach.pfForceAll then
                 s.baseEvery = s.baseEvery or s.every
                 if s.every < s.baseEvery * 4 then
                     s.every = s.every * 2
-                    print(string.format("[FarmExport] section '%s' took %.0f ms: interval raised to %d ms", s.name, ms, s.every))
+                    print(string.format("[Almanach] section '%s' took %.0f ms: interval raised to %d ms", s.name, ms, s.every))
                 end
             end
         end
     elseif not ok then
-        if FarmExport.failed[s.name] == nil then
-            print("[FarmExport] ERROR in section '" .. s.name .. "': " .. tostring(data))
+        if Almanach.failed[s.name] == nil then
+            print("[Almanach] ERROR in section '" .. s.name .. "': " .. tostring(data))
         end
-        FarmExport.failed[s.name] = tostring(data)
+        Almanach.failed[s.name] = tostring(data)
     end
 end
 
@@ -504,73 +504,73 @@ end
 --  phase "start"   (Mission00.onStartMission: after the click on Start): first export of every regular section (cheap, ~60 ms)
 --                  + PF reads that phase "loaded" could not do. One-shot sections (catalog, probe) keep their later schedule.
 -- Errors are caught per section; the normal schedule continues afterwards.
-function FarmExport.prefill(phase)
-    if FarmExport.dir == nil then return end
+function Almanach.prefill(phase)
+    if Almanach.dir == nil then return end
     phase = phase or "start"
-    local t0 = FarmExport.now()
+    local t0 = Almanach.now()
     -- hook log for mpdiag: do these hooks fire on a client, and when (ms since the mission object exists)?
-    FarmExport.hookLog = FarmExport.hookLog or {}
-    FarmExport.hookLog[#FarmExport.hookLog + 1] = { phase = phase, timeMs = g_currentMission and num(g_currentMission.time) or nil }
+    Almanach.hookLog = Almanach.hookLog or {}
+    Almanach.hookLog[#Almanach.hookLog + 1] = { phase = phase, timeMs = g_currentMission and num(g_currentMission.time) or nil }
     -- A client joining a server: the field density maps are still streaming in, so a forced all-at-once read would freeze the join
     -- for ~3.5 s to read mostly empty fields. Clients keep the normal incremental schedule (menu-gated PF reads, 6 other fields / 4 s).
-    local clientOnly = FarmExport.role ~= nil and FarmExport.role.name == "client"
+    local clientOnly = Almanach.role ~= nil and Almanach.role.name == "client"
     if phase == "loaded" then
         if clientOnly then return end
-        if FarmExport.pfPrefilled then return end
-        FarmExport.pfForceAll = true
+        if Almanach.pfPrefilled then return end
+        Almanach.pfForceAll = true
         local order = {}
-        for _, s in ipairs(FarmExport.sections) do if s.name == "pfsampled" then order[1] = s end end
-        local ok, err = pcall(FarmExport.runSection, order[1])
-        FarmExport.pfForceAll = false
-        if not ok then print("[FarmExport] prefill(loaded) error: " .. tostring(err)) end
-        FarmExport.pfPrefilled = next(FarmExport.pfSampled) ~= nil
-        local t1 = FarmExport.now()
+        for _, s in ipairs(Almanach.sections) do if s.name == "pfsampled" then order[1] = s end end
+        local ok, err = pcall(Almanach.runSection, order[1])
+        Almanach.pfForceAll = false
+        if not ok then print("[Almanach] prefill(loaded) error: " .. tostring(err)) end
+        Almanach.pfPrefilled = next(Almanach.pfSampled) ~= nil
+        local t1 = Almanach.now()
         local n = 0
-        for _ in pairs(FarmExport.pfSampled) do n = n + 1 end
-        print(string.format("[FarmExport] prefill(loaded): %d farmlands read in %.0f ms%s", n,
-            (t0 ~= nil and t1 ~= nil) and (t1 - t0) * 1000 or -1, FarmExport.pfPrefilled and "" or " (PF or farmlands not ready, retry at start)"))
-        FarmExport.timing = {}
+        for _ in pairs(Almanach.pfSampled) do n = n + 1 end
+        print(string.format("[Almanach] prefill(loaded): %d farmlands read in %.0f ms%s", n,
+            (t0 ~= nil and t1 ~= nil) and (t1 - t0) * 1000 or -1, Almanach.pfPrefilled and "" or " (PF or farmlands not ready, retry at start)"))
+        Almanach.timing = {}
         return
     end
-    if FarmExport.prefilled then return end
-    FarmExport.prefilled = true
-    FarmExport.pfForceAll = not clientOnly
+    if Almanach.prefilled then return end
+    Almanach.prefilled = true
+    Almanach.pfForceAll = not clientOnly
     local order = {}
-    for _, s in ipairs(FarmExport.sections) do if s.name == "pfsampled" then order[#order + 1] = s end end
-    for _, s in ipairs(FarmExport.sections) do if s.name ~= "pfsampled" and not s.once then order[#order + 1] = s end end
+    for _, s in ipairs(Almanach.sections) do if s.name == "pfsampled" then order[#order + 1] = s end end
+    for _, s in ipairs(Almanach.sections) do if s.name ~= "pfsampled" and not s.once then order[#order + 1] = s end end
     for _, s in ipairs(order) do
-        local ok, err = pcall(FarmExport.runSection, s)
-        if not ok then print("[FarmExport] prefill error in '" .. s.name .. "': " .. tostring(err)) end
+        local ok, err = pcall(Almanach.runSection, s)
+        if not ok then print("[Almanach] prefill error in '" .. s.name .. "': " .. tostring(err)) end
         s.timer = 0
     end
-    FarmExport.pfForceAll = false
-    local t1 = FarmExport.now()
+    Almanach.pfForceAll = false
+    local t1 = Almanach.now()
     local parts = {}
-    for name, tm in pairs(FarmExport.timing) do parts[#parts + 1] = string.format("%s %.0f", name, tm.last) end
+    for name, tm in pairs(Almanach.timing) do parts[#parts + 1] = string.format("%s %.0f", name, tm.last) end
     table.sort(parts)
-    FarmExport.timing = {}
-    FarmExport.writeStatus()
+    Almanach.timing = {}
+    Almanach.writeStatus()
     if t0 ~= nil and t1 ~= nil then
-        print(string.format("[FarmExport] prefill(start) done in %.0f ms (%s)", (t1 - t0) * 1000, table.concat(parts, ", ")))
+        print(string.format("[Almanach] prefill(start) done in %.0f ms (%s)", (t1 - t0) * 1000, table.concat(parts, ", ")))
     end
 end
 
 local function hookMission(fnName, phase)
     if Mission00 ~= nil and Mission00[fnName] ~= nil and Utils ~= nil and Utils.appendedFunction ~= nil then
         Mission00[fnName] = Utils.appendedFunction(Mission00[fnName], function()
-            local ok, err = pcall(FarmExport.prefill, phase)
-            if not ok then print("[FarmExport] prefill(" .. phase .. ") failed: " .. tostring(err)) end
+            local ok, err = pcall(Almanach.prefill, phase)
+            if not ok then print("[Almanach] prefill(" .. phase .. ") failed: " .. tostring(err)) end
         end)
     end
 end
 hookMission("loadMission00Finished", "loaded")
 hookMission("onStartMission", "start")
 
-function FarmExport:update(dt)
+function Almanach:update(dt)
     local mission = g_currentMission
-    if FarmExport.disabled or mission == nil or not mission.isMissionStarted or FarmExport.dir == nil then return end
+    if Almanach.disabled or mission == nil or not mission.isMissionStarted or Almanach.dir == nil then return end
 
-    for _, s in ipairs(FarmExport.sections) do
+    for _, s in ipairs(Almanach.sections) do
         if not s.done then
             s.timer = s.timer + dt
             if s.timer >= s.every then
@@ -580,15 +580,15 @@ function FarmExport:update(dt)
                     s.runs = (s.runs or 0) + 1
                     if s.runs >= s.maxRuns then s.done = true end
                 end
-                FarmExport.runSection(s)
+                Almanach.runSection(s)
             end
         end
     end
 
-    FarmExport.statusTimer = FarmExport.statusTimer + dt
-    if FarmExport.statusTimer >= 5000 then
-        FarmExport.statusTimer = 0
-        FarmExport.writeStatus()
+    Almanach.statusTimer = Almanach.statusTimer + dt
+    if Almanach.statusTimer >= 5000 then
+        Almanach.statusTimer = 0
+        Almanach.writeStatus()
     end
 end
 
@@ -677,7 +677,7 @@ local SETTING_KEYS = {
     "isSnowEnabled", "automaticMotorStartEnabled", "stopAndGoBraking",
 }
 
-function FarmExport:collectFarm()
+function Almanach:collectFarm()
     local mission = g_currentMission
     local mi      = mission.missionInfo
     local farmId  = myFarmId()
@@ -701,7 +701,7 @@ function FarmExport:collectFarm()
         sessionTimeMs = num(mission.time),
     }
     -- multiplayer info for the app: a client that just joined still receives the world (field maps stream in over several minutes)
-    local role = FarmExport.role or FarmExport.detectRole()
+    local role = Almanach.role or Almanach.detectRole()
     d.mp = { role = role.name, multiplayer = role.multiplayer, serverName = role.serverName, hasFarm = farmId ~= nil and farmId > 0 }
 
     d.settings = {}
@@ -743,14 +743,14 @@ end
 -- Section: finances (session income/expenses per money type + engine stats)
 -- ---------------------------------------------------------------------------
 
-function FarmExport:collectFinances()
+function Almanach:collectFinances()
     local farmId = myFarmId()
     local farm   = g_farmManager and g_farmManager:getFarmById(farmId)
     local d = { money = farm and farm.money or nil, loan = farm and farm.loan or nil }
 
     -- observed since this game session started (not since the savegame was created)
     local byType, inc, exp = {}, 0, 0
-    for key, e in pairs(FarmExport.fin[farmId] or {}) do
+    for key, e in pairs(Almanach.fin[farmId] or {}) do
         byType[key] = { income = round(e.income), expense = round(e.expense), count = e.count }
         inc = inc + e.income
         exp = exp + e.expense
@@ -758,8 +758,8 @@ function FarmExport:collectFinances()
     d.session = { income = round(inc), expense = round(exp), net = round(inc - exp), byType = byType }
     -- Farm.changeBalance runs where the money is booked (the server). A pure client may never see the hook fire, so the per-type
     -- session totals above are then incomplete: `observed` tells the app whether they can be trusted.
-    local role = FarmExport.role
-    d.session.observed = (role ~= nil and role.isServer) or (FarmExport.moneyHits or 0) > 0
+    local role = Almanach.role
+    d.session.observed = (role ~= nil and role.isServer) or (Almanach.moneyHits or 0) > 0
 
     -- engine-side stats (layout varies, so dumped generically; see probe.json)
     if farm ~= nil and type(farm.stats) == "table" then
@@ -800,7 +800,7 @@ local function bankPresent()
         and g_currentMission ~= nil and type(g_currentMission.bankManager) == "table"
 end
 
-function FarmExport:collectBank()
+function Almanach:collectBank()
     if not bankPresent() then return nil end
     local bm = g_currentMission.bankManager
     local farmId = myFarmId()
@@ -876,7 +876,7 @@ function FarmExport:collectBank()
         d.avgIncome = round(call(it, "getSafeAvgIncome", farmId))
         d.hasIncomeHistory = call(it, "hasHistory", farmId)
     end
-    local c = FarmExport.bankCache
+    local c = Almanach.bankCache
     local nowMs = (g_time or 0)
     if c == nil or c.farmId ~= farmId or nowMs - c.t > 120000 or nowMs < c.t then
         c = { t = nowMs, farmId = farmId }
@@ -887,7 +887,7 @@ function FarmExport:collectBank()
                 c.effectiveLimit = round(call(cs, "getEffectiveLimit", farmId, call(bs, "getAvailableCapacity") or 0, repo, bs))
             end
         end
-        FarmExport.bankCache = c
+        Almanach.bankCache = c
     end
     d.assets, d.borrowerLimit, d.effectiveLimit = c.assets, c.borrowerLimit, c.effectiveLimit
 
@@ -915,7 +915,7 @@ end
 local function storeInfo(vehicle)
     local xml = vehicle.configFileName
     if xml == nil then return nil end
-    local c = FarmExport.storeCache[xml]
+    local c = Almanach.storeCache[xml]
     if c ~= nil then return c end
     c = { category = "", brand = "", price = 0, name = "" }
     if g_storeManager ~= nil then
@@ -930,7 +930,7 @@ local function storeInfo(vehicle)
             end
         end
     end
-    FarmExport.storeCache[xml] = c
+    Almanach.storeCache[xml] = c
     return c
 end
 
@@ -975,7 +975,7 @@ local function moneyOf(v, dec)
     return round(v, dec or 0)
 end
 
-function FarmExport:collectVehicles()
+function Almanach:collectVehicles()
     local result = arr()
     local farmId = myFarmId()
     local vs = g_currentMission.vehicleSystem
@@ -1126,7 +1126,7 @@ local function objectStorageContents(p)
     return contents, total
 end
 
-function FarmExport:collectStorage()
+function Almanach:collectStorage()
     local farmId = myFarmId()
     local ps = g_currentMission.placeableSystem
     local silos = arr()
@@ -1239,7 +1239,7 @@ local function prodStatusName(status)
     return "stopped"
 end
 
-function FarmExport:collectProductions()
+function Almanach:collectProductions()
     local result = arr()
     local farmId = myFarmId()
     local ps = g_currentMission.placeableSystem
@@ -1382,7 +1382,7 @@ local function clusterEntry(c)
     }
 end
 
-function FarmExport:collectHusbandries()
+function Almanach:collectHusbandries()
     local result = arr()
     local farmId = myFarmId()
     local ps = g_currentMission.placeableSystem
@@ -1489,7 +1489,7 @@ local function samplePoints(field, cx, cz)
             for iz = 1, n do
                 local x = minX + (maxX - minX) * (ix - 0.5) / n
                 local z = minZ + (maxZ - minZ) * (iz - 0.5) / n
-                if #pts < FarmExport.maxSamples and insidePolygon(x, z, xs, zs) then
+                if #pts < Almanach.maxSamples and insidePolygon(x, z, xs, zs) then
                     pts[#pts + 1] = { x, z }
                 end
             end
@@ -1531,11 +1531,11 @@ local function looksLikePF(o)
     return type(o) == "table" and (o.nitrogenMap ~= nil or o.pHMap ~= nil or o.soilMap ~= nil)
 end
 
-function FarmExport.findPF()
-    local c = FarmExport.pf
+function Almanach.findPF()
+    local c = Almanach.pf
     if c ~= nil and c.obj ~= nil then return c.obj, c.source end
     c = c or { tries = 0 }
-    FarmExport.pf = c
+    Almanach.pf = c
     if c.tries >= 6 then return nil end -- give up after a few attempts (vehicles load late)
     c.tries = c.tries + 1
 
@@ -1573,8 +1573,8 @@ end
 local function pfRead(pf, kind, mapKey, x, z)
     local map = pf and pf[mapKey]
     if map == nil then return nil end
-    FarmExport.pfApi = FarmExport.pfApi or {}
-    local known = FarmExport.pfApi[kind]
+    Almanach.pfApi = Almanach.pfApi or {}
+    local known = Almanach.pfApi[kind]
     local list = known and { known } or PF_READ[kind]
     for _, cand in ipairs(list) do
         local v = call(map, cand[1], x, z)
@@ -1583,7 +1583,7 @@ local function pfRead(pf, kind, mapKey, x, z)
                 local cv = call(map, PF_CONVERT[kind], v)
                 if num(cv) ~= nil then v = cv end
             end
-            FarmExport.pfApi[kind] = cand
+            Almanach.pfApi[kind] = cand
             return num(v)
         end
     end
@@ -1621,8 +1621,8 @@ local function pfSeedRate(pf, x, z)
     return v
 end
 
-FarmExport.pfSampled  = {}   -- farmlandId -> share (0..1) of the farmland analysed (PF)
-FarmExport.pfSampledT = {}   -- farmlandId -> time (s) of the last refresh
+Almanach.pfSampled  = {}   -- farmlandId -> share (0..1) of the farmland analysed (PF)
+Almanach.pfSampledT = {}   -- farmlandId -> time (s) of the last refresh
 
 -- getFarmlandSampleState costs ~115 ms per farmland in game (3.5 s for 30 in one pass = visible freeze). So:
 --  * reads happen while a GUI/menu is open (up to 2 farmlands per call, the player is not looking at the 3D view);
@@ -1634,47 +1634,47 @@ local function menuIsOpen()
     return ok and v == true
 end
 
-function FarmExport:collectPfSampled()
-    local pf = FarmExport.findPF()
+function Almanach:collectPfSampled()
+    local pf = Almanach.findPF()
     if pf == nil or pf.coverMap == nil or g_farmlandManager == nil then return nil end
-    local now = FarmExport.now() or 0
-    local force = FarmExport.pfForceAll == true
+    local now = Almanach.now() or 0
+    local force = Almanach.pfForceAll == true
     local menu = menuIsOpen() or force
     if not menu then
-        FarmExport.pfIdleT = (FarmExport.pfIdleT or 0) + 2
-        if next(FarmExport.pfSampled) ~= nil or FarmExport.pfIdleT < 600 or (now - (FarmExport.pfLastForced or -1e9)) < 30 then return nil end
-        FarmExport.pfLastForced = now
+        Almanach.pfIdleT = (Almanach.pfIdleT or 0) + 2
+        if next(Almanach.pfSampled) ~= nil or Almanach.pfIdleT < 600 or (now - (Almanach.pfLastForced or -1e9)) < 30 then return nil end
+        Almanach.pfLastForced = now
     end
     local farmId = myFarmId()
     local due = {}
     for _, fl in pairs(g_farmlandManager.farmlands or {}) do
         if fl.farmId == farmId and (fl.field ~= nil or (g_fieldManager ~= nil and g_fieldManager.farmlandIdFieldMapping ~= nil and g_fieldManager.farmlandIdFieldMapping[fl.id] ~= nil)) then
-            local t = FarmExport.pfSampledT[fl.id]
+            local t = Almanach.pfSampledT[fl.id]
             local age = (t == nil) and math.huge or (now - t)
-            local ttl = force and math.huge or (((FarmExport.pfSampled[fl.id] or 0) >= 0.99) and 900 or 120)
+            local ttl = force and math.huge or (((Almanach.pfSampled[fl.id] or 0) >= 0.99) and 900 or 120)
             if age >= ttl then due[#due + 1] = { fl = fl, age = age } end
         end
     end
     table.sort(due, function(a, b) return a.age > b.age end)
     for k = 1, (force and #due) or math.min(menu and 2 or 1, #due) do
         local fl = due[k].fl
-        local t0 = FarmExport.now()
-        FarmExport.pfSampled[fl.id] = num(call(pf.coverMap, "getFarmlandSampleState", fl.id))
-        FarmExport.pfSampledT[fl.id] = now
-        local t1 = FarmExport.now()
+        local t0 = Almanach.now()
+        Almanach.pfSampled[fl.id] = num(call(pf.coverMap, "getFarmlandSampleState", fl.id))
+        Almanach.pfSampledT[fl.id] = now
+        local t1 = Almanach.now()
         if t0 ~= nil and t1 ~= nil then
             local ms = round((t1 - t0) * 1000, 2)
-            local tm = FarmExport.timing.pfsampled
-            if tm == nil then tm = { last = 0, max = 0, runs = 0 }; FarmExport.timing.pfsampled = tm end
+            local tm = Almanach.timing.pfsampled
+            if tm == nil then tm = { last = 0, max = 0, runs = 0 }; Almanach.timing.pfsampled = tm end
             tm.last = ms; tm.max = math.max(tm.max, ms); tm.runs = tm.runs + 1
         end
     end
     return nil
 end
 
-function FarmExport:collectFields()
+function Almanach:collectFields()
     local result = arr()
-    local pf = FarmExport.findPF()
+    local pf = Almanach.findPF()
     local farmId = myFarmId()
     if g_farmlandManager == nil then return result end
     local fs = (FieldState ~= nil) and FieldState.new() or nil
@@ -1791,7 +1791,7 @@ function FarmExport:collectFields()
                             seedRate = modeOf(pfSeed),
                             -- share (0..1) of the farmland analysed by soil samples; PF hides N/pH/soil type until analysed.
                             -- Source: pfModule.coverMap:getFarmlandSampleState (used by PF's own environmental score).
-                            sampled = FarmExport.pfSampled[fl.id],
+                            sampled = Almanach.pfSampled[fl.id],
                         }
                     end
                 end
@@ -1818,7 +1818,7 @@ local function trendName(station, ftIdx)
     return "STABLE"
 end
 
-function FarmExport:collectMarket()
+function Almanach:collectMarket()
     local d = { stations = arr(), fillTypes = arr() }
     d.priceMultiplier = EconomyManager and safe(EconomyManager.getPriceMultiplier) or nil
 
@@ -1898,7 +1898,7 @@ end
 -- Section: contracts (missions)
 -- ---------------------------------------------------------------------------
 
-function FarmExport:collectContracts()
+function Almanach:collectContracts()
     local result = arr()
     local mm = g_missionManager
     if mm == nil then return result end
@@ -1939,8 +1939,8 @@ end
 
 -- Static outline of every field on the map: flat [x1,z1,x2,z2,...] in world metres (1 decimal), keyed by farmland id.
 -- Written once per session (the app joins ownership/crop data by farmlandId); mapId lets the app discard a stale file from another map.
-function FarmExport:collectFieldShapes()
-    if FarmExport.shapesDone or g_farmlandManager == nil then return nil end
+function Almanach:collectFieldShapes()
+    if Almanach.shapesDone or g_farmlandManager == nil then return nil end
     local result = arr()
     for _, fl in pairs(g_farmlandManager.farmlands or {}) do
         local field = fl.field
@@ -1967,7 +1967,7 @@ function FarmExport:collectFieldShapes()
     end
     if #result == 0 then return nil end -- farmlands/fields not ready yet: no file, retried on the next pass
     table.sort(result, function(a, b) return (a.farmlandId or 0) < (b.farmlandId or 0) end)
-    FarmExport.shapesDone = true
+    Almanach.shapesDone = true
     local mi = g_currentMission and g_currentMission.missionInfo
     return { mapId = mi and mi.mapId or nil, fields = result }
 end
@@ -2041,39 +2041,39 @@ local function lightFieldState(field, fs)
     return entry
 end
 
-FarmExport.otherCache = {}
-FarmExport.otherQueue = {}
-function FarmExport:collectOtherFields()
+Almanach.otherCache = {}
+Almanach.otherQueue = {}
+function Almanach:collectOtherFields()
     if g_farmlandManager == nil or FieldState == nil or g_fruitTypeManager == nil then return nil end
     local farmId = myFarmId()
     local function fieldOf(fl)
         if fl.field ~= nil then return fl.field end
         return g_fieldManager and g_fieldManager.farmlandIdFieldMapping and g_fieldManager.farmlandIdFieldMapping[fl.id] or nil
     end
-    if #FarmExport.otherQueue == 0 then
+    if #Almanach.otherQueue == 0 then
         local q = {}
         for _, fl in pairs(g_farmlandManager.farmlands or {}) do
             if fl.farmId ~= farmId and fieldOf(fl) ~= nil then q[#q + 1] = fl end
         end
         table.sort(q, function(a, b) return (a.id or 0) < (b.id or 0) end)
-        FarmExport.otherQueue = q
+        Almanach.otherQueue = q
     end
     local fs = FieldState.new()
     -- 6 fields per pass in play; the whole queue during prefill (pfForceAll: ~0.6 ms per field, hidden by the Start freeze) so the map is
     -- complete as soon as the player takes control instead of filling in over the next minute
-    local budget = FarmExport.pfForceAll and #FarmExport.otherQueue or 6
+    local budget = Almanach.pfForceAll and #Almanach.otherQueue or 6
     for _ = 1, budget do
-        local fl = table.remove(FarmExport.otherQueue, 1)
+        local fl = table.remove(Almanach.otherQueue, 1)
         if fl == nil then break end
         local e = lightFieldState(fieldOf(fl), fs)
         if e ~= nil then
             e.farmlandId = fl.id
             e.id = fl.name or tostring(fl.id)
-            FarmExport.otherCache[fl.id] = e
+            Almanach.otherCache[fl.id] = e
         end
     end
     local out = arr()
-    for id, e in pairs(FarmExport.otherCache) do
+    for id, e in pairs(Almanach.otherCache) do
         local fl = g_farmlandManager.farmlands and g_farmlandManager.farmlands[id]
         if fl == nil or fl.farmId ~= farmId then out[#out + 1] = e end -- a field bought since the last pass lives in `fields` now
     end
@@ -2081,7 +2081,7 @@ function FarmExport:collectOtherFields()
     return out
 end
 
-function FarmExport:collectFarmlands()
+function Almanach:collectFarmlands()
     local result = arr()
     local farmId = myFarmId()
     if g_farmlandManager == nil then return result end
@@ -2103,7 +2103,7 @@ function FarmExport:collectFarmlands()
     return { pricePerHa = moneyOf(call(g_farmlandManager, "getPricePerHa")), farmlands = result }
 end
 
-function FarmExport:collectPlaceables()
+function Almanach:collectPlaceables()
     local result = arr()
     local farmId = myFarmId()
     local ps = g_currentMission.placeableSystem
@@ -2148,7 +2148,7 @@ local function mapColorOf(c)
     return out
 end
 
-function FarmExport:collectCatalog()
+function Almanach:collectCatalog()
     local d = { fillTypes = arr(), fruitTypes = arr(), animalTypes = arr() }
     for _, ft in ipairs(g_fillTypeManager.fillTypes or {}) do
         if ft ~= nil and ft.index ~= nil and ft.name ~= "UNKNOWN" then
@@ -2231,7 +2231,7 @@ end
 -- Section: rules (engine limits for field state levels, Precision Farming status)
 -- ---------------------------------------------------------------------------
 
-function FarmExport:collectRules()
+function Almanach:collectRules()
     local mission = g_currentMission
     local d = { limits = {}, gameplay = {} }
     local fgs = mission and mission.fieldGroundSystem
@@ -2266,7 +2266,7 @@ function FarmExport:collectRules()
         table.sort(gtl, function(a, b) return a.value < b.value end)
         d.groundTypes = gtl
     end
-    d.mp = FarmExport.role or FarmExport.detectRole()
+    d.mp = Almanach.role or Almanach.detectRole()
     if ProductionPoint ~= nil and type(ProductionPoint.PROD_STATUS) == "table" then
         local ps = {}
         for k, v in pairs(ProductionPoint.PROD_STATUS) do if type(k) == "string" and type(v) == "number" then ps[k] = v end end
@@ -2274,8 +2274,8 @@ function FarmExport:collectRules()
     end
     d.bank = { present = bankPresent(), version = bankPresent() and bankModVersion() or nil }
     d.ads = { present = type(g_modIsLoaded) == "table" and g_modIsLoaded["FS25_AdvancedDamageSystem"] == true or false, version = adsModVersion() }
-    local pf, source = FarmExport.findPF()
-    local info = { found = pf ~= nil, source = source, tries = FarmExport.pf and FarmExport.pf.tries or 0 }
+    local pf, source = Almanach.findPF()
+    local info = { found = pf ~= nil, source = source, tries = Almanach.pf and Almanach.pf.tries or 0 }
     if pf ~= nil then
         info.maps = {}
         for _, key in ipairs({ "nitrogenMap", "pHMap", "soilMap" }) do
@@ -2286,7 +2286,7 @@ function FarmExport:collectRules()
             end
         end
         local api = {}
-        for kind, cand in pairs(FarmExport.pfApi or {}) do api[kind] = cand[1] end
+        for kind, cand in pairs(Almanach.pfApi or {}) do api[kind] = cand[1] end
         info.api = api -- which per-position method answered (empty = none worked; see probe.json)
     end
     d.pf = info
@@ -2323,15 +2323,15 @@ local function fieldDataShare(fields, cap)
     return { fields = total, points = points, pointsWithGroundType = withGround, pointsWithCrop = withFruit }
 end
 
-function FarmExport:collectMpDiag()
-    local role = FarmExport.role or FarmExport.detectRole()
+function Almanach:collectMpDiag()
+    local role = Almanach.role or Almanach.detectRole()
     if not role.multiplayer then return nil end
     local mission = g_currentMission
     local farmId = myFarmId()
-    FarmExport.mpdiagPass = (FarmExport.mpdiagPass or 0) + 1
+    Almanach.mpdiagPass = (Almanach.mpdiagPass or 0) + 1
     local mdi = type(mission.missionDynamicInfo) == "table" and mission.missionDynamicInfo or {}
     local d = {
-        pass = FarmExport.mpdiagPass,
+        pass = Almanach.mpdiagPass,
         role = role,
         sessionS = round((num(mission.time) or 0) / 1000),
         farmId = farmId,
@@ -2340,10 +2340,10 @@ function FarmExport:collectMpDiag()
             connectedToDedicatedServer = mission.connectedToDedicatedServer, isMultiplayer = mdi.isMultiplayer,
             isMasterUser = mission.isMasterUser, missionDynamicInfoKeys = (function() local k = arr(); for key in pairs(mdi) do if type(key) == "string" then k[#k + 1] = key end end; table.sort(k); return k end)(),
         },
-        hooks = { moneyHits = FarmExport.moneyHits or 0 },
+        hooks = { moneyHits = Almanach.moneyHits or 0 },
     }
     local hl = arr()
-    for _, h in ipairs(FarmExport.hookLog or {}) do hl[#hl + 1] = h end
+    for _, h in ipairs(Almanach.hookLog or {}) do hl[#hl + 1] = h end
     d.hooks.prefill = hl
 
     -- farms known to this game (the farm manager is replicated)
@@ -2436,9 +2436,9 @@ function FarmExport:collectMpDiag()
     d.market = { stations = nSt, priceSample = price, priceMultiplier = EconomyManager and safe(EconomyManager.getPriceMultiplier) or nil }
 
     -- other mods: what an integration can reach from here
-    local pf, pfSource = FarmExport.findPF()
+    local pf, pfSource = Almanach.findPF()
     local nSampled = 0
-    for _ in pairs(FarmExport.pfSampled or {}) do nSampled = nSampled + 1 end
+    for _ in pairs(Almanach.pfSampled or {}) do nSampled = nSampled + 1 end
     local bm = bankPresent() and mission.bankManager or nil
     local nLoans
     if bm ~= nil then
@@ -2456,7 +2456,7 @@ function FarmExport:collectMpDiag()
     return d
 end
 
-function FarmExport:collectProbe()
+function Almanach:collectProbe()
     local mission = g_currentMission
     local farmId = myFarmId()
     local farm = g_farmManager and g_farmManager:getFarmById(farmId)
@@ -2527,7 +2527,7 @@ function FarmExport:collectProbe()
         put("mission", list[1])
     end
     do
-        local pf = FarmExport.findPF()
+        local pf = Almanach.findPF()
         if pf ~= nil then
             put("pf", pf)
             put("pf.nitrogenMap", pf.nitrogenMap)

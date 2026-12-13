@@ -1,4 +1,4 @@
-"""Off-game test of mod/FS25_FarmExport/FarmExport.lua with lupa and a mocked FS25 engine.
+"""Off-game test of mod/FS25_Almanach/Almanach.lua with lupa and a mocked FS25 engine.
 
 Run (lupa venv lives in the scratch dir, never in the repo):
     ~/.hermes/cache/scratch/lupaenv/bin/python -I tools/test_farmexport.py
@@ -9,13 +9,13 @@ and that the JSON is valid. It cannot prove the real engine matches the mock.
 import json, os, sys, tempfile
 from lupa import LuaRuntime
 
-MOD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod", "FS25_FarmExport", "FarmExport.lua")
+MOD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod", "FS25_Almanach", "Almanach.lua")
 out = tempfile.mkdtemp(prefix="fe_")
 lua = LuaRuntime(unpack_returned_tuples=True)
 lua.globals().OUT = out + "/"
 
 mock = r'''
-g_currentModName = "FS25_FarmExport"
+g_currentModName = "FS25_Almanach"
 local listeners = {}
 function addModEventListener(l) listeners[#listeners+1] = l end
 function getUserProfileAppPath() return OUT end
@@ -241,9 +241,9 @@ lua.globals().MODPATH = MOD
 lua.execute(mock)
 # prefill during loading: phase "loaded" (loadMission00Finished) only reads the PF share, phase "start" (onStartMission) writes every regular section
 lua.execute("g_gui.open = false; Mission00.loadMission00Finished()")
-_dd = out + "/modSettings/FS25_FarmExport/"
+_dd = out + "/modSettings/FS25_Almanach/"
 PHASE1_FILES = sorted(os.listdir(_dd)) if os.path.isdir(_dd) else []
-PHASE1_SAMPLED = lua.eval("FarmExport.pfSampled[1]")
+PHASE1_SAMPLED = lua.eval("Almanach.pfSampled[1]")
 lua.execute("Mission00.onStartMission(); g_gui.open = true")
 def _rd(n):
     try: return json.load(open(_dd + n + ".json"))
@@ -253,10 +253,10 @@ lua.globals().bookings()
 lua.globals().runUpdates(30, 3000)   # enough for every section incl. one-shots (probe at 20 s)
 lua.globals().stop()
 # PF analysed share is only read while a menu is open (115 ms per farmland in game): closed menu -> no read
-lua.execute("FarmExport.pfSampled = {}; FarmExport.pfSampledT = {}; FarmExport.pfIdleT = 0; g_gui.open = false; FarmExport:collectPfSampled()")
-PF_NO_READ_CLOSED = lua.eval("next(FarmExport.pfSampled) == nil")
+lua.execute("Almanach.pfSampled = {}; Almanach.pfSampledT = {}; Almanach.pfIdleT = 0; g_gui.open = false; Almanach:collectPfSampled()")
+PF_NO_READ_CLOSED = lua.eval("next(Almanach.pfSampled) == nil")
 
-d = out + "/modSettings/FS25_FarmExport/"
+d = out + "/modSettings/FS25_Almanach/"
 files = sorted(os.listdir(d)) if os.path.isdir(d) else []
 print("files:", files)
 ok = True

@@ -14,8 +14,8 @@ A local dashboard for your **Farming Simulator 25** farm. A small read-only mod 
 ## How it works
 
 ```
-Farming Simulator 25  --FS25_FarmExport mod (Lua)-->  JSON files in
-Documents\My Games\FarmingSimulator2025\modSettings\FS25_FarmExport\
+Farming Simulator 25  --FS25_Almanach mod (Lua)-->  JSON files in
+Documents\My Games\FarmingSimulator2025\modSettings\FS25_Almanach\
                                     |
                      Almanach (Rust app) reads them, keeps a SQLite history per savegame
 ```
@@ -91,7 +91,7 @@ A journal of the alerts that are still true (harvest ready, weeds, low pH, low f
 
 ## Install
 
-1. Close the game. Copy **`FS25_FarmExport.zip`** into `Documents\My Games\FarmingSimulator2025\mods`. Do not rename it, and do not unzip it.
+1. Close the game. Copy **`FS25_Almanach.zip`** into `Documents\My Games\FarmingSimulator2025\mods`. Do not rename it, and do not unzip it.
 2. Start the game, activate the mod for your savegame and load it. The mod writes its files when the savegame starts (a short pause of about 4 seconds at the "Start" click) and keeps them up to date while you play.
 3. Run **`almanach.exe`** (no installation). It finds the files by itself; if you moved your game folder, set it in Settings.
 
@@ -100,7 +100,7 @@ Both files are on the [Releases page](https://github.com/DEV-Velris/Almanach/rel
 ## Settings and files
 
 - App settings and history: `%APPDATA%\Almanach\` (`settings.json`, `saves\<map>_<n>.sqlite`: one history per savegame, kept apart).
-- Mod output: `Documents\My Games\FarmingSimulator2025\modSettings\FS25_FarmExport\`.
+- Mod output: `Documents\My Games\FarmingSimulator2025\modSettings\FS25_Almanach\`.
 - The only things the app writes outside its own folder: a Windows notification registration for "Almanach" (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, current user, no administrator rights) when notifications are used, sent through PowerShell.
 
 ## Performance
@@ -128,7 +128,7 @@ This is a personal project, developed against one savegame (Le Mechet, single pl
 | Folder | Content |
 |---|---|
 | `app/` | the Rust application (`src/`, `assets/`, `Cargo.toml`) |
-| `mod/FS25_FarmExport/` | the game mod (`FarmExport.lua`, `modDesc.xml`, icon) |
+| `mod/FS25_Almanach/` | the game mod (`Almanach.lua`, `modDesc.xml`, icon) |
 | `tools/` | `build_zip.py` (builds the mod zip), `test_farmexport*.py` (Lua tests with a mock game), `make_logo.py` (logo and icons) |
 | `docs/screenshots/` | the images above |
 
@@ -137,7 +137,7 @@ This is a personal project, developed against one savegame (Le Mechet, single pl
 **The mod zip** (Python 3):
 
 ```sh
-python3 -I tools/build_zip.py        # creates mod/FS25_FarmExport.zip
+python3 -I tools/build_zip.py        # creates mod/FS25_Almanach.zip
 ```
 
 **The app** (stable Rust):

@@ -1,4 +1,4 @@
-//! Lecture des JSON écrits par le mod FarmExport. Le mod écrit sans rename atomique : un fichier peut être
+//! Lecture des JSON écrits par le mod Almanach. Le mod écrit sans rename atomique : un fichier peut être
 //! incomplet au moment de la lecture, on garde alors la dernière version valide et on réessaie au tour suivant.
 use serde_json::Value;
 use std::collections::HashMap;

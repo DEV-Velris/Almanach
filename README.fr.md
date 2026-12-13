@@ -14,8 +14,8 @@ Un tableau de bord local pour ta ferme **Farming Simulator 25**. Un petit mod en
 ## Fonctionnement
 
 ```
-Farming Simulator 25  --mod FS25_FarmExport (Lua)-->  fichiers JSON dans
-Documents\My Games\FarmingSimulator2025\modSettings\FS25_FarmExport\
+Farming Simulator 25  --mod FS25_Almanach (Lua)-->  fichiers JSON dans
+Documents\My Games\FarmingSimulator2025\modSettings\FS25_Almanach\
                                     |
                      Almanach (app Rust) les lit et tient un historique SQLite par sauvegarde
 ```
@@ -91,7 +91,7 @@ Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourritur
 
 ## Installation
 
-1. Ferme le jeu. Copie **`FS25_FarmExport.zip`** dans `Documents\My Games\FarmingSimulator2025\mods`. Ne le renomme pas et ne le décompresse pas.
+1. Ferme le jeu. Copie **`FS25_Almanach.zip`** dans `Documents\My Games\FarmingSimulator2025\mods`. Ne le renomme pas et ne le décompresse pas.
 2. Lance le jeu, active le mod pour ta sauvegarde et charge-la. Le mod écrit ses fichiers au démarrage de la sauvegarde (une courte pause d'environ 4 secondes au clic sur « Démarrer ») puis les tient à jour pendant la partie.
 3. Lance **`almanach.exe`** (aucune installation). Il retrouve les fichiers tout seul ; si tu as déplacé le dossier du jeu, indique-le dans Paramètres.
 
@@ -100,7 +100,7 @@ Les deux fichiers sont sur la page [Releases](https://github.com/DEV-Velris/Alma
 ## Réglages et fichiers
 
 - Réglages de l'app et historique : `%APPDATA%\Almanach\` (`settings.json`, `saves\<carte>_<n>.sqlite` : un historique par sauvegarde, séparés).
-- Sortie du mod : `Documents\My Games\FarmingSimulator2025\modSettings\FS25_FarmExport\`.
+- Sortie du mod : `Documents\My Games\FarmingSimulator2025\modSettings\FS25_Almanach\`.
 - La seule chose que l'app écrit hors de son dossier : l'enregistrement d'une identité de notification Windows « Almanach » (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, utilisateur courant, sans droits administrateur) quand les notifications sont utilisées, envoyées via PowerShell.
 
 ## Performances
@@ -128,7 +128,7 @@ Projet personnel, développé face à une seule sauvegarde (Le Mechet, solo). At
 | Dossier | Contenu |
 |---|---|
 | `app/` | l'application Rust (`src/`, `assets/`, `Cargo.toml`) |
-| `mod/FS25_FarmExport/` | le mod du jeu (`FarmExport.lua`, `modDesc.xml`, icône) |
+| `mod/FS25_Almanach/` | le mod du jeu (`Almanach.lua`, `modDesc.xml`, icône) |
 | `tools/` | `build_zip.py` (construit le zip du mod), `test_farmexport*.py` (tests Lua avec un faux jeu), `make_logo.py` (logo et icônes) |
 | `docs/screenshots/` | les images ci-dessus |
 
@@ -137,7 +137,7 @@ Projet personnel, développé face à une seule sauvegarde (Le Mechet, solo). At
 **Le zip du mod** (Python 3) :
 
 ```sh
-python3 -I tools/build_zip.py        # crée mod/FS25_FarmExport.zip
+python3 -I tools/build_zip.py        # crée mod/FS25_Almanach.zip
 ```
 
 **L'application** (Rust stable) :

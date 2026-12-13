@@ -1440,7 +1440,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                 layer_row(ui, &mut l.storage, &format!("{} ({})", if fr { "Stockage" } else { "Storage" }, n(Kind::Storage)), Some(Kind::Storage), None);
                             }
                             _ => {
-                                ui.label(muted(if fr { "Contours des champs indisponibles : mets à jour le mod FarmExport (≥ 0.4.1.0) et relance la partie." } else { "Field outlines unavailable: update the FarmExport mod (≥ 0.4.1.0) and restart the game." }));
+                                ui.label(muted(if fr { "Contours des champs indisponibles : mets à jour le mod Almanach (≥ 0.4.1.0) et relance la partie." } else { "Field outlines unavailable: update the Almanach mod (≥ 0.4.1.0) and restart the game." }));
                             }
                         }
                     });

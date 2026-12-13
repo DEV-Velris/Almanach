@@ -7,7 +7,7 @@ Sorties (app/assets/icon/) :
   logo_1024.png            maître (carré arrondi, fond vert profond)
   icon_{16,24,32,48,64,128,256}.png   (64 = barre latérale, 256 = fenêtre et notifications)
   almanach.ico             16..256 (PNG dans l'ICO), pour l'exe et le raccourci
-Et : mod/FS25_FarmExport/icon_farmExport.dds (512×512 BGRA non compressé, comme l'ancien).
+Et : mod/FS25_Almanach/icon_almanach.dds (512×512 BGRA non compressé, comme l'ancien).
 
 Les couleurs viennent du thème de l'app (theme.rs : fond 0E1410, accent F0C43C, vert 4FBF73).
 Les petites tailles (≤ 32 px) sont redessinées sans liseré ni ombre et avec le A agrandi : sinon il devient illisible.
@@ -22,7 +22,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps  # noqa: E40
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 OUT = os.path.join(ROOT, "app", "assets", "icon")
-MOD_DDS = os.path.join(ROOT, "mod", "FS25_FarmExport", "icon_farmExport.dds")
+MOD_DDS = os.path.join(ROOT, "mod", "FS25_Almanach", "icon_almanach.dds")
 
 GOLD_TOP, GOLD_BOTTOM = "#ffe27a", "#e2a02a"
 LEAF_TOP, LEAF_BOTTOM = "#b4f7a0", "#4fbf73"

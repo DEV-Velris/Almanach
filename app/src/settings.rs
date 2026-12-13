@@ -145,7 +145,8 @@ impl Settings {
         }
     }
 
-    /// Dossier où le mod FarmExport écrit ses JSON.
+    /// Dossier où le mod Almanach écrit ses JSON (`FS25_Almanach`). Avant la 1.1.0 le mod s'appelait
+    /// `FS25_FarmExport` : si seul l'ancien dossier existe, on le lit encore.
     pub fn resolved_data_dir(&self) -> PathBuf {
         if !self.data_dir.trim().is_empty() {
             return PathBuf::from(self.data_dir.trim());
@@ -154,21 +155,22 @@ impl Settings {
             return PathBuf::from(p);
         }
         let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
-        let tail = ["My Games", "FarmingSimulator2025", "modSettings", "FS25_FarmExport"];
         let candidates = [home.join("Documents"), home.join("OneDrive").join("Documents"), home.join("OneDrive").join("Documenti")];
-        for c in &candidates {
-            let mut p = c.clone();
-            for t in tail {
+        let with = |root: &PathBuf, name: &str| {
+            let mut p = root.clone();
+            for t in ["My Games", "FarmingSimulator2025", "modSettings", name] {
                 p = p.join(t);
             }
-            if p.is_dir() {
-                return p;
+            p
+        };
+        for name in ["FS25_Almanach", "FS25_FarmExport"] {
+            for c in &candidates {
+                let p = with(c, name);
+                if p.is_dir() {
+                    return p;
+                }
             }
         }
-        let mut p = home.join("Documents");
-        for t in tail {
-            p = p.join(t);
-        }
-        p
+        with(&home.join("Documents"), "FS25_Almanach")
     }
 }

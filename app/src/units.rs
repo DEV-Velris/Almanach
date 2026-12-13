@@ -1,4 +1,4 @@
-//! Quantités et prix selon le réglage « Litres / Tonnes » (Auto = suit le mod « Litres en Tonnes » détecté par FarmExport).
+//! Quantités et prix selon le réglage « Litres / Tonnes » (Auto = suit le mod « Litres en Tonnes » détecté par le mod Almanach).
 //! Règle du mod, lue dans ses scripts : tonnes = litres × masse par litre pour les produits solides ; les liquides restent en litres.
 use crate::data::{arr, f, s, Snapshot};
 use crate::i18n::{fmt_dec, fmt_int};

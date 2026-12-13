@@ -1,4 +1,4 @@
-"""Off-game multiplayer-role test of mod/FS25_FarmExport/FarmExport.lua (v0.7 draft) with lupa and a small mocked engine.
+"""Off-game multiplayer-role test of mod/FS25_Almanach/Almanach.lua (v0.7 draft) with lupa and a small mocked engine.
 
 Run:  ~/toolchains/lupaenv/bin/python -I tools/test_farmexport_mp.py
 
@@ -9,10 +9,10 @@ stop after 20 passes, prefill on a client, money observer flag). The mock encode
 import json, os, shutil, sys, tempfile
 from lupa import LuaRuntime
 
-MOD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod", "FS25_FarmExport", "FarmExport.lua")
+MOD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mod", "FS25_Almanach", "Almanach.lua")
 
 MOCK = r'''
-g_currentModName = "FS25_FarmExport"
+g_currentModName = "FS25_Almanach"
 local listeners = {}
 function addModEventListener(l) listeners[#listeners+1] = l end
 function getUserProfileAppPath() return OUT end
@@ -74,12 +74,12 @@ def scenario(name, farm_id=1, is_server=True, multi=False, dedicated=False):
 
 
 def files(out):
-    d = out + "/modSettings/FS25_FarmExport/"
+    d = out + "/modSettings/FS25_Almanach/"
     return sorted(os.listdir(d)) if os.path.isdir(d) else []
 
 
 def rd(out, n):
-    return json.load(open(out + "/modSettings/FS25_FarmExport/" + n + ".json"))
+    return json.load(open(out + "/modSettings/FS25_Almanach/" + n + ".json"))
 
 
 ok = True
@@ -92,20 +92,20 @@ def check(label, cond):
 print("dedicated server")
 lua, out = scenario("ded", is_server=True, multi=True, dedicated=True)
 lua.execute("Mission00.loadMission00Finished(); Mission00.onStartMission(); runUpdates(40, 3000)")
-check("role detected, export disabled", lua.eval("FarmExport.role.name") == "dedicated" and lua.eval("FarmExport.disabled") is True)
+check("role detected, export disabled", lua.eval("Almanach.role.name") == "dedicated" and lua.eval("Almanach.disabled") is True)
 check("nothing written, no folder created", files(out) == [] and not os.path.isdir(out + "/modSettings"))
-check("money observer not installed", lua.eval("FarmExport.origChangeBalance") is None)
+check("money observer not installed", lua.eval("Almanach.origChangeBalance") is None)
 shutil.rmtree(out)
 
 print("client (joined a dedicated server), density maps not arrived yet")
 lua, out = scenario("cli", is_server=False, multi=True)
 lua.execute("Mission00.loadMission00Finished(); Mission00.onStartMission(); runUpdates(11, 3000)")  # 33 s: first mpdiag pass
 fs = files(out)
-check("role = client", lua.eval("FarmExport.role.name") == "client")
+check("role = client", lua.eval("Almanach.role.name") == "client")
 check("normal sections + mpdiag written", {"farm.json", "vehicles.json", "fields.json", "mpdiag.json", "status.json"} <= set(fs))
 farm = rd(out, "farm")
 check("header carries the role, farm data carries mp info", farm["role"] == "client" and farm["data"]["mp"]["role"] == "client" and farm["data"]["mp"]["serverName"] == "Serveur test")
-check("prefill does not force-read on a client", lua.eval("FarmExport.pfForceAll") is False and lua.eval("FarmExport.pfPrefilled") is None)
+check("prefill does not force-read on a client", lua.eval("Almanach.pfForceAll") is False and lua.eval("Almanach.pfPrefilled") is None)
 md = rd(out, "mpdiag")["data"]
 check("mpdiag pass 1: visible vehicles are only mine (1 of 2)", md["pass"] == 2 and md["visible"]["vehicles"] == {"total": 2, "mine": 1, "motorized": 1, "withAdsSpec": 0, "withAdsCondition": 0})
 check("mpdiag: farms listed, mine flagged", [f["isMine"] for f in md["farms"]] == [True, False] and md["farmId"] == 1)
@@ -122,14 +122,14 @@ lua.execute("Farm.changeBalance(theFarm, 500, { statistic = 'harvestIncome' }); 
 check("finances: observed once the hook fires", rd(out, "finances")["data"]["session"]["observed"] is True)
 lua.execute("runUpdates(60, 3000)")  # 180 s more, 20 passes at most
 lua.execute("runUpdates(300, 3000)")
-check("mpdiag stops: 1 pass at prefill + 20 timed passes", lua.eval("FarmExport.mpdiagPass") == 21)
+check("mpdiag stops: 1 pass at prefill + 20 timed passes", lua.eval("Almanach.mpdiagPass") == 21)
 check("rules carries the role", rd(out, "rules")["data"]["mp"]["name"] == "client")
 shutil.rmtree(out)
 
 print("host (listen server)")
 lua, out = scenario("host", is_server=True, multi=True)
 lua.execute("Mission00.loadMission00Finished(); Mission00.onStartMission(); runUpdates(11, 3000)")
-check("role = host, prefill forced as in single player", lua.eval("FarmExport.role.name") == "host" and lua.eval("FarmExport.prefilled") is True)
+check("role = host, prefill forced as in single player", lua.eval("Almanach.role.name") == "host" and lua.eval("Almanach.prefilled") is True)
 check("mpdiag written on the host too (to compare with the client)", "mpdiag.json" in files(out))
 check("finances: observed on the server side", rd(out, "finances")["data"]["session"]["observed"] is True)
 shutil.rmtree(out)
@@ -137,7 +137,7 @@ shutil.rmtree(out)
 print("single player")
 lua, out = scenario("sp", is_server=True, multi=False)
 lua.execute("Mission00.loadMission00Finished(); Mission00.onStartMission(); runUpdates(40, 3000)")
-check("role = single, no mpdiag file", lua.eval("FarmExport.role.name") == "single" and "mpdiag.json" not in files(out))
+check("role = single, no mpdiag file", lua.eval("Almanach.role.name") == "single" and "mpdiag.json" not in files(out))
 check("normal sections still written", {"farm.json", "vehicles.json", "fields.json"} <= set(files(out)))
 shutil.rmtree(out)
 
