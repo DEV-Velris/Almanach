@@ -1772,7 +1772,9 @@ mod tests {
         let snap = snap_from(&dir);
         let g = snap.read().unwrap();
         let infos = field_infos(&g);
-        assert_eq!(infos.values().filter(|i| i.owned).count(), 30);
+        // les champs de `fields` sont tous à toi ; d'autres parcelles possédées (sans culture exportée) peuvent s'y ajouter
+        let n_fields = list(g.data("fields")).len();
+        assert!(n_fields > 0 && infos.values().filter(|i| i.owned).count() >= n_fields);
         // formes synthétiques : un carré de 100 m autour de chaque champ possédé
         let shapes: Vec<FieldShape> = list(g.data("fields"))
             .iter()
@@ -1787,9 +1789,9 @@ mod tests {
             println!("{:?} : {}", mode, lg.iter().map(|e| format!("{} {}", e.label, e.count)).collect::<Vec<_>>().join(" · "));
             let total = lg.iter().map(|e| e.count).sum::<usize>();
             match mode {
-                // Sol : un champ compte dans chacune de ses conditions (≥ 30) ; PF ne colore que les champs possédés (30)
-                Mode::Soil => assert!(total >= 30, "{mode:?} : {total}"),
-                _ => assert_eq!(total, 30, "{mode:?} : chaque champ est dans exactement une entrée de légende"),
+                // Sol : un champ compte dans chacune de ses conditions (≥ nombre de champs) ; PF ne colore que les champs possédés
+                Mode::Soil => assert!(total >= shapes.len(), "{mode:?} : {total}"),
+                _ => assert_eq!(total, shapes.len(), "{mode:?} : chaque champ est dans exactement une entrée de légende"),
             }
         }
     }
