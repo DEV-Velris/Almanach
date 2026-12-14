@@ -7,7 +7,7 @@ Un tableau de bord local pour ta ferme **Farming Simulator 25**. Un petit mod en
 - **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas d'accès réseau, pas de navigateur intégré. L'application est un seul exécutable d'environ 16 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
 - **Lecture seule.** Le mod ne modifie jamais ta partie. Il observe.
 - Interface en **français et en anglais**, avec une page Paramètres (unités, langue, seuils, notifications).
-- Développé et testé sur la carte **Le Mechet** en solo, avec Precision Farming, Advanced Damage System, Bank And Credit et un mod litres → tonnes, et essayé aussi sur **Catuaí** (la carte du DLC Beans & Alpacas). Toutes les cartes se chargent ; l'écran Carte affiche un fond pour la plupart d'entre elles (voir *Fonds de carte* plus bas).
+- Développé et testé sur la carte **Le Mechet** en solo, avec Precision Farming, Advanced Damage System, Bank And Credit et un mod litres → tonnes, et essayé aussi sur **Catuaí** (la carte du DLC Beans & Alpacas) et **Kinlaig** (la carte du DLC Highlands Fishing). Toutes les cartes se chargent ; l'écran Carte affiche un fond pour la plupart d'entre elles (voir *Fonds de carte* plus bas).
 
 > Sans lien avec GIANTS Software. *Farming Simulator* est une marque de GIANTS Software.
 
@@ -44,7 +44,7 @@ L'application n'embarque pas les cartes du jeu. Elle lit l'image de la carte (l'
 
 - **cartes de base du jeu** (Riverbend Springs, Zielonka, Hutan Pantai) : le fichier `overview.dds` en clair dans le dossier `data\maps` du jeu ;
 - **cartes de mods** : l'image d'ensemble dans le zip du mod, lue sans le décompresser ;
-- **cartes de DLC officiels** : le DLC est une archive chiffrée que seul le jeu sait ouvrir, l'image ne peut donc pas être lue. **Catuaí** a une image intégrée à l'exécutable (un recadrage de l'image d'aperçu que GIANTS a publiée pour l'extension). Pour tout autre DLC, l'écran Carte affiche un quadrillage avec les contours et les repères, et un message qui dit pourquoi. Tu peux fournir ta propre image : une image carrée déjà recadrée sur le terrain, enregistrée sous `<identifiant de la carte>.custom.png` dans `%APPDATA%\Almanach\maps` (dans l'identifiant, tout caractère autre qu'une lettre, un chiffre, `_` ou `-` devient `_` ; pour Catuaí : `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
+- **cartes de DLC officiels** : le DLC est une archive chiffrée que seul le jeu sait ouvrir, l'image ne peut donc pas être lue. **Catuaí** et **Kinlaig** ont une image intégrée à l'exécutable (pour Catuaí un recadrage de l'image d'aperçu que GIANTS a publiée pour l'extension, pour Kinlaig un recadrage d'une vue de dessus de la carte). Pour tout autre DLC, l'écran Carte affiche un quadrillage avec les contours et les repères, et un message qui dit pourquoi. Tu peux fournir ta propre image : une image carrée déjà recadrée sur le terrain, enregistrée sous `<identifiant de la carte>.custom.png` dans `%APPDATA%\Almanach\maps` (dans l'identifiant, tout caractère autre qu'une lettre, un chiffre, `_` ou `-` devient `_` ; pour Catuaí : `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
 
 Le Mechet et Deutschland sont aussi intégrées, en secours. La taille du terrain vient du mod (mod Almanach 1.2 ou plus récent). La lecture des fichiers a été vérifiée côté décodage (identique à une bibliothèque d'images sur un `overview.dds` de carte de base, et lue depuis un zip) mais **n'a pas encore tourné en jeu sur une carte de base ou de mod**.
 
@@ -87,12 +87,13 @@ Contrats disponibles et acceptés avec la récompense, le coût du matériel lou
 ![Contrats](docs/screenshots/11-contracts.png)
 
 ### Alertes et notifications
-Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourriture ou paille basse, contrats qui expirent, carburant, silos presque pleins, usines arrêtées ou à sec, prélèvements de prêts, grande demande, pluie annoncée alors que des champs sont prêts, silo-couloir fermenté). Chaque règle a un interrupteur et un seuil. Tu peux **mettre une alerte en sourdine** de 1 à 30 jours de jeu ou ne plus surveiller un bâtiment ou une usine. Notifications Windows en option, regroupées quand plusieurs alertes arrivent ensemble.
+Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourriture, eau ou paille basse, contrats qui expirent, carburant, silos presque pleins, usines arrêtées ou à sec, prélèvements de prêts, grande demande, pluie annoncée alors que des champs sont prêts, silo-couloir fermenté). Chaque règle a un interrupteur et un seuil ; les seuils de stock d'une usine (ou d'une de ses entrées et sorties) peuvent être réglés pour cette usine seule. L'alerte **eau** ne concerne que les bâtiments avec une cuve que tu remplis à la main : avec l'eau automatique, rien ne peut manquer et rien n'est signalé. Tu peux **mettre une alerte en sourdine** de 1 à 30 jours de jeu ou ne plus surveiller un bâtiment ou une usine. Notifications Windows en option, regroupées quand plusieurs alertes arrivent ensemble.
 
 ![Alertes](docs/screenshots/12-alerts.png)
 
 ### Et aussi
 - **Recherche avec `Ctrl+K`** depuis n'importe où : un numéro de champ, un nom de véhicule, un bâtiment, un contrat, un écran.
+- **Apparence** dans Paramètres : quatre préréglages de couleurs (forêt, nuit, charbon, clair), un sélecteur pour chaque couleur avec son code hexadécimal, et un avertissement quand une combinaison est peu lisible.
 - **Unités** : litres ou tonnes, prix au 1 000 L, à la tonne ou aux 100 kg (suit automatiquement un mod litres → tonnes).
 - **Diagnostic** dans Paramètres : version du mod, erreurs, mods détectés, temps par section, et un bouton qui copie tout pour un rapport de bug.
 
@@ -126,11 +127,11 @@ Le mod est conçu pour ne jamais se sentir : chaque section a son propre interva
 | Mod litres → tonnes (`FS25_ChangeLiter2Tonnes`) | Détecté ; les unités le suivent. |
 | GreatDemandNotification | Pas nécessaire : la grande demande est lue dans le jeu lui-même. |
 | Multijoueur | **Expérimental et non testé.** Chaque joueur ferait tourner le mod et lirait sa propre ferme ; rien n'a encore tourné sur un serveur. |
-| Autres cartes | Les données se lisent sur toutes les cartes. Vérifié en jeu sur **Le Mechet** et **Catuaí** (contours des champs, positions, fond, plantations de café). Le fond des cartes de base et des cartes de mods est lu dans tes fichiers du jeu (pas encore essayé en jeu) ; les DLC autres que Catuaí n'ont pas de fond (voir *Fonds de carte*). Deutschland : son image intégrée n'a été vérifiée que sur la position des bâtiments ; les contours de ses champs n'ont jamais été exportés en jeu. |
+| Autres cartes | Les données se lisent sur toutes les cartes. Vérifié en jeu sur **Le Mechet**, **Catuaí** (contours des champs, positions, fond, plantations de café) et **Kinlaig** (contours des champs, fond). Le fond des cartes de base et des cartes de mods est lu dans tes fichiers du jeu (pas encore essayé en jeu) ; les DLC autres que Catuaí et Kinlaig n'ont pas de fond (voir *Fonds de carte*). Deutschland : son image intégrée n'a été vérifiée que sur la position des bâtiments ; les contours de ses champs n'ont jamais été exportés en jeu. |
 
 ## État du projet
 
-Projet personnel, développé face à une seule sauvegarde (Le Mechet, solo) et essayé sur une autre (Catuaí). Attends-toi à des aspérités et [ouvre une issue](https://github.com/DEV-Velris/Almanach/issues) avec le texte du Diagnostic. Les seuils qui sont des hypothèses (par exemple le niveau de chaux sans Precision Farming) sont signalés dans le code et se règlent dans Paramètres quand ils ont un réglage.
+Projet personnel, développé face à une seule sauvegarde (Le Mechet, solo) et essayé sur deux autres (Catuaí, Kinlaig). Attends-toi à des aspérités et [ouvre une issue](https://github.com/DEV-Velris/Almanach/issues) avec le texte du Diagnostic. Les seuils qui sont des hypothèses (par exemple le niveau de chaux sans Precision Farming) sont signalés dans le code et se règlent dans Paramètres quand ils ont un réglage.
 
 ## Contenu du dépôt
 
@@ -157,7 +158,7 @@ cargo build --release                 # Windows : target\release\almanach.exe
 ALMANACH_TEST_DATA=<dossier de JSON exportés> cargo test --release
 ```
 
-Le projet est compilé en croisé depuis Linux (`app/build.sh`, MinGW) par son auteur ; une compilation native sous Windows avec la chaîne GNU devrait fonctionner, mais n'a pas été essayée. Les fonds de carte de Le Mechet, Deutschland et Catuaí sont intégrés à l'exécutable en secours (`app/assets/*_map.png`).
+Le projet est compilé en croisé depuis Linux (`app/build.sh`, MinGW) par son auteur ; une compilation native sous Windows avec la chaîne GNU devrait fonctionner, mais n'a pas été essayée. Les fonds de carte de Le Mechet, Deutschland, Catuaí et Kinlaig sont intégrés à l'exécutable en secours (`app/assets/*_map.png`).
 
 Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le paquet `lupa`.
 
@@ -166,7 +167,7 @@ Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le
 - Icônes : [Lucide](https://lucide.dev) (licence ISC, `app/assets/LUCIDE-LICENSE.txt`).
 - Police : [Inter](https://rsms.me/inter/) (licence SIL Open Font 1.1, `app/assets/INTER-LICENSE.txt`).
 - Interface : [egui / eframe](https://github.com/emilk/egui). Stockage : SQLite via `rusqlite`.
-- Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*, qui appartiennent à leurs auteurs, et un recadrage de l'image d'aperçu de la carte *Catuaí* publiée par GIANTS Software pour l'extension Beans & Alpacas, qui appartient à GIANTS Software.
+- Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*, qui appartiennent à leurs auteurs, un recadrage de l'image d'aperçu de la carte *Catuaí* publiée par GIANTS Software pour l'extension Beans & Alpacas, et un recadrage d'une vue de dessus de la carte *Kinlaig* (extension Highlands Fishing), qui appartiennent toutes deux à GIANTS Software.
 
 ## Licence
 
