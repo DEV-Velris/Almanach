@@ -192,7 +192,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, app_version: &str) {
             ui.label(RichText::new(if fr { "Diagnostic" } else { "Diagnostics" }).strong());
             help(ui, if fr { "Montre ce que le mod du jeu a écrit : sa version, ses erreurs, le temps qu'il met à calculer chaque section et l'âge de chaque fichier. Utile si une donnée manque ou si le jeu rame. « Copier le diagnostic » met tout ça dans le presse-papiers pour le coller dans une conversation." } else { "Shows what the in-game mod wrote: its version, its errors, how long each section takes and the age of each file. Useful when data is missing or the game stutters. \"Copy diagnostics\" puts all of it on the clipboard." });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(if fr { "Copier le diagnostic" } else { "Copy diagnostics" }).clicked() {
+                if button(ui, if fr { "Copier le diagnostic" } else { "Copy diagnostics" }).clicked() {
                     ui.ctx().copy_text(text(&r, lang, app_version));
                 }
             });
@@ -239,13 +239,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, app_version: &str) {
             row(ui, k, v, TEXT);
         }
         ui.add_space(4.0);
-        egui::CollapsingHeader::new(RichText::new(if fr { "Temps de calcul du mod (ms)" } else { "Mod compute time (ms)" }).size(12.0)).show(ui, |ui| {
+        collapsing(ui, "diag_timing", RichText::new(if fr { "Temps de calcul du mod (ms)" } else { "Mod compute time (ms)" }).size(12.0), |ui| {
             ui.label(muted(if fr { "Dernier calcul / le plus long. Au-delà de 40 ms le mod ralentit lui-même la section pour ne pas gêner le jeu." } else { "Last run / longest. Above 40 ms the mod slows the section down by itself so the game is not disturbed." }));
             for t in &r.timings {
                 row(ui, &format!("{} ({}×)", t.section, t.runs), &format!("{:.1} / {:.1}", t.last, t.max), if t.last > 40.0 { RED } else if t.last > 25.0 { ORANGE } else { TEXT });
             }
         });
-        egui::CollapsingHeader::new(RichText::new(if fr { "Fichiers du mod" } else { "Mod files" }).size(12.0)).show(ui, |ui| {
+        collapsing(ui, "diag_files", RichText::new(if fr { "Fichiers du mod" } else { "Mod files" }).size(12.0), |ui| {
             for (n, a) in &r.files {
                 row(ui, &format!("{n}.json"), &a.map(|a| ago(lang, a)).unwrap_or_else(|| if fr { "absent".into() } else { "missing".into() }), if a.is_some() { TEXT } else { FAINT });
             }

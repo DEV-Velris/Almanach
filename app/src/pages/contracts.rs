@@ -132,13 +132,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    if ui.selectable_label(st.filter.is_none(), format!("{} {}", if fr { "Tous" } else { "All" }, all.len())).clicked() {
+                    if chip(ui, st.filter.is_none(), &format!("{} {}", if fr { "Tous" } else { "All" }, all.len())).clicked() {
                         st.filter = None;
                         st.page = 0;
                     }
                     for ty in &types {
                         let n = all.iter().filter(|c| s(c, "title") == ty).count();
-                        if ui.selectable_label(st.filter.as_deref() == Some(ty.as_str()), format!("{ty} {n}")).clicked() {
+                        if chip(ui, st.filter.as_deref() == Some(ty.as_str()), &format!("{ty} {n}")).clicked() {
                             st.filter = Some(ty.clone());
                             st.page = 0;
                         }
@@ -214,13 +214,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                     }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let nxt = egui::Button::new(RichText::new(crate::icons::CHEV_RIGHT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page + 1 < pages, nxt).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
                                 st.page += 1;
                             }
                             ui.label(muted(format!("{} / {}", st.page + 1, pages)));
-                            let prv = egui::Button::new(RichText::new(crate::icons::CHEV_LEFT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page > 0, prv).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_LEFT, st.page > 0).clicked() {
                                 st.page -= 1;
                             }
                         });

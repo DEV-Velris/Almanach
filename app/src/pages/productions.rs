@@ -289,22 +289,20 @@ fn thr_row(ui: &mut egui::Ui, fr: bool, indent: bool, label: &str, value: f64, s
     let mut out = None;
     let custom = source == own;
     ui.horizontal(|ui| {
+        ui.set_min_height(CTRL_H);
         if indent {
             ui.add_space(12.0);
         }
         ui.add(egui::Label::new(RichText::new(label).size(12.0).color(if off { FAINT } else { TEXT })).truncate());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if custom && ui.small_button(if fr { "Réinitialiser" } else { "Reset" }).clicked() {
-                out = Some(None);
-            }
-            let mut v = value;
-            let r = ui.scope(|ui| {
-                if custom {
-                    ui.visuals_mut().override_text_color = Some(ACCENT);
+            // emplacement de largeur fixe, vide quand la valeur est héritée : les champs restent alignés d'une ligne à l'autre
+            ui.allocate_ui_with_layout(egui::vec2(92.0, CTRL_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if custom && button_ghost_small(ui, if fr { "Réinitialiser" } else { "Reset" }).clicked() {
+                    out = Some(None);
                 }
-                ui.add(egui::DragValue::new(&mut v).range(2.0..=80.0).speed(0.1).suffix(" %"))
             });
-            if r.inner.changed() {
+            let mut v = value;
+            if drag_value(ui, &mut v, 2.0..=80.0, 0.1, " %", custom).changed() {
                 out = Some(Some(v));
             }
             if !custom {
@@ -371,9 +369,9 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match st {
-                    Site::Running => tag(ui, if fr { "En marche" } else { "Running" }, GREEN),
-                    Site::Blocked => tag(ui, if fr { "Bloquée" } else { "Blocked" }, RED),
-                    Site::Idle => tag(ui, if fr { "À l'arrêt" } else { "Idle" }, MUTED),
+                    Site::Running => tag_dot(ui, if fr { "En marche" } else { "Running" }, GREEN),
+                    Site::Blocked => tag_dot(ui, if fr { "Bloquée" } else { "Blocked" }, RED),
+                    Site::Idle => tag_dot(ui, if fr { "À l'arrêt" } else { "Idle" }, MUTED),
                 }
                 if muted_now {
                     tag(ui, if fr { "Non surveillée" } else { "Not monitored" }, MUTED);
@@ -386,7 +384,7 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
             (true, true) => "Surveiller à nouveau cette usine",
             (true, false) => "Monitor this factory again",
         };
-        if ui.small_button(label).clicked() {
+        if button_small(ui, label).clicked() {
             toggle = Some(!muted_now);
         }
         ui.add_space(4.0);
@@ -456,7 +454,7 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
         }
         let off: Vec<&Value> = chains.iter().zip(&states).filter(|(_, s)| **s == Chain::Off).map(|(c, _)| c).collect();
         if !off.is_empty() {
-            egui::CollapsingHeader::new(RichText::new(format!("{} {}", off.len(), if fr { "chaînes désactivées" } else { "disabled chains" })).size(11.0).color(MUTED)).id_salt(("off", s(site, "id"))).show(ui, |ui| {
+            collapsing(ui, ("off", s(site, "id")), RichText::new(format!("{} {}", off.len(), if fr { "chaînes désactivées" } else { "disabled chains" })).size(11.0).color(MUTED), |ui| {
                 for c in off {
                     ui.horizontal(|ui| {
                         dot(ui, FAINT);
@@ -514,7 +512,7 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
         let n_custom = hist.prod_thr.keys().filter(|k| k.split(':').nth(1) == Some(site_id)).count();
         ui.add_space(6.0);
         let head = format!("{}{}", if fr { "Seuils d'alerte" } else { "Alert thresholds" }, if n_custom > 0 { format!(" · {n_custom} {}", if fr { "personnalisé(s)" } else { "custom" }) } else { String::new() });
-        egui::CollapsingHeader::new(RichText::new(head).size(11.0).color(if n_custom > 0 { ACCENT } else { MUTED })).id_salt(("thr", site_id)).show(ui, |ui| {
+        collapsing(ui, ("thr", site_id), RichText::new(head).size(11.0).color(if n_custom > 0 { ACCENT } else { MUTED }), |ui| {
             threshold = thresholds_ui(ui, fr, site, hist, rules);
         });
     });
@@ -552,16 +550,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     });
     ui.add_space(12.0);
 
-    ui.horizontal(|ui| {
-        let mut chip = |ui: &mut egui::Ui, f: Filter, label: &str| {
-            if ui.selectable_label(st.filter == f, label).clicked() {
+    segmented(ui, |ui| {
+        let mut seg = |ui: &mut egui::Ui, f: Filter, label: &str| {
+            if segment(ui, st.filter == f, label).clicked() {
                 st.filter = f;
             }
         };
-        chip(ui, Filter::All, if fr { "Tous" } else { "All" });
-        chip(ui, Filter::Running, if fr { "En marche" } else { "Running" });
-        chip(ui, Filter::Blocked, if fr { "Bloqués" } else { "Blocked" });
-        chip(ui, Filter::Idle, if fr { "À l'arrêt" } else { "Idle" });
+        seg(ui, Filter::All, if fr { "Tous" } else { "All" });
+        seg(ui, Filter::Running, if fr { "En marche" } else { "Running" });
+        seg(ui, Filter::Blocked, if fr { "Bloqués" } else { "Blocked" });
+        seg(ui, Filter::Idle, if fr { "À l'arrêt" } else { "Idle" });
     });
     ui.add_space(8.0);
 

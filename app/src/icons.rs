@@ -1,6 +1,5 @@
 //! Icônes Lucide (licence ISC, assets/LUCIDE-LICENSE.txt) : police intégrée, glyphes par code.
 use eframe::egui::{self, Color32, FontFamily, FontId};
-use std::sync::Arc;
 
 pub const DASHBOARD: &str = "\u{e1c1}";
 pub const TRUCK: &str = "\u{e194}";
@@ -33,13 +32,6 @@ pub const LIST_CHECKS: &str = "\u{e1d0}";
 
 pub fn family() -> FontFamily {
     FontFamily::Name("icons".into())
-}
-
-pub fn install(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("lucide".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/lucide.ttf"))));
-    fonts.families.insert(family(), vec!["lucide".into()]);
-    ctx.set_fonts(fonts);
 }
 
 pub fn paint(ui: &egui::Ui, center: egui::Pos2, glyph: &str, size: f32, color: Color32) {

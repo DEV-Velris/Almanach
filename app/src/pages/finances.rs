@@ -259,12 +259,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
         } else {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(st.pick.is_none() && !st.cumulative, if fr { "Dernier mois" } else { "Last month" }).clicked() {
+                segmented(ui, |ui| {
+                    if segment(ui, st.pick.is_none() && !st.cumulative, &if fr { "Dernier mois" } else { "Last month" }).clicked() {
                         st.cumulative = false;
                         st.pick = None;
                     }
-                    if ui.selectable_label(st.pick.is_none() && st.cumulative, if fr { "Mois en cours" } else { "Current month" }).clicked() {
+                    if segment(ui, st.pick.is_none() && st.cumulative, &if fr { "Mois en cours" } else { "Current month" }).clicked() {
                         st.cumulative = true;
                         st.pick = None;
                     }

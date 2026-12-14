@@ -1630,14 +1630,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        let ic = |g: &str| egui::Button::new(RichText::new(g).family(crate::icons::family()));
-                        if ui.add(ic(crate::icons::ZOOM_OUT)).on_hover_text(if fr { "Dézoomer" } else { "Zoom out" }).clicked() {
+                        if icon_button(ui, crate::icons::ZOOM_OUT, true).on_hover_text(if fr { "Dézoomer" } else { "Zoom out" }).clicked() {
                             st.zoom = (st.zoom / 1.4).max(st.min_zoom);
                         }
-                        if ui.add(ic(crate::icons::ZOOM_IN)).on_hover_text(if fr { "Zoomer" } else { "Zoom in" }).clicked() {
+                        if icon_button(ui, crate::icons::ZOOM_IN, true).on_hover_text(if fr { "Zoomer" } else { "Zoom in" }).clicked() {
                             st.zoom = (st.zoom * 1.4).min(MAX_ZOOM);
                         }
-                        if ui.add(ic(crate::icons::MAXIMIZE)).on_hover_text(if fr { "Tout voir" } else { "Fit all" }).clicked() {
+                        if icon_button(ui, crate::icons::MAXIMIZE, true).on_hover_text(if fr { "Tout voir" } else { "Fit all" }).clicked() {
                             st.fit = true;
                         }
                     });
@@ -1662,7 +1661,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         } else {
                             ui.label(muted(if fr { "État pas encore lu par le mod." } else { "State not read by the mod yet." }));
                         }
-                        if info.owned && !sh.plantation && ui.button(if fr { "Ouvrir dans Champs" } else { "Open in Fields" }).clicked() {
+                        if info.owned && !sh.plantation && primary_button(ui, if fr { "Ouvrir dans Champs" } else { "Open in Fields" }).clicked() {
                             act.go = Some(("fields", sh.id.clone()));
                         }
                     } else {
@@ -1710,7 +1709,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                     Kind::Production => if fr { "Ouvrir dans Productions" } else { "Open in Productions" },
                                     Kind::Storage => if fr { "Ouvrir dans Stockage" } else { "Open in Storage" },
                                 };
-                                if ui.button(label).clicked() {
+                                if button(ui, label).clicked() {
                                     act.go = Some((m.kind.page(), m.id.clone()));
                                 }
                             }

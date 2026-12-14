@@ -365,7 +365,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     let mut chip = |ui: &mut egui::Ui, f: Filter, label: String| {
-                        if ui.selectable_label(st.filter == f, label).clicked() {
+                        if chip(ui, st.filter == f, &label).clicked() {
                             st.filter = f;
                             st.page = 0;
                         }
@@ -491,13 +491,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.label(muted(if pages > 1 { format!("{}–{} {} {}", st.page * per_page + 1, ((st.page + 1) * per_page).min(shown.len()), if fr { "sur" } else { "of" }, shown.len()) } else { format!("{} {}", shown.len(), if fr { "champs" } else { "fields" }) }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let nxt = egui::Button::new(RichText::new(crate::icons::CHEV_RIGHT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page + 1 < pages, nxt).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
                                 st.page += 1;
                             }
                             ui.label(muted(format!("{} / {}", st.page + 1, pages)));
-                            let prv = egui::Button::new(RichText::new(crate::icons::CHEV_LEFT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page > 0, prv).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_LEFT, st.page > 0).clicked() {
                                 st.page -= 1;
                             }
                         });
@@ -574,12 +572,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 kv(ui, if fr { "Points de mesure" } else { "Sample points" }, fmt_int(lang, f(r.v, "samples")), MUTED);
                 ui.add_space(10.0);
                 if r.forced {
-                    if ui.button(if fr { "Ne plus traiter comme pâturage" } else { "Stop treating as pasture" }).clicked() {
+                    if button(ui, if fr { "Ne plus traiter comme pâturage" } else { "Stop treating as pasture" }).clicked() {
                         act.set_pasture = Some((r.id.to_string(), false));
                     }
                 } else if r.pasture {
                     ui.label(muted(if fr { "Pâturage détecté : proche d'un bâtiment d'animaux." } else { "Pasture detected: close to an animal building." }));
-                } else if ui.button(if fr { "Traiter comme pâturage" } else { "Treat as pasture" }).clicked() {
+                } else if button(ui, if fr { "Traiter comme pâturage" } else { "Treat as pasture" }).clicked() {
                     act.set_pasture = Some((r.id.to_string(), true));
                 }
             });

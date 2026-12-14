@@ -164,6 +164,7 @@ The Lua tests (`tools/test_farmexport.py`, `test_farmexport_mp.py`) need the `lu
 ## Credits
 
 - Icons: [Lucide](https://lucide.dev) (ISC licence, `app/assets/LUCIDE-LICENSE.txt`).
+- Font: [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1, `app/assets/INTER-LICENSE.txt`).
 - Interface: [egui / eframe](https://github.com/emilk/egui). Storage: SQLite through `rusqlite`.
 - Map backgrounds: crops of the overview images of the *Le Mechet* and *Deutschland* maps, which belong to their authors, and a crop of the preview image of the *Catuaí* map that GIANTS Software published for the Beans & Alpacas expansion, which belongs to GIANTS Software.
 

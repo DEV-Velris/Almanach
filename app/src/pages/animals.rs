@@ -211,7 +211,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    if ui.selectable_label(st.filter.is_none(), format!("{} {}", if fr { "Tous" } else { "All" }, all.len())).clicked() {
+                    if chip(ui, st.filter.is_none(), &format!("{} {}", if fr { "Tous" } else { "All" }, all.len())).clicked() {
                         st.filter = None;
                     }
                     let mut types: Vec<&str> = all.iter().map(|h| s(h, "animalType")).collect();
@@ -219,7 +219,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     types.dedup();
                     for ty in types {
                         let n = all.iter().filter(|h| s(h, "animalType") == ty).count();
-                        if ui.selectable_label(st.filter.as_deref() == Some(ty), format!("{} {}", type_label(lang, ty, true), n)).clicked() {
+                        if chip(ui, st.filter.as_deref() == Some(ty), &format!("{} {}", type_label(lang, ty, true), n)).clicked() {
                             st.filter = Some(ty.to_string());
                         }
                     }
@@ -309,7 +309,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, type_label(lang, s(h, "animalType"), true), ACCENT));
                 });
                 let muted_now = is_muted(hist, s(h, "id"));
-                if ui.button(if muted_now { if fr { "Surveiller à nouveau ce bâtiment" } else { "Monitor this building again" } } else if fr { "Ne plus surveiller (alertes, bandeaux)" } else { "Stop monitoring (alerts, banners)" }).clicked() {
+                if button(ui, if muted_now { if fr { "Surveiller à nouveau ce bâtiment" } else { "Monitor this building again" } } else if fr { "Ne plus surveiller (alertes, bandeaux)" } else { "Stop monitoring (alerts, banners)" }).clicked() {
                     act.mute = Some((format!("husb:{}", s(h, "id")), !muted_now));
                 }
                 ui.add_space(4.0);

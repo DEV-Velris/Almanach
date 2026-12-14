@@ -58,14 +58,18 @@ fn category_label(lang: Lang, cat: &str) -> &'static str {
 
 fn rule_row(ui: &mut egui::Ui, label: &str, on: &mut bool, threshold: Option<(&mut f64, f64, f64, &str)>) -> bool {
     let mut changed = false;
+    // largeur gardée pour l'interrupteur (et le champ) : le libellé passe à la ligne plutôt que de glisser dessous
+    let controls_w = if threshold.is_some() { 156.0 } else { 52.0 };
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(label).size(12.5));
+        ui.set_min_height(CTRL_H);
+        let label_w = (ui.available_width() - controls_w).max(80.0);
+        ui.allocate_ui_with_layout(egui::vec2(label_w, CTRL_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(label).size(12.5)).wrap());
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             changed |= toggle(ui, on);
             if let Some((v, lo, hi, unit)) = threshold {
-                changed |= ui.add(egui::DragValue::new(v).range(lo..=hi).speed(0.1).suffix(unit.to_string())).changed();
+                changed |= drag_value(ui, v, lo..=hi, 0.1, unit, false).changed();
             }
         });
     });
@@ -84,19 +88,19 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                 // filtres
                 ui.horizontal_wrapped(|ui| {
                     let n_unread = hist.unread;
-                    if ui.selectable_label(st.filter.is_none(), if fr { "Toutes" } else { "All" }).clicked() {
+                    if chip(ui, st.filter.is_none(), &if fr { "Toutes" } else { "All" }).clicked() {
                         st.filter = None;
                     }
-                    if ui.selectable_label(st.filter.as_deref() == Some("unread"), format!("{} {}", if fr { "Non lues" } else { "Unread" }, n_unread)).clicked() {
+                    if chip(ui, st.filter.as_deref() == Some("unread"), &format!("{} {}", if fr { "Non lues" } else { "Unread" }, n_unread)).clicked() {
                         st.filter = Some("unread".into());
                     }
                     for cat in ["fields", "animals", "machines", "contracts", "storage", "productions", "finances", "market"] {
-                        if ui.selectable_label(st.filter.as_deref() == Some(cat), category_label(lang, cat)).clicked() {
+                        if chip(ui, st.filter.as_deref() == Some(cat), &category_label(lang, cat)).clicked() {
                             st.filter = Some(cat.into());
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if hist.unread > 0 && ui.button(if fr { "Tout marquer comme lu" } else { "Mark all as read" }).clicked() {
+                        if hist.unread > 0 && button(ui, if fr { "Tout marquer comme lu" } else { "Mark all as read" }).clicked() {
                             act.mark_all = true;
                         }
                     });
@@ -104,13 +108,16 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                 ui.add_space(8.0);
 
                 ui.horizontal(|ui| {
+                    ui.set_min_height(CTRL_H + 2.0);
                     ui.label(muted(if fr { "Trier :" } else { "Sort:" }));
-                    if ui.selectable_label(!st.by_severity, if fr { "Récentes" } else { "Latest" }).clicked() {
-                        st.by_severity = false;
-                    }
-                    if ui.selectable_label(st.by_severity, if fr { "Par gravité" } else { "By severity" }).clicked() {
-                        st.by_severity = true;
-                    }
+                    segmented(ui, |ui| {
+                        if segment(ui, !st.by_severity, &if fr { "Récentes" } else { "Latest" }).clicked() {
+                            st.by_severity = false;
+                        }
+                        if segment(ui, st.by_severity, &if fr { "Par gravité" } else { "By severity" }).clicked() {
+                            st.by_severity = true;
+                        }
+                    });
                 });
                 ui.add_space(6.0);
 
@@ -169,21 +176,25 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.label(RichText::new(&r.clock).size(11.0).color(FAINT));
-                                        if ui.small_button(if fr { "Voir" } else { "Open" }).clicked() {
+                                        if button_small(ui, if fr { "Voir" } else { "Open" }).clicked() {
                                             act.go = Some((category_of(&r.kind), r.obj_id.clone()));
                                             if !r.read {
                                                 act.mark_read.push(r.id);
                                             }
                                         }
                                         // sourdine : l'alerte disparaît pour N jours de jeu, puis revient si le problème dure
-                                        ui.menu_button(if fr { "Sourdine" } else { "Snooze" }, |ui| {
-                                            for days in [1i64, 3, 10, 30] {
-                                                let label = if fr { format!("{days} jour{}", if days > 1 { "s" } else { "" }) } else { format!("{days} day{}", if days > 1 { "s" } else { "" }) };
-                                                if ui.button(label).clicked() {
-                                                    act.snooze = Some((format!("{}:{}", r.kind, r.obj_id), r.kind.clone(), r.subject.clone(), r.value, days));
-                                                    ui.close();
+                                        ui.scope(|ui| {
+                                            ui.spacing_mut().interact_size.y = CTRL_H_SM;
+                                            ui.spacing_mut().button_padding = egui::vec2(10.0, 0.0);
+                                            ui.menu_button(medium(if fr { "Sourdine" } else { "Snooze" }, 12.0), |ui| {
+                                                for days in [1i64, 3, 10, 30] {
+                                                    let label = if fr { format!("{days} jour{}", if days > 1 { "s" } else { "" }) } else { format!("{days} day{}", if days > 1 { "s" } else { "" }) };
+                                                    if button(ui, label).clicked() {
+                                                        act.snooze = Some((format!("{}:{}", r.kind, r.obj_id), r.kind.clone(), r.subject.clone(), r.value, days));
+                                                        ui.close();
+                                                    }
                                                 }
-                                            }
+                                            });
                                         });
                                     });
                                 });
@@ -235,7 +246,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                                     ui.label(muted(if fr { format!("revient dans {left} jour{} de jeu (jour {})", if left > 1 { "s" } else { "" }, sn.until_day) } else { format!("back in {left} game day{} (day {})", if left > 1 { "s" } else { "" }, sn.until_day) }));
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button(if fr { "Réactiver" } else { "Restore" }).clicked() {
+                                    if button_small(ui, if fr { "Réactiver" } else { "Restore" }).clicked() {
                                         act.unsnooze = Some(sn.key.clone());
                                     }
                                 });
@@ -252,7 +263,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                     ch |= rule_row(ui, if fr { "Afficher une notification" } else { "Show a notification" }, &mut settings.notify, None);
                     ch |= rule_row(ui, if fr { "Seulement les alertes graves (rouges)" } else { "Only serious (red) alerts" }, &mut settings.notify_critical_only, None);
                     ui.horizontal(|ui| {
-                        if ui.button(if fr { "Envoyer une notification de test" } else { "Send a test notification" }).clicked() {
+                        if button(ui, if fr { "Envoyer une notification de test" } else { "Send a test notification" }).clicked() {
                             act.test_toast = true;
                         }
                     });

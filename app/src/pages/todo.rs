@@ -470,13 +470,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let nxt = egui::Button::new(RichText::new(crate::icons::CHEV_RIGHT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page + 1 < pages, nxt).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
                                 st.page += 1;
                             }
                             ui.label(muted(format!("{} / {}", st.page + 1, pages)));
-                            let prv = egui::Button::new(RichText::new(crate::icons::CHEV_LEFT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page > 0, prv).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_LEFT, st.page > 0).clicked() {
                                 st.page -= 1;
                             }
                         });

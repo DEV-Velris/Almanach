@@ -15,27 +15,86 @@ pub const RED: Color32 = Color32::from_rgb(0xE8, 0x60, 0x4C);
 pub const BLUE: Color32 = Color32::from_rgb(0x4B, 0xA3, 0xE3);
 pub const ORANGE: Color32 = Color32::from_rgb(0xF0, 0x90, 0x3C);
 
+/// Texte sombre posé sur le jaune de l'accent (bouton principal, coche).
+pub const INK: Color32 = Color32::from_rgb(0x1A, 0x16, 0x04);
+/// Rayon des coins des boutons, des champs et des segments.
+pub const RADIUS: u8 = 10;
+/// Hauteur des boutons et des champs ; `CTRL_H_SM` pour ceux qui vivent dans une ligne dense (tableau, liste de règles).
+pub const CTRL_H: f32 = 30.0;
+pub const CTRL_H_SM: f32 = 24.0;
+
+/// Mélange de deux couleurs (`t` = 0 -> `a`, 1 -> `b`).
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t.clamp(0.0, 1.0)).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// La couleur avec une opacité de `a` (0..=255), sans multiplication des canaux.
+pub fn alpha(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+/// Texte en graisse medium (boutons, filtres, valeurs).
+pub fn medium(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text.into()).size(size).family(crate::fonts::medium())
+}
+
+/// Anneau de focus : trait d'accent à l'intérieur et halo translucide autour.
+pub fn focus_ring(painter: &egui::Painter, rect: egui::Rect, radius: u8) {
+    painter.rect_stroke(rect, CornerRadius::same(radius + 2), Stroke::new(3.0, alpha(ACCENT, 56)), egui::StrokeKind::Outside);
+    painter.rect_stroke(rect, CornerRadius::same(radius), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+}
+
 pub fn apply(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
+    let r = CornerRadius::same(RADIUS);
+    let well = Color32::from_rgb(0x0B, 0x10, 0x0D);
     v.panel_fill = BG;
-    v.window_fill = PANEL;
+    // infobulles et menus : fond creusé, filet clair, ombre portée
+    v.window_fill = well;
+    v.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(26));
+    v.window_corner_radius = CornerRadius::same(12);
+    v.menu_corner_radius = CornerRadius::same(12);
+    v.popup_shadow = egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(130) };
+    v.window_shadow = v.popup_shadow;
     v.extreme_bg_color = PANEL2;
+    v.text_edit_bg_color = Some(BG);
     v.faint_bg_color = PANEL;
     v.override_text_color = Some(TEXT);
     v.widgets.noninteractive.bg_fill = PANEL;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    // widgets egui restants (barres de défilement, menus) : remplissages doux, aucun contour
     v.widgets.inactive.bg_fill = PANEL2;
     v.widgets.inactive.weak_bg_fill = PANEL2;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
     v.widgets.hovered.bg_fill = HOVER;
     v.widgets.hovered.weak_bg_fill = HOVER;
-    v.widgets.active.bg_fill = HOVER;
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    v.widgets.active.bg_fill = mix(HOVER, ACCENT, 0.15);
+    v.widgets.active.weak_bg_fill = mix(HOVER, ACCENT, 0.15);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    v.widgets.open.weak_bg_fill = HOVER;
+    v.widgets.open.bg_stroke = Stroke::NONE;
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.corner_radius = r;
+        w.expansion = 0.0;
+    }
     v.selection.bg_fill = Color32::from_rgb(0x3D, 0x3E, 0x20);
     v.selection.stroke = Stroke::new(1.0, ACCENT);
     ctx.set_visuals(v);
+    // Inter est plus large qu'Ubuntu Light à corps égal : tailles de base un cran plus petites
+    ctx.global_style_mut(|s| {
+        use egui::{FontFamily::Proportional, FontId, TextStyle};
+        s.text_styles.insert(TextStyle::Body, FontId::new(13.0, Proportional));
+        s.text_styles.insert(TextStyle::Button, FontId::new(12.5, Proportional));
+        s.text_styles.insert(TextStyle::Small, FontId::new(10.5, Proportional));
+        s.text_styles.insert(TextStyle::Heading, FontId::new(18.0, Proportional));
+        s.spacing.button_padding = egui::vec2(12.0, 5.0);
+    });
 }
 
 pub fn card() -> Frame {
-    Frame::new().fill(PANEL).stroke(Stroke::new(1.0, BORDER)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(16))
+    Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_white_alpha(10))).corner_radius(CornerRadius::same(14)).inner_margin(Margin::same(16))
 }
 
 pub fn pill_text(text: &str, color: Color32) -> RichText {
@@ -73,9 +132,21 @@ pub fn dot(ui: &mut egui::Ui, color: Color32) {
 
 /// Étiquette colorée arrondie (comme « Prêt », « Nourriture » dans les maquettes).
 pub fn tag(ui: &mut egui::Ui, text: &str, color: Color32) {
-    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 38);
-    Frame::new().fill(bg).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(8, 1)).show(ui, |ui| {
-        ui.label(RichText::new(text).size(11.0).color(color).strong());
+    Frame::new().fill(alpha(color, 38)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(8, 1)).show(ui, |ui| {
+        ui.label(medium(text, 11.0).color(color));
+    });
+}
+
+/// Étiquette d'état : comme `tag`, avec une pastille lumineuse devant le texte.
+pub fn tag_dot(ui: &mut egui::Ui, text: &str, color: Color32) {
+    Frame::new().fill(alpha(color, 38)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(8, 1)).show(ui, |ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 4.5, alpha(color, 50));
+            ui.painter().circle_filled(r.center(), 2.8, color);
+            ui.label(medium(text, 11.0).color(color));
+        });
     });
 }
 
@@ -129,10 +200,9 @@ pub fn paint_check_box(painter: &egui::Painter, rect: egui::Rect, on: bool, hove
         painter.rect_filled(rect, r, fill);
         let (w, h, o) = (rect.width(), rect.height(), rect.min);
         let pts = vec![egui::pos2(o.x + w * 0.25, o.y + h * 0.52), egui::pos2(o.x + w * 0.43, o.y + h * 0.70), egui::pos2(o.x + w * 0.76, o.y + h * 0.31)];
-        painter.add(egui::Shape::line(pts, egui::Stroke::new(2.2, BG)));
+        painter.add(egui::Shape::line(pts, egui::Stroke::new(2.2, INK)));
     } else {
-        painter.rect_filled(rect, r, if hovered { HOVER } else { PANEL2 });
-        painter.rect_stroke(rect, r, egui::Stroke::new(1.5, if hovered && enabled { MUTED } else { BORDER }), egui::StrokeKind::Inside);
+        painter.rect_stroke(rect, r, egui::Stroke::new(1.5, if hovered && enabled { MUTED } else { FAINT }), egui::StrokeKind::Inside);
     }
 }
 
@@ -153,35 +223,244 @@ pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, label: impl Into<String>) -> e
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Puce de filtre (choix exclusif) : fond jaune translucide quand elle est active.
+/// Puce de filtre : remplissage doux, jaune translucide avec filet d'accent quand elle est active.
 pub fn chip(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(12.5), if selected { ACCENT } else { MUTED });
-    let (rect, resp) = ui.allocate_exact_size(galley.size() + egui::vec2(22.0, 10.0), egui::Sense::click());
-    let r = CornerRadius::same(15);
+    let font = egui::FontId::new(12.0, crate::fonts::medium());
+    let size = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT).size();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size.x + 22.0, 26.0), egui::Sense::click());
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.12);
+    let r = CornerRadius::same(13);
     if selected {
-        ui.painter().rect_filled(rect, r, Color32::from_rgba_unmultiplied(0xF0, 0xC4, 0x3C, 34));
-        ui.painter().rect_stroke(rect, r, egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xF0, 0xC4, 0x3C, 140)), egui::StrokeKind::Inside);
+        ui.painter().rect_filled(rect, r, alpha(ACCENT, 34));
+        ui.painter().rect_stroke(rect, r, Stroke::new(1.0, alpha(ACCENT, 102)), egui::StrokeKind::Inside);
     } else {
-        ui.painter().rect_filled(rect, r, if resp.hovered() { HOVER } else { PANEL2 });
-        ui.painter().rect_stroke(rect, r, egui::Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+        ui.painter().rect_filled(rect, r, mix(PANEL2, HOVER, t));
     }
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, if selected { ACCENT } else if resp.hovered() { TEXT } else { MUTED });
+    let fg = if selected { ACCENT } else { mix(MUTED, TEXT, t) };
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, fg);
+    if resp.has_focus() {
+        focus_ring(ui.painter(), rect, 13);
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Interrupteur on/off.
+/// Groupe de choix exclusifs : un rail creusé qui porte des `segment`. À réserver aux groupes courts (2 à 5 choix) ;
+/// les longues listes de filtres restent des puces.
+pub fn segmented<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    Frame::new().fill(BG).stroke(Stroke::new(1.0, Color32::from_white_alpha(14))).corner_radius(CornerRadius::same(RADIUS + 3)).inner_margin(Margin::same(3)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// Un choix dans un `segmented` : fond animé au survol, segment actif en remplissage plein.
+pub fn segment(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
+    let font = egui::FontId::new(12.5, crate::fonts::medium());
+    let size = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT).size();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size.x + 26.0, CTRL_H - 6.0), egui::Sense::click());
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.12);
+    let sel = ui.ctx().animate_bool_with_time(resp.id.with("sel"), selected, 0.14);
+    let r = CornerRadius::same(RADIUS);
+    ui.painter().rect_filled(rect, r, mix(BG, PANEL2, sel.max(t * 0.5)));
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, mix(mix(MUTED, TEXT, t), TEXT, sel));
+    if resp.has_focus() {
+        focus_ring(ui.painter(), rect, RADIUS);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Choix exclusif parmi plusieurs valeurs : comme `ui.selectable_value`, dans un `segmented`.
+pub fn choice<T: PartialEq>(ui: &mut egui::Ui, current: &mut T, value: T, label: &str) -> egui::Response {
+    let mut resp = segment(ui, *current == value, label);
+    if resp.clicked() && *current != value {
+        *current = value;
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// Interrupteur on/off : le bouton glisse.
 pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
-    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(32.0, 18.0), egui::Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(34.0, 20.0), egui::Sense::click());
     let mut changed = false;
     if resp.clicked() {
         *on = !*on;
         changed = true;
         resp.mark_changed();
     }
-    ui.painter().rect_filled(rect, CornerRadius::same(9), if *on { GREEN } else { BORDER });
-    let x = if *on { rect.right() - 9.0 } else { rect.left() + 9.0 };
-    ui.painter().circle_filled(egui::pos2(x, rect.center().y), 6.5, TEXT);
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("on"), *on, 0.16);
+    ui.painter().rect_filled(rect, CornerRadius::same(10), mix(BORDER, GREEN, t));
+    let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), t);
+    let c = egui::pos2(x, rect.center().y);
+    ui.painter().circle_filled(c + egui::vec2(0.0, 1.0), 8.0, Color32::from_black_alpha(60));
+    ui.painter().circle_filled(c, 8.0, Color32::from_rgb(0xDF, 0xE7, 0xE1));
+    if resp.has_focus() {
+        focus_ring(ui.painter(), rect, 10);
+    }
     changed
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BtnKind {
+    /// remplissage doux, sans contour
+    Normal,
+    /// jaune plein : l'action principale de l'écran, avec parcimonie
+    Primary,
+    /// sans fond au repos : actions secondaires dans une ligne dense
+    Ghost,
+}
+
+/// Dessine un bouton (texte ou icône Lucide) : fond animé au survol, appui d'un pixel, anneau de focus clavier, grisé si désactivé.
+fn paint_button(ui: &mut egui::Ui, label: &str, icon: bool, kind: BtnKind, h: f32) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let small = h <= CTRL_H_SM;
+    let font = if icon { egui::FontId::new(14.0, crate::icons::family()) } else { egui::FontId::new(if small { 12.0 } else { 12.5 }, crate::fonts::medium()) };
+    let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x;
+    let w = if icon { h } else { tw + if small { 20.0 } else { 28.0 } };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    let t = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered() && enabled, 0.12);
+    let down = resp.is_pointer_button_down_on() && enabled;
+    let (mut fill, mut fg) = match kind {
+        BtnKind::Normal => (mix(PANEL2, HOVER, t), TEXT),
+        BtnKind::Primary => (mix(ACCENT, Color32::from_rgb(0xF6, 0xD2, 0x62), t), INK),
+        BtnKind::Ghost => (alpha(HOVER, (t * 255.0) as u8), mix(MUTED, TEXT, t)),
+    };
+    if down {
+        fill = mix(fill, Color32::BLACK, 0.12);
+    }
+    if !enabled {
+        fill = fill.gamma_multiply(0.4);
+        fg = fg.gamma_multiply(0.4);
+    }
+    ui.painter().rect_filled(rect, CornerRadius::same(if small { RADIUS - 2 } else { RADIUS }), fill);
+    ui.painter().text(rect.center() + egui::vec2(0.0, if down { 1.0 } else { 0.0 }), egui::Align2::CENTER_CENTER, label, font, fg);
+    if resp.has_focus() {
+        focus_ring(ui.painter(), rect, if small { RADIUS - 2 } else { RADIUS });
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Bouton courant. Hauteur `CTRL_H`.
+pub fn button(ui: &mut egui::Ui, label: impl Into<String>) -> egui::Response {
+    paint_button(ui, &label.into(), false, BtnKind::Normal, CTRL_H)
+}
+
+/// Bouton compact pour une ligne dense (liste, tableau). Hauteur `CTRL_H_SM`.
+pub fn button_small(ui: &mut egui::Ui, label: impl Into<String>) -> egui::Response {
+    paint_button(ui, &label.into(), false, BtnKind::Normal, CTRL_H_SM)
+}
+
+/// Bouton compact sans fond au repos (« Réinitialiser » à côté d'une valeur).
+pub fn button_ghost_small(ui: &mut egui::Ui, label: impl Into<String>) -> egui::Response {
+    paint_button(ui, &label.into(), false, BtnKind::Ghost, CTRL_H_SM)
+}
+
+/// Bouton de l'action principale d'un écran : jaune plein, texte sombre. Un seul par écran.
+pub fn primary_button(ui: &mut egui::Ui, label: impl Into<String>) -> egui::Response {
+    paint_button(ui, &label.into(), false, BtnKind::Primary, CTRL_H)
+}
+
+/// Bouton carré à icône Lucide (précédent / suivant, zoom…). Grisé quand `enabled` est faux.
+pub fn icon_button(ui: &mut egui::Ui, glyph: &str, enabled: bool) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| paint_button(ui, glyph, true, BtnKind::Normal, CTRL_H)).inner
+}
+
+/// Fond creusé d'un champ (survolé : un cran plus sombre), puis anneau de focus. Renvoie le rectangle du champ.
+fn field_frame(ui: &mut egui::Ui, width: f32) -> (egui::Rect, f32) {
+    let w = if width.is_finite() { width } else { ui.available_width() };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, CTRL_H), egui::Sense::hover());
+    let hov = ui.rect_contains_pointer(rect);
+    let t = ui.ctx().animate_bool_with_time(egui::Id::new(("field", rect.min.x as i32, rect.min.y as i32)), hov, 0.12);
+    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), mix(BG, Color32::BLACK, 0.3 * t));
+    (rect, t)
+}
+
+/// Rend un `Ui` enfant sans aucun cadre natif : le champ dessiné par `field_frame` fait le décor.
+fn bare_child(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    c.spacing_mut().interact_size = egui::vec2(0.0, CTRL_H);
+    c.spacing_mut().button_padding = egui::vec2(0.0, 0.0);
+    let w = &mut c.visuals_mut().widgets;
+    for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        s.bg_fill = Color32::TRANSPARENT;
+        s.weak_bg_fill = Color32::TRANSPARENT;
+        s.bg_stroke = Stroke::NONE;
+        s.expansion = 0.0;
+    }
+    c
+}
+
+/// Champ texte sur une ligne : fond creusé, anneau de focus jaune. `width` = `f32::INFINITY` pour remplir la ligne.
+pub fn text_input(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
+    let (rect, _) = field_frame(ui, width);
+    let mut c = bare_child(ui, rect.shrink2(egui::vec2(10.0, 0.0)));
+    let edit = egui::TextEdit::singleline(text).frame(Frame::NONE).hint_text(RichText::new(hint).color(FAINT)).desired_width(f32::INFINITY).align(egui::Align2::LEFT_CENTER).min_size(egui::vec2(0.0, CTRL_H));
+    let resp = c.add(edit);
+    if resp.has_focus() {
+        focus_ring(ui.painter(), rect, RADIUS);
+    }
+    resp
+}
+
+/// Champ numérique à glisser, à saisir ou à ajuster avec les deux flèches : fond creusé, hauteur `CTRL_H`.
+/// `accent` = valeur personnalisée (texte jaune).
+pub fn drag_value(ui: &mut egui::Ui, v: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64, suffix: &str, accent: bool) -> egui::Response {
+    const ARROWS_W: f32 = 22.0;
+    let (rect, _) = field_frame(ui, 104.0);
+    let arrows = egui::Rect::from_min_max(egui::pos2(rect.right() - ARROWS_W - 3.0, rect.top() + 2.0), egui::pos2(rect.right() - 3.0, rect.bottom() - 2.0));
+    let field = egui::Rect::from_min_max(egui::pos2(rect.left() + 11.0, rect.top()), egui::pos2(arrows.left() - 2.0, rect.bottom()));
+    let mut c = bare_child(ui, field);
+    if accent {
+        c.visuals_mut().override_text_color = Some(ACCENT);
+    }
+    let (lo, hi) = (*range.start(), *range.end());
+    let step = if hi - lo <= 10.0 { 0.1 } else { 1.0 };
+    let mut resp = c.add(egui::DragValue::new(v).range(range).speed(speed).suffix(suffix.to_string()));
+    // flèches haut / bas : un pas par clic
+    let half = arrows.height() / 2.0;
+    for (i, (glyph, dir)) in [(crate::icons::CHEV_UP, 1.0), (crate::icons::CHEV_DOWN, -1.0)].into_iter().enumerate() {
+        let r = egui::Rect::from_min_size(egui::pos2(arrows.left(), arrows.top() + half * i as f32), egui::vec2(arrows.width(), half));
+        let hit = ui.interact(r, resp.id.with(("step", i)), egui::Sense::click());
+        if hit.hovered() {
+            ui.painter().rect_filled(r.shrink(1.0), CornerRadius::same(4), Color32::from_white_alpha(18));
+        }
+        crate::icons::paint(ui, r.center(), glyph, 10.5, if hit.hovered() { TEXT } else { FAINT });
+        if hit.clicked() {
+            *v = ((*v + dir * step) * 100.0).round() / 100.0;
+            *v = v.clamp(lo, hi);
+            resp.mark_changed();
+        }
+        hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if resp.has_focus() || resp.dragged() {
+        focus_ring(ui.painter(), rect, RADIUS);
+    }
+    resp
+}
+
+/// En-tête repliable : chevron Lucide qui pivote à l'ouverture (à la place du triangle d'egui). Le contenu n'est dessiné que déplié.
+pub fn collapsing<R>(ui: &mut egui::Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, title: RichText, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    egui::CollapsingHeader::new(title)
+        .id_salt(id_salt)
+        .icon(|ui, openness, resp| {
+            let color = if resp.hovered() { TEXT } else { MUTED };
+            let galley = ui.painter().layout_no_wrap(crate::icons::CHEV_RIGHT.to_string(), egui::FontId::new(13.0, crate::icons::family()), color);
+            // `TextShape` attend le coin haut-gauche du texte ; la rotation se fait autour du centre
+            let top_left = resp.rect.center() - galley.size() / 2.0;
+            let shape = egui::epaint::TextShape::new(top_left, galley, color).with_angle_and_anchor(openness * std::f32::consts::FRAC_PI_2, egui::Align2::CENTER_CENTER);
+            ui.painter().add(shape);
+        })
+        .show(ui, body)
+        .body_returned
 }
 
 /// Pousse la suite vers le bas pour que le pied de carte (pagination) reste au même endroit d'une page à l'autre,

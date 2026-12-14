@@ -164,6 +164,7 @@ Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le
 ## Crédits
 
 - Icônes : [Lucide](https://lucide.dev) (licence ISC, `app/assets/LUCIDE-LICENSE.txt`).
+- Police : [Inter](https://rsms.me/inter/) (licence SIL Open Font 1.1, `app/assets/INTER-LICENSE.txt`).
 - Interface : [egui / eframe](https://github.com/emilk/egui). Stockage : SQLite via `rusqlite`.
 - Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*, qui appartiennent à leurs auteurs, et un recadrage de l'image d'aperçu de la carte *Catuaí* publiée par GIANTS Software pour l'extension Beans & Alpacas, qui appartient à GIANTS Software.
 

@@ -7,6 +7,7 @@ mod brand;
 mod chart;
 mod data;
 mod geom;
+mod fonts;
 mod history;
 mod icons;
 mod notify;
@@ -91,7 +92,7 @@ struct App {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
-        icons::install(&cc.egui_ctx);
+        fonts::install(&cc.egui_ctx);
         let settings = Settings::load();
         let dir = Arc::new(RwLock::new(settings.resolved_data_dir()));
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
@@ -207,28 +208,28 @@ impl App {
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(RichText::new(t(lang, "settings.language")).strong());
-            ui.horizontal(|ui| {
-                changed |= ui.selectable_value(&mut self.settings.lang, Lang::Fr, "Français").changed();
-                changed |= ui.selectable_value(&mut self.settings.lang, Lang::En, "English").changed();
+            theme::segmented(ui, |ui| {
+                changed |= choice(ui, &mut self.settings.lang, Lang::Fr, "Français").changed();
+                changed |= choice(ui, &mut self.settings.lang, Lang::En, "English").changed();
             });
             ui.add_space(10.0);
             ui.label(RichText::new(t(lang, "settings.qty")).strong());
-            ui.horizontal(|ui| {
-                changed |= ui.selectable_value(&mut self.settings.qty, QtyMode::Auto, t(lang, "qty.auto")).changed();
-                changed |= ui.selectable_value(&mut self.settings.qty, QtyMode::Liters, t(lang, "qty.liters")).changed();
-                changed |= ui.selectable_value(&mut self.settings.qty, QtyMode::Tonnes, t(lang, "qty.tonnes")).changed();
+            theme::segmented(ui, |ui| {
+                changed |= choice(ui, &mut self.settings.qty, QtyMode::Auto, t(lang, "qty.auto")).changed();
+                changed |= choice(ui, &mut self.settings.qty, QtyMode::Liters, t(lang, "qty.liters")).changed();
+                changed |= choice(ui, &mut self.settings.qty, QtyMode::Tonnes, t(lang, "qty.tonnes")).changed();
             });
             ui.add_space(10.0);
             ui.label(RichText::new(t(lang, "settings.price")).strong());
-            ui.horizontal(|ui| {
-                changed |= ui.selectable_value(&mut self.settings.price, PriceMode::Auto, t(lang, "qty.auto")).changed();
-                changed |= ui.selectable_value(&mut self.settings.price, PriceMode::Per1000L, t(lang, "price.1000l")).changed();
-                changed |= ui.selectable_value(&mut self.settings.price, PriceMode::PerTonne, t(lang, "price.tonne")).changed();
-                changed |= ui.selectable_value(&mut self.settings.price, PriceMode::Per100Kg, t(lang, "price.100kg")).changed();
+            theme::segmented(ui, |ui| {
+                changed |= choice(ui, &mut self.settings.price, PriceMode::Auto, t(lang, "qty.auto")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::Per1000L, t(lang, "price.1000l")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::PerTonne, t(lang, "price.tonne")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::Per100Kg, t(lang, "price.100kg")).changed();
             });
             ui.add_space(10.0);
             ui.label(RichText::new(t(lang, "settings.dir")).strong());
-            let resp = ui.add(egui::TextEdit::singleline(&mut self.dir_edit).desired_width(f32::INFINITY));
+            let resp = theme::text_input(ui, &mut self.dir_edit, "", f32::INFINITY);
             if resp.lost_focus() && self.dir_edit != self.settings.data_dir {
                 self.settings.data_dir = self.dir_edit.clone();
                 *self.dir.write().unwrap() = self.settings.resolved_data_dir();

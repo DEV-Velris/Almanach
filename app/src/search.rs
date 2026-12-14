@@ -144,15 +144,12 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
     egui::Area::new(egui::Id::new("global_search")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, [0.0, 90.0]).show(ctx, |ui| {
         egui::Frame::new()
             .fill(PANEL)
-            .stroke(egui::Stroke::new(1.0, ACCENT))
-            .corner_radius(CornerRadius::same(12))
+            .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(26)))
+            .corner_radius(CornerRadius::same(14))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.set_width(560.0);
-                let edit = egui::TextEdit::singleline(&mut st.query)
-                    .hint_text(if fr { "Rechercher un champ, une machine, un bâtiment, un contrat…" } else { "Search a field, machine, building, contract…" })
-                    .desired_width(f32::INFINITY);
-                let resp = ui.add(edit);
+                let resp = text_input(ui, &mut st.query, if fr { "Rechercher un champ, une machine, un bâtiment, un contrat…" } else { "Search a field, machine, building, contract…" }, f32::INFINITY);
                 resp.request_focus();
                 if resp.changed() {
                     st.sel = 0;

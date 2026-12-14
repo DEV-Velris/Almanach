@@ -212,7 +212,7 @@ mod tests {
             4,
             |ctx| {
                 crate::theme::apply(ctx);
-                crate::icons::install(ctx);
+                crate::fonts::install(ctx);
             },
             |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
@@ -257,7 +257,7 @@ mod tests {
             4,
             |ctx| {
                 crate::theme::apply(ctx);
-                crate::icons::install(ctx);
+                crate::fonts::install(ctx);
             },
             |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(14, 14))).show(ui, |ui| {
@@ -281,7 +281,7 @@ mod tests {
         // petite fenêtre en anglais : la mise en page doit rester propre au minimum supporté (900 × 600)
         {
             let mut st = crate::pages::todo::TodoState::default();
-            let _ = render((900.0, 600.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            let _ = render((900.0, 600.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         let _ = crate::pages::todo::show(ui, &guard, Lang::En, &settings, &hist, &mut st);
@@ -295,7 +295,7 @@ mod tests {
             if n == 1 {
                 st.filter = crate::pages::todo::Filter::Harvest;
             }
-            let _ = render((1500.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            let _ = render((1500.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         let _ = crate::pages::todo::show(ui, &guard, Lang::Fr, &settings, &hist, &mut st);
@@ -315,7 +315,7 @@ mod tests {
         let pages: Vec<(&'static str, &str)> = vec![("nav.finances", "Finances"), ("nav.fields", "Champs")];
         for (name, q) in [("search_39", "39"), ("search_ble", "ble")] {
             let mut st = crate::search::SearchState { open: true, query: q.into(), sel: 1 };
-            let f = render((1200.0, 700.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            let f = render((1200.0, 700.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG)).show(ui, |_| {});
                 let _ = crate::search::show(ui.ctx(), &mut st, &guard, Lang::Fr, &pages);
             });
@@ -330,7 +330,7 @@ mod tests {
         let dir = out_dir();
         let guard = snap.read().unwrap();
         let hist = crate::history::HistoryView::default();
-        let _ = render((1500.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+        let _ = render((1500.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     let _ = crate::pages::farm::show(ui, &guard, Lang::Fr, &[], &hist, None);
@@ -349,7 +349,7 @@ mod tests {
         let hist = crate::history::HistoryView::default();
         for (name, lang, size) in [("finances_fr", Lang::Fr, (1500.0, 1900.0)), ("finances_en_small", Lang::En, (900.0, 600.0))] {
             let mut st = crate::pages::finances::FinancesState::default();
-            let _ = render(size, 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            let _ = render(size, 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         crate::pages::finances::show(ui, &guard, lang, &hist, &mut st);
@@ -367,7 +367,7 @@ mod tests {
         let dir = out_dir();
         let guard = snap.read().unwrap();
         for (name, lang, size) in [("diagnostic_fr", Lang::Fr, (1100.0, 1000.0)), ("diagnostic_en_small", Lang::En, (900.0, 700.0))] {
-            let _ = render(size, 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            let _ = render(size, 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         crate::pages::diagnostic::show(ui, &guard, lang, "0.20.0");
@@ -390,7 +390,7 @@ mod tests {
         // le silage du BGA baisse de 1 000 L par heure de jeu depuis 48 h : mesure = « tient ≈ 1 j » ; les autres matières : plein régime
         hist.levels.insert("in:BGA:SILAGE".to_string(), (0..=48).map(|h| (h as f64, 100000.0 - 1000.0 * h as f64)).collect());
         let mut st = crate::pages::productions::ProductionsState::default();
-        let _ = render((1500.0, 1000.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+        let _ = render((1500.0, 1000.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     let _ = crate::pages::productions::show(ui, &guard, Lang::Fr, &settings, &hist, &mut st);
@@ -415,13 +415,114 @@ mod tests {
         let rules = crate::settings::Rules::default();
         let dir = out_dir();
         for (lang, name) in [(Lang::Fr, "production_thresholds_fr.png"), (Lang::En, "production_thresholds_en.png")] {
-            let _ = render((420.0, 330.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+            let _ = render((420.0, 330.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(crate::theme::card()).show(ui, |ui| {
                     assert!(crate::pages::productions::thresholds_ui(ui, lang == Lang::Fr, &site, &hist, &rules).is_none());
                 });
             })
             .save(&dir.join(name));
         }
+    }
+
+    /// Planche de composants dans egui (polices et thème réels) : boutons, champs, segments, puces, étiquettes, interrupteurs, barres.
+    #[test]
+    fn render_components_board() {
+        use crate::theme::*;
+        let dir = out_dir();
+        let mut text = String::from("…/modSettings/FS25_Almanach");
+        let (mut a, mut b, mut c) = (15.0f64, 25.0f64, 6.3f64);
+        let (mut seg, mut tog_on, mut tog_off, mut cb_on, mut cb_off) = (1usize, true, false, true, false);
+        let _ = render((960.0, 620.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ui, |ui| {
+                card().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(medium("BOUTONS", 10.5).color(FAINT));
+                    ui.horizontal(|ui| {
+                        primary_button(ui, "Ouvrir dans Champs");
+                        button(ui, "Voir");
+                        button_small(ui, "Réactiver");
+                        button_ghost_small(ui, "Réinitialiser");
+                        ui.add_enabled_ui(false, |ui| button(ui, "Désactivé"));
+                        icon_button(ui, crate::icons::CHEV_LEFT, false);
+                        icon_button(ui, crate::icons::CHEV_RIGHT, true);
+                        icon_button(ui, crate::icons::ZOOM_IN, true);
+                    });
+                    ui.add_space(14.0);
+                    ui.label(medium("CHAMPS", 10.5).color(FAINT));
+                    ui.horizontal(|ui| {
+                        drag_value(ui, &mut a, 2.0..=80.0, 0.1, " %", false);
+                        drag_value(ui, &mut b, 2.0..=80.0, 0.1, " %", true);
+                        drag_value(ui, &mut c, 4.5..=8.0, 0.1, "", false);
+                        text_input(ui, &mut text, "Dossier des données", 360.0);
+                    });
+                    ui.add_space(14.0);
+                    ui.label(medium("FILTRES ET CHOIX", 10.5).color(FAINT));
+                    ui.horizontal(|ui| {
+                        segmented(ui, |ui| {
+                            for (i, l) in ["Tous", "En marche", "Bloqués", "À l'arrêt"].iter().enumerate() {
+                                if segment(ui, seg == i, l).clicked() {
+                                    seg = i;
+                                }
+                            }
+                        });
+                        ui.add_space(12.0);
+                        chip(ui, true, "Blé");
+                        chip(ui, false, "Orge");
+                        chip(ui, false, "Colza");
+                    });
+                    ui.add_space(14.0);
+                    ui.label(medium("ÉTATS, INTERRUPTEURS, CASES", 10.5).color(FAINT));
+                    ui.horizontal(|ui| {
+                        tag_dot(ui, "En marche", GREEN);
+                        tag_dot(ui, "Bloquée", RED);
+                        tag_dot(ui, "Presque pleine", ORANGE);
+                        tag(ui, "Garder", MUTED);
+                        ui.add_space(12.0);
+                        toggle(ui, &mut tog_on);
+                        toggle(ui, &mut tog_off);
+                        ui.add_space(12.0);
+                        checkbox(ui, &mut cb_on, "Champ prêt à récolter");
+                        checkbox(ui, &mut cb_off, "Pâturage");
+                    });
+                    ui.add_space(14.0);
+                    ui.label(medium("NIVEAUX", 10.5).color(FAINT));
+                    ui.label(egui::RichText::new("Ensilage").size(12.0));
+                    bar(ui, 0.12, ORANGE, ui.available_width());
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Digestat").size(12.0));
+                    bar(ui, 0.96, GREEN, ui.available_width());
+                });
+            });
+        })
+        .save(&dir.join("components_board.png"));
+    }
+
+    /// Écran Productions avec deux sites en JSON (sans données réelles) : états à pastille, seuils personnalisés, bouton de surveillance.
+    #[test]
+    fn render_productions_cards_inline() {
+        let site = |id: &str, name: &str, status: &str, lvl: f64| serde_json::json!({
+            "id": id, "name": name, "sharedThroughput": false,
+            "chains": [{"id": "c1", "name": "Ensilage", "status": status, "enabled": true, "active": status == "running", "cyclesPerHour": 6.0, "costsPerActiveHour": 3.0,
+                        "inputs": [{"fillType": "SILAGE", "amountPerCycle": 2120.0}], "outputs": [{"fillType": "DIGESTATE", "amountPerCycle": 1910.0}]}],
+            "inputs": [{"fillType": "SILAGE", "title": "Ensilage", "level": lvl, "capacity": 150000.0, "needed": true},
+                       {"fillType": "MANURE", "title": "Fumier", "level": 14400.0, "capacity": 24000.0, "needed": true}],
+            "outputs": [{"fillType": "DIGESTATE", "title": "Digestat", "level": 40000.0, "capacity": 750000.0, "needed": true, "mode": "sell"}]});
+        let data = serde_json::json!([site("BGA", "Usine de biogaz 250 kW", "running", 18000.0), site("RAISIN", "Conditionnement de jus de raisin", "missing_inputs", 0.0)]);
+        let json = serde_json::json!({"seq": 1, "gameTime": {}, "data": data});
+        let mut snap = crate::data::Snapshot::default();
+        snap.sections.insert("productions".into(), std::sync::Arc::new(crate::data::parse_section(&json.to_string(), std::time::SystemTime::now()).unwrap()));
+        let mut hist = crate::history::HistoryView::default();
+        hist.prod_thr.insert(crate::pages::productions::threshold_key("BGA", crate::pages::productions::Dir::In, None), 8.0);
+        let settings = Settings::default();
+        let mut st = crate::pages::productions::ProductionsState::default();
+        let _ = render((1100.0, 640.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let _ = crate::pages::productions::show(ui, &snap, Lang::Fr, &settings, &hist, &mut st);
+                });
+            });
+        })
+        .save(&out_dir().join("productions_cards.png"));
     }
 
     /// Écran Alertes avec deux alertes en sourdine.
@@ -440,7 +541,7 @@ mod tests {
             crate::history::Snoozed { key: "fuel:7".into(), kind: "fuel".into(), subject: "Tracteur".into(), value: 12.0, until_day: 168 },
         ];
         let mut st = crate::pages::alerts::AlertsState::default();
-        let _ = render((1400.0, 800.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+        let _ = render((1400.0, 800.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 let _ = crate::pages::alerts::show(ui, &hist, &mut settings, &mut st);
             });
@@ -462,7 +563,7 @@ mod tests {
             hist.prices.insert(crate::data::s(m, "fillType").to_string(), pts);
         }
         let mut st = crate::pages::market::MarketState::default();
-        let _ = render((1500.0, 1000.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+        let _ = render((1500.0, 1000.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     crate::pages::market::show(ui, &guard, Lang::Fr, &settings, &hist, &mut st);
@@ -515,7 +616,7 @@ mod tests {
                     st_m.selected = Some("WHEAT".into());
                     st_t.selected = Some((todo::Kind::Harvest, first("fields", "id").unwrap_or_else(|| "999".into())));
                     st_map.selected = Some((map::Kind::Field, first("fields", "id").unwrap_or_else(|| "999".into())));
-                    render(size, 3, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+                    render(size, 3, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                             let _ = farm::show(ui, &g, lang, &[], &hist, None);
                             let _ = todo::show(ui, &g, lang, &settings, &hist, &mut st_t);
