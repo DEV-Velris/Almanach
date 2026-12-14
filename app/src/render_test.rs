@@ -158,13 +158,18 @@ pub fn render(size: (f32, f32), passes: usize, setup: impl Fn(&egui::Context), m
             let inv = 1.0 / area;
             for y in miny..maxy {
                 for x in minx..maxx {
-                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * inv;
-                    let w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * inv;
+                    // Le point d'échantillonnage est décalé d'une fraction de pixel et le test est strict : un pixel dont le centre tombe
+                    // exactement sur une arête commune à deux triangles n'appartient qu'à un seul (sans ça, il est mélangé deux fois, et un
+                    // remplissage translucide montre un trait plus clair le long des bords calés sur la grille de pixels).
+                    let (px, py) = (x as f64 + 0.5 + 1.0e-3, y as f64 + 0.5 + 7.0e-4);
+                    let (axd, ayd, bxd, byd, cxd, cyd, invd) = (ax as f64, ay as f64, bx as f64, by as f64, cx as f64, cy as f64, inv as f64);
+                    let w0 = ((bxd - px) * (cyd - py) - (byd - py) * (cxd - px)) * invd;
+                    let w1 = ((cxd - px) * (ayd - py) - (cyd - py) * (axd - px)) * invd;
                     let w2 = 1.0 - w0 - w1;
-                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                         continue;
                     }
+                    let (w0, w1, w2) = (w0 as f32, w1 as f32, w2 as f32);
                     let u = w0 * a.uv.x + w1 * b.uv.x + w2 * c.uv.x;
                     let v = w0 * a.uv.y + w1 * b.uv.y + w2 * c.uv.y;
                     let t = sample(tex, level, u, v);
