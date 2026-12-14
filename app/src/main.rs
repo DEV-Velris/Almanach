@@ -120,14 +120,14 @@ impl App {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(8.0);
             // état du jeu
-            theme::card().inner_margin(egui::Margin::same(12)).fill(PANEL2).show(ui, |ui| {
+            theme::card().inner_margin(egui::Margin::same(12)).fill(pal().panel2).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 let (dot, text) = if snap.sections.is_empty() {
-                    (FAINT, t(lang, "status.no_data"))
+                    (pal().faint, t(lang, "status.no_data"))
                 } else if snap.connected() {
-                    (GREEN, t(lang, "status.connected"))
+                    (pal().green, t(lang, "status.connected"))
                 } else {
-                    (ORANGE, t(lang, "status.stale"))
+                    (pal().orange, t(lang, "status.stale"))
                 };
                 ui.horizontal(|ui| {
                     theme::dot(ui, dot);
@@ -139,7 +139,7 @@ impl App {
                     ui.label(muted(format!("{} · {} {}", data::s(sg, "map"), if lang == Lang::Fr { "sauvegarde" } else { "savegame" }, data::f(sg, "index") as i64)));
                 }
                 if let Some(age) = snap.age_secs() {
-                    ui.label(RichText::new(format!("{} {} s", t(lang, "status.ago"), age)).size(11.0).color(FAINT));
+                    ui.label(RichText::new(format!("{} {} s", t(lang, "status.ago"), age)).size(11.0).color(pal().faint));
                 }
             });
             if self.nav_item(ui, icons::SETTINGS, t(lang, "nav.settings"), self.page == Page::Settings, None, item_h) {
@@ -152,16 +152,16 @@ impl App {
         let desired = egui::vec2(ui.available_width(), height);
         let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
         if active || resp.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(8), if active { HOVER } else { PANEL2 });
+            ui.painter().rect_filled(rect, CornerRadius::same(8), if active { pal().hover } else { pal().panel2 });
         }
-        let color = if active { TEXT } else { MUTED };
+        let color = if active { pal().text } else { pal().muted };
         let font = egui::FontId::proportional(13.0);
-        icons::paint(ui, rect.left_center() + egui::vec2(24.0, 0.0), glyph, 17.0, if active { ACCENT } else { MUTED });
-        ui.painter().text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, font, if active { TEXT } else { color });
+        icons::paint(ui, rect.left_center() + egui::vec2(24.0, 0.0), glyph, 17.0, if active { pal().accent } else { pal().muted });
+        ui.painter().text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, font, if active { pal().text } else { color });
         if let Some(n) = badge {
             let r = egui::Rect::from_center_size(rect.right_center() - egui::vec2(20.0, 0.0), egui::vec2(24.0, 18.0));
-            ui.painter().rect_filled(r, CornerRadius::same(9), egui::Color32::from_rgb(0x3C, 0x2C, 0x24));
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(11.0), RED);
+            ui.painter().rect_filled(r, CornerRadius::same(9), mix(pal().panel2, pal().red, 0.22));
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(11.0), pal().red);
         }
         resp.clicked()
     }
@@ -248,14 +248,14 @@ impl App {
 
 fn chip(ui: &mut egui::Ui, a: &str, b: &str, accent: bool) {
     egui::Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal().panel)
+        .stroke(Stroke::new(1.0, pal().border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(muted(a));
-                ui.label(RichText::new(b).size(12.0).strong().color(if accent { ACCENT } else { TEXT }));
+                ui.label(RichText::new(b).size(12.0).strong().color(if accent { pal().accent } else { pal().text }));
             });
         });
 }
@@ -281,10 +281,10 @@ impl eframe::App for App {
             self.db_key = hist.save_key.clone();
         }
 
-        egui::Panel::left("sidebar").exact_size(220.0).frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
+        egui::Panel::left("sidebar").exact_size(220.0).frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
             self.sidebar(ui, &snap, hist.unread);
         });
-        egui::Panel::top("topbar").frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(28, 16))).show(ui, |ui| {
+        egui::Panel::top("topbar").frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 16))).show(ui, |ui| {
             self.topbar(ui, &snap);
         });
         let mut action = pages::alerts::AlertsAction::default();
@@ -294,7 +294,7 @@ impl eframe::App for App {
         let mut map_action = pages::map::MapAction::default();
         let mut farm_go: Option<String> = None;
         let mut todo_go: Option<(&'static str, String)> = None;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.page {
                 Page::Farm => farm_go = pages::farm::show(ui, &snap, lang, &alerts, &hist, self.money_start),
                 Page::Todo => todo_go = pages::todo::show(ui, &snap, lang, &self.settings, &hist, &mut self.todo),

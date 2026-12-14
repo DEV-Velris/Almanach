@@ -31,9 +31,9 @@ pub struct AlertsAction {
 
 fn sev_color(sev: i64) -> Color32 {
     match Severity::from_i64(sev) {
-        Severity::Critical => RED,
-        Severity::Warn => ORANGE,
-        Severity::Info => GREEN,
+        Severity::Critical => pal().red,
+        Severity::Warn => pal().orange,
+        Severity::Info => pal().green,
     }
 }
 
@@ -156,11 +156,11 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                             } else {
                                 format!("{} {}", if fr { "JOUR" } else { "DAY" }, r.day)
                             };
-                            ui.label(RichText::new(head).size(10.0).color(FAINT).strong());
+                            ui.label(RichText::new(head).size(10.0).color(pal().faint).strong());
                             ui.add_space(2.0);
                         }
                         let resp = egui::Frame::new()
-                            .fill(if r.read { Color32::TRANSPARENT } else { HOVER })
+                            .fill(if r.read { Color32::TRANSPARENT } else { pal().hover })
                             .corner_radius(egui::CornerRadius::same(8))
                             .inner_margin(egui::Margin::symmetric(10, 7))
                             .show(ui, |ui| {
@@ -169,13 +169,13 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                                     dot(ui, sev_color(r.severity));
                                     ui.vertical(|ui| {
                                         let t = RichText::new(row_text(lang, r)).size(13.0);
-                                        ui.label(if r.read { t.color(MUTED) } else { t.strong() });
+                                        ui.label(if r.read { t.color(pal().muted) } else { t.strong() });
                                         if !r.detail.is_empty() {
                                             ui.label(muted(&r.detail));
                                         }
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(RichText::new(&r.clock).size(11.0).color(FAINT));
+                                        ui.label(RichText::new(&r.clock).size(11.0).color(pal().faint));
                                         if button_small(ui, if fr { "Voir" } else { "Open" }).clicked() {
                                             act.go = Some((category_of(&r.kind), r.obj_id.clone()));
                                             if !r.read {

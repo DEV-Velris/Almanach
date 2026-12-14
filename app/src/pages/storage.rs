@@ -176,10 +176,10 @@ fn display_name(lang: Lang, r: &Stock) -> String {
 fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
     let fr = lang == Lang::Fr;
     match t {
-        Trend::Demand => tag(ui, if fr { "Grande demande" } else { "Great demand" }, ACCENT),
-        Trend::Climbing => tag(ui, if fr { "Hausse" } else { "Rising" }, GREEN),
-        Trend::Falling => tag(ui, if fr { "Baisse" } else { "Falling" }, RED),
-        Trend::Stable => tag(ui, if fr { "Stable" } else { "Stable" }, MUTED),
+        Trend::Demand => tag(ui, if fr { "Grande demande" } else { "Great demand" }, pal().accent),
+        Trend::Climbing => tag(ui, if fr { "Hausse" } else { "Rising" }, pal().green),
+        Trend::Falling => tag(ui, if fr { "Baisse" } else { "Falling" }, pal().red),
+        Trend::Stable => tag(ui, if fr { "Stable" } else { "Stable" }, pal().muted),
         Trend::None => {
             ui.label(muted("—"));
         }
@@ -189,9 +189,9 @@ fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
 fn silo_state_label(lang: Lang, si: &Value) -> Option<(&'static str, Color32)> {
     let fr = lang == Lang::Fr;
     match (s(si, "kind"), s(si, "state")) {
-        ("bunkerSilo", "FILL") => Some((if fr { "Remplissage" } else { "Filling" }, ACCENT)),
-        ("bunkerSilo", "FERMENTING") => Some((if fr { "Fermentation" } else { "Fermenting" }, BLUE)),
-        ("bunkerSilo", "DRAIN") | ("bunkerSilo", "READY") => Some((if fr { "Prêt" } else { "Ready" }, GREEN)),
+        ("bunkerSilo", "FILL") => Some((if fr { "Remplissage" } else { "Filling" }, pal().accent)),
+        ("bunkerSilo", "FERMENTING") => Some((if fr { "Fermentation" } else { "Fermenting" }, pal().blue)),
+        ("bunkerSilo", "DRAIN") | ("bunkerSilo", "READY") => Some((if fr { "Prêt" } else { "Ready" }, pal().green)),
         _ => None,
     }
 }
@@ -233,22 +233,22 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let n_heaps = silos.iter().filter(|si| s(si, "kind") == "manureHeap").count();
 
     split(ui, &[1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Valeur au meilleur prix" } else { "Value at best price" }, &format!("{} €", fmt_int(lang, total_value)), &format!("{} {}", rows.iter().filter(|r| r.sellable()).count(), if fr { "produits vendables en stock" } else { "sellable products in stock" }), ACCENT, TEXT),
+        0 => kpi(ui, if fr { "Valeur au meilleur prix" } else { "Value at best price" }, &format!("{} €", fmt_int(lang, total_value)), &format!("{} {}", rows.iter().filter(|r| r.sellable()).count(), if fr { "produits vendables en stock" } else { "sellable products in stock" }), pal().accent, pal().text),
         1 => kpi(
             ui,
             if fr { "Prix en hausse (mon stock)" } else { "Rising prices (my stock)" },
             &format!("{} {}", climbing.len(), if fr { "produits" } else { "products" }),
             &climbing.iter().take(3).map(|r| r.title.to_lowercase()).collect::<Vec<_>>().join(" · "),
-            GREEN,
-            TEXT,
+            pal().green,
+            pal().text,
         ),
         _ => kpi(
             ui,
             if fr { "Silos presque pleins" } else { "Almost full silos" },
             &near_full.to_string(),
             &if near_full == 0 { format!("{} {:.0} %", if fr { "aucun silo au-dessus de" } else { "no silo above" }, settings.rules.silo_max) } else { format!("{} {:.0} %", if fr { "au-dessus de" } else { "above" }, settings.rules.silo_max) },
-            if near_full > 0 { ORANGE } else { MUTED },
-            if near_full > 0 { ORANGE } else { TEXT },
+            if near_full > 0 { pal().orange } else { pal().muted },
+            if near_full > 0 { pal().orange } else { pal().text },
         ),
     });
     ui.add_space(16.0);
@@ -324,7 +324,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         }
                         4 => {
                             if r.sellable() {
-                                cell_text(ui, RichText::new(format!("{} €", fmt_int(lang, r.value))).size(12.0).strong().color(ACCENT));
+                                cell_text(ui, RichText::new(format!("{} €", fmt_int(lang, r.value))).size(12.0).strong().color(pal().accent));
                             } else {
                                 ui.label(muted("—"));
                             }
@@ -359,10 +359,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.label(muted(format!("{n_silos} silos · {n_bunkers} bunkers · {n_heaps} {}", if fr { "tas de fumier" } else { "manure heaps" })));
                 ui.add_space(6.0);
                 if let Some(r) = sel {
-                    ui.label(RichText::new(format!("{} — {}", if fr { "ÉVOLUTION" } else { "TREND" }, display_name(lang, r).to_uppercase())).size(10.0).color(FAINT).strong());
+                    ui.label(RichText::new(format!("{} — {}", if fr { "ÉVOLUTION" } else { "TREND" }, display_name(lang, r).to_uppercase())).size(10.0).color(pal().faint).strong());
                     let series: Vec<(f64, f64)> = hist.stock.get(&r.fill).map(|v| v.iter().map(|(h, l)| (*h, *l)).collect()).unwrap_or_default();
                     let fill = r.fill.clone();
-                    crate::chart::line_chart(ui, lang, &series, 90.0, GREEN, &|v| units.qty(lang, &fill, v));
+                    crate::chart::line_chart(ui, lang, &series, 90.0, pal().green, &|v| units.qty(lang, &fill, v));
                     ui.add_space(6.0);
                 }
                 let h = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 70.0).max(160.0);
@@ -393,13 +393,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                 ui.label(muted(txt));
                             });
                         });
-                        let col = if frac > 0.9 { ORANGE } else { GREEN };
+                        let col = if frac > 0.9 { pal().orange } else { pal().green };
                         bar(ui, frac, col, ui.available_width());
                         ui.add_space(6.0);
                     }
                     if !pallets.is_empty() {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(if fr { "PALETTES AU SOL" } else { "PALLETS ON THE GROUND" }).size(10.0).color(FAINT).strong());
+                        ui.label(RichText::new(if fr { "PALETTES AU SOL" } else { "PALLETS ON THE GROUND" }).size(10.0).color(pal().faint).strong());
                         let line = pallets.iter().map(|p| format!("{} {}", s(p, "title"), f(p, "count") as i64)).collect::<Vec<_>>().join(" · ");
                         ui.label(muted(line));
                     }

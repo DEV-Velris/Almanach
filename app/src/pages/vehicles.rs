@@ -243,13 +243,13 @@ pub fn category_label(lang: Lang, key: &str) -> String {
 fn state_tag(ui: &mut egui::Ui, lang: Lang, st: St) {
     let fr = lang == Lang::Fr;
     match st {
-        St::Driven => tag(ui, if fr { "Conduit" } else { "Driven" }, GREEN),
-        St::Ai => tag(ui, if fr { "Ouvrier IA" } else { "AI worker" }, BLUE),
-        St::Engine => tag(ui, if fr { "Moteur allumé" } else { "Engine on" }, ACCENT),
-        St::Contract => tag(ui, if fr { "Prêt contrat" } else { "Contract" }, ACCENT),
-        St::Stopped => tag(ui, if fr { "Arrêté" } else { "Stopped" }, MUTED),
-        St::Workshop => tag(ui, if fr { "Atelier" } else { "Workshop" }, BLUE),
-        St::Broken => tag(ui, if fr { "En panne" } else { "Broken down" }, RED),
+        St::Driven => tag(ui, if fr { "Conduit" } else { "Driven" }, pal().green),
+        St::Ai => tag(ui, if fr { "Ouvrier IA" } else { "AI worker" }, pal().blue),
+        St::Engine => tag(ui, if fr { "Moteur allumé" } else { "Engine on" }, pal().accent),
+        St::Contract => tag(ui, if fr { "Prêt contrat" } else { "Contract" }, pal().accent),
+        St::Stopped => tag(ui, if fr { "Arrêté" } else { "Stopped" }, pal().muted),
+        St::Workshop => tag(ui, if fr { "Atelier" } else { "Workshop" }, pal().blue),
+        St::Broken => tag(ui, if fr { "En panne" } else { "Broken down" }, pal().red),
     }
 }
 
@@ -374,15 +374,15 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                         Col::Name => cell_text(ui, RichText::new(s(v, "fullName")).size(12.5).strong()),
                         Col::Fuel => match diesel_frac(v) {
                             Some(fr_) => {
-                                bar(ui, fr_ as f32, if fr_ * 100.0 < FUEL_LOW { ORANGE } else { GREEN }, 70.0);
+                                bar(ui, fr_ as f32, if fr_ * 100.0 < FUEL_LOW { pal().orange } else { pal().green }, 70.0);
                             }
                             None => {
                                 ui.label(muted("—"));
                             }
                         },
-                        Col::Condition => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, condition(v), 0))).size(12.0).color(if condition_low(v) { ORANGE } else { TEXT })),
-                        Col::Paint => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, f(v, "wear"), 0))).size(12.0).color(if f(v, "wear") >= PAINT_FROM { ORANGE } else { TEXT })),
-                        Col::Dirt => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, f(v, "dirt"), 0))).size(12.0).color(if f(v, "dirt") >= DIRT_FROM { ORANGE } else { TEXT })),
+                        Col::Condition => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, condition(v), 0))).size(12.0).color(if condition_low(v) { pal().orange } else { pal().text })),
+                        Col::Paint => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, f(v, "wear"), 0))).size(12.0).color(if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().text })),
+                        Col::Dirt => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, f(v, "dirt"), 0))).size(12.0).color(if f(v, "dirt") >= DIRT_FROM { pal().orange } else { pal().text })),
                         Col::Hours => cell_text(ui, RichText::new(format!("{} h", fmt_dec(lang, f(v, "hours"), 1))).size(12.0)),
                         Col::Value => cell_text(ui, RichText::new(format!("{} €", fmt_int(lang, f(v, "sellValue")))).size(12.0).strong()),
                         Col::State => state_tag(ui, lang, state(v)),
@@ -425,13 +425,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
 
                 let fuels = arr(v, "fuels");
                 if !fuels.is_empty() {
-                    ui.label(RichText::new(if fr { "RÉSERVOIRS" } else { "TANKS" }).size(10.0).color(FAINT).strong());
+                    ui.label(RichText::new(if fr { "RÉSERVOIRS" } else { "TANKS" }).size(10.0).color(pal().faint).strong());
                     for fu in fuels {
                         let (label, col) = match s(fu, "type") {
-                            "DIESEL" => (if fr { "Diesel" } else { "Diesel" }, GREEN),
-                            "DEF" => ("AdBlue", BLUE),
-                            "ELECTRICCHARGE" => (if fr { "Batterie" } else { "Battery" }, GREEN),
-                            "METHANE" => (if fr { "Méthane" } else { "Methane" }, GREEN),
+                            "DIESEL" => (if fr { "Diesel" } else { "Diesel" }, pal().green),
+                            "DEF" => ("AdBlue", pal().blue),
+                            "ELECTRICCHARGE" => (if fr { "Batterie" } else { "Battery" }, pal().green),
+                            "METHANE" => (if fr { "Méthane" } else { "Methane" }, pal().green),
                             _ => continue,
                         };
                         let (lvl, cap) = (f(fu, "level"), f(fu, "capacity"));
@@ -439,40 +439,40 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                     }
                 }
                 if let Some(m) = v.get("motor").filter(|_| b(v, "motorized")) {
-                    ui.label(RichText::new(if fr { "MOTEUR" } else { "ENGINE" }).size(10.0).color(FAINT).strong());
+                    ui.label(RichText::new(if fr { "MOTEUR" } else { "ENGINE" }).size(10.0).color(pal().faint).strong());
                     let avg = hist.fuel_avg.get(s(v, "id")).filter(|(_, n)| *n >= 3).map(|(sum, n)| sum / *n as f64);
-                    kv(ui, if fr { "Conso. moyenne" } else { "Avg. consumption" }, avg.map(|a| format!("{} L/h", fmt_dec(lang, a, 1))).unwrap_or_else(|| if fr { "mesure en cours".to_string() } else { "measuring".to_string() }), if avg.is_some() { TEXT } else { MUTED });
-                    kv(ui, if fr { "Puissance · couple" } else { "Power · torque" }, format!("{} kW · {} Nm", fmt_dec(lang, f(m, "powerKw"), 0), fmt_int(lang, f(m, "torqueNm"))), TEXT);
+                    kv(ui, if fr { "Conso. moyenne" } else { "Avg. consumption" }, avg.map(|a| format!("{} L/h", fmt_dec(lang, a, 1))).unwrap_or_else(|| if fr { "mesure en cours".to_string() } else { "measuring".to_string() }), if avg.is_some() { pal().text } else { pal().muted });
+                    kv(ui, if fr { "Puissance · couple" } else { "Power · torque" }, format!("{} kW · {} Nm", fmt_dec(lang, f(m, "powerKw"), 0), fmt_int(lang, f(m, "torqueNm"))), pal().text);
                 }
-                ui.label(RichText::new(if fr { "ÉTAT" } else { "CONDITION" }).size(10.0).color(FAINT).strong());
+                ui.label(RichText::new(if fr { "ÉTAT" } else { "CONDITION" }).size(10.0).color(pal().faint).strong());
                 let ads_on = ads(v).is_some();
-                meter(ui, if ads_on { if fr { "État (ADS)" } else { "Condition (ADS)" } } else if fr { "État" } else { "Condition" }, format!("{} %", fmt_dec(lang, condition(v), 0)), (condition(v) / 100.0) as f32, if condition_low(v) { ORANGE } else { GREEN });
+                meter(ui, if ads_on { if fr { "État (ADS)" } else { "Condition (ADS)" } } else if fr { "État" } else { "Condition" }, format!("{} %", fmt_dec(lang, condition(v), 0)), (condition(v) / 100.0) as f32, if condition_low(v) { pal().orange } else { pal().green });
                 if !ads_on {
-                    meter(ui, if fr { "Dégâts" } else { "Damage" }, format!("{} %", fmt_dec(lang, f(v, "damage"), 1)), (f(v, "damage") / 100.0) as f32, if f(v, "damage") >= REPAIR_FROM { ORANGE } else { GREEN });
+                    meter(ui, if fr { "Dégâts" } else { "Damage" }, format!("{} %", fmt_dec(lang, f(v, "damage"), 1)), (f(v, "damage") / 100.0) as f32, if f(v, "damage") >= REPAIR_FROM { pal().orange } else { pal().green });
                 }
-                meter(ui, if fr { "Peinture (usure visuelle)" } else { "Paint (visual wear)" }, format!("{} %", fmt_dec(lang, f(v, "wear"), 0)), (f(v, "wear") / 100.0) as f32, if f(v, "wear") >= PAINT_FROM { ORANGE } else { MUTED });
-                meter(ui, if fr { "Saleté" } else { "Dirt" }, format!("{} %", fmt_dec(lang, f(v, "dirt"), 0)), (f(v, "dirt") / 100.0) as f32, ORANGE);
+                meter(ui, if fr { "Peinture (usure visuelle)" } else { "Paint (visual wear)" }, format!("{} %", fmt_dec(lang, f(v, "wear"), 0)), (f(v, "wear") / 100.0) as f32, if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().muted });
+                meter(ui, if fr { "Saleté" } else { "Dirt" }, format!("{} %", fmt_dec(lang, f(v, "dirt"), 0)), (f(v, "dirt") / 100.0) as f32, pal().orange);
                 let bds = breakdowns(v);
                 if ads_on {
-                    ui.label(RichText::new(if fr { "PANNES (ADS)" } else { "BREAKDOWNS (ADS)" }).size(10.0).color(FAINT).strong());
+                    ui.label(RichText::new(if fr { "PANNES (ADS)" } else { "BREAKDOWNS (ADS)" }).size(10.0).color(pal().faint).strong());
                     if bds.is_empty() {
                         ui.label(muted(if fr { "Aucune panne connue." } else { "No known breakdown." }));
                     }
                     for (name, level) in &bds {
-                        kv(ui, name, level.map(|l| if l <= 1.0 { format!("{:.0} %", l * 100.0) } else { format!("{} {}", if fr { "stade" } else { "stage" }, l as i64) }).unwrap_or_default(), ORANGE);
+                        kv(ui, name, level.map(|l| if l <= 1.0 { format!("{:.0} %", l * 100.0) } else { format!("{} {}", if fr { "stade" } else { "stage" }, l as i64) }).unwrap_or_default(), pal().orange);
                     }
                 }
 
-                ui.label(RichText::new(if fr { "VALEUR" } else { "VALUE" }).size(10.0).color(FAINT).strong());
+                ui.label(RichText::new(if fr { "VALEUR" } else { "VALUE" }).size(10.0).color(pal().faint).strong());
                 let (price, new_price) = (f(v, "price"), f(v, "newPrice"));
-                kv(ui, if fr { "Prix d'achat (options incluses)" } else { "Purchase price (options included)" }, format!("{} €", fmt_int(lang, price)), TEXT);
+                kv(ui, if fr { "Prix d'achat (options incluses)" } else { "Purchase price (options included)" }, format!("{} €", fmt_int(lang, price)), pal().text);
                 if price - new_price > 1.0 {
-                    kv(ui, if fr { "dont options choisies" } else { "of which options" }, format!("+{} €", fmt_int(lang, price - new_price)), MUTED);
+                    kv(ui, if fr { "dont options choisies" } else { "of which options" }, format!("+{} €", fmt_int(lang, price - new_price)), pal().muted);
                 }
-                kv(ui, if fr { "Prix catalogue de base" } else { "Base catalogue price" }, format!("{} €", fmt_int(lang, new_price)), TEXT);
-                kv(ui, if fr { "Valeur de revente" } else { "Resale value" }, format!("{} €", fmt_int(lang, f(v, "sellValue"))), ACCENT);
-                kv(ui, if fr { "Réparation" } else { "Repair" }, format!("{} €", fmt_int(lang, f(v, "repairCost"))), if f(v, "repairCost") > 0.0 { ORANGE } else { TEXT });
-                kv(ui, if fr { "Heures moteur" } else { "Engine hours" }, format!("{} h", fmt_dec(lang, f(v, "hours"), 1)), MUTED);
+                kv(ui, if fr { "Prix catalogue de base" } else { "Base catalogue price" }, format!("{} €", fmt_int(lang, new_price)), pal().text);
+                kv(ui, if fr { "Valeur de revente" } else { "Resale value" }, format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().accent);
+                kv(ui, if fr { "Réparation" } else { "Repair" }, format!("{} €", fmt_int(lang, f(v, "repairCost"))), if f(v, "repairCost") > 0.0 { pal().orange } else { pal().text });
+                kv(ui, if fr { "Heures moteur" } else { "Engine hours" }, format!("{} h", fmt_dec(lang, f(v, "hours"), 1)), pal().muted);
             });
         }
     });

@@ -206,48 +206,48 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, app_version: &str) {
         };
         let age = r.age_secs.map(|a| ago(lang, a)).unwrap_or_else(|| "—".into());
         if r.connected {
-            row(ui, if fr { "Jeu" } else { "Game" }, &if fr { format!("connecté ({age})") } else { format!("connected ({age})") }, GREEN);
+            row(ui, if fr { "Jeu" } else { "Game" }, &if fr { format!("connecté ({age})") } else { format!("connected ({age})") }, pal().green);
         } else {
-            row(ui, if fr { "Jeu" } else { "Game" }, &if r.age_secs.is_some() { if fr { format!("pas de données fraîches (dernier fichier {age})") } else { format!("no fresh data (last file {age})") } } else if fr { "aucun fichier du mod trouvé".to_string() } else { "no mod file found".to_string() }, ORANGE);
+            row(ui, if fr { "Jeu" } else { "Game" }, &if r.age_secs.is_some() { if fr { format!("pas de données fraîches (dernier fichier {age})") } else { format!("no fresh data (last file {age})") } } else if fr { "aucun fichier du mod trouvé".to_string() } else { "no mod file found".to_string() }, pal().orange);
         }
         if !r.savegame.is_empty() {
-            row(ui, if fr { "Sauvegarde" } else { "Savegame" }, &format!("{} · {}", r.savegame, r.role), TEXT);
+            row(ui, if fr { "Sauvegarde" } else { "Savegame" }, &format!("{} · {}", r.savegame, r.role), pal().text);
         }
         match &r.mod_version {
             Some(v) => {
                 let old = older(v, EXPECTED_MOD);
-                row(ui, if fr { "Mod du jeu" } else { "In-game mod" }, &format!("{v}{}", if old { format!(" ({} {EXPECTED_MOD})", if fr { "attendu" } else { "expected" }) } else { String::new() }), if old { ORANGE } else { GREEN });
+                row(ui, if fr { "Mod du jeu" } else { "In-game mod" }, &format!("{v}{}", if old { format!(" ({} {EXPECTED_MOD})", if fr { "attendu" } else { "expected" }) } else { String::new() }), if old { pal().orange } else { pal().green });
             }
-            None => row(ui, if fr { "Mod du jeu" } else { "In-game mod" }, if fr { "version inconnue" } else { "unknown version" }, MUTED),
+            None => row(ui, if fr { "Mod du jeu" } else { "In-game mod" }, if fr { "version inconnue" } else { "unknown version" }, pal().muted),
         }
         if r.file_versions.len() > 1 {
-            row(ui, if fr { "Versions des fichiers" } else { "File versions" }, &r.file_versions.iter().map(|(v, n)| format!("{v} ×{n}")).collect::<Vec<_>>().join(" · "), ORANGE);
+            row(ui, if fr { "Versions des fichiers" } else { "File versions" }, &r.file_versions.iter().map(|(v, n)| format!("{v} ×{n}")).collect::<Vec<_>>().join(" · "), pal().orange);
             ui.label(muted(if fr { "Plusieurs versions : certains fichiers datent d'une ancienne partie et n'ont pas été réécrits. Relance la partie." } else { "Several versions: some files come from an older session and were not rewritten. Restart the game." }));
         }
         for (a, b, min) in &r.missing {
-            ui.label(RichText::new(format!("{} {min} : {}", if fr { "Indisponible, demande le mod ≥" } else { "Unavailable, needs mod ≥" }, if fr { a } else { b })).size(12.0).color(ORANGE));
+            ui.label(RichText::new(format!("{} {min} : {}", if fr { "Indisponible, demande le mod ≥" } else { "Unavailable, needs mod ≥" }, if fr { a } else { b })).size(12.0).color(pal().orange));
         }
         ui.add_space(4.0);
         if r.errors.is_empty() {
-            row(ui, if fr { "Erreurs du mod" } else { "Mod errors" }, if fr { "aucune" } else { "none" }, GREEN);
+            row(ui, if fr { "Erreurs du mod" } else { "Mod errors" }, if fr { "aucune" } else { "none" }, pal().green);
         } else {
             for (k, v) in &r.errors {
-                ui.label(RichText::new(format!("{k} : {v}")).size(12.0).color(RED));
+                ui.label(RichText::new(format!("{k} : {v}")).size(12.0).color(pal().red));
             }
         }
         for (k, v) in &r.compat {
-            row(ui, k, v, TEXT);
+            row(ui, k, v, pal().text);
         }
         ui.add_space(4.0);
         collapsing(ui, "diag_timing", RichText::new(if fr { "Temps de calcul du mod (ms)" } else { "Mod compute time (ms)" }).size(12.0), |ui| {
             ui.label(muted(if fr { "Dernier calcul / le plus long. Au-delà de 40 ms le mod ralentit lui-même la section pour ne pas gêner le jeu." } else { "Last run / longest. Above 40 ms the mod slows the section down by itself so the game is not disturbed." }));
             for t in &r.timings {
-                row(ui, &format!("{} ({}×)", t.section, t.runs), &format!("{:.1} / {:.1}", t.last, t.max), if t.last > 40.0 { RED } else if t.last > 25.0 { ORANGE } else { TEXT });
+                row(ui, &format!("{} ({}×)", t.section, t.runs), &format!("{:.1} / {:.1}", t.last, t.max), if t.last > 40.0 { pal().red } else if t.last > 25.0 { pal().orange } else { pal().text });
             }
         });
         collapsing(ui, "diag_files", RichText::new(if fr { "Fichiers du mod" } else { "Mod files" }).size(12.0), |ui| {
             for (n, a) in &r.files {
-                row(ui, &format!("{n}.json"), &a.map(|a| ago(lang, a)).unwrap_or_else(|| if fr { "absent".into() } else { "missing".into() }), if a.is_some() { TEXT } else { FAINT });
+                row(ui, &format!("{n}.json"), &a.map(|a| ago(lang, a)).unwrap_or_else(|| if fr { "absent".into() } else { "missing".into() }), if a.is_some() { pal().text } else { pal().faint });
             }
         });
     });

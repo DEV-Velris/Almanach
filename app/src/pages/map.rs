@@ -869,8 +869,8 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
             let Some(&pos) = by_id.get(id.as_str()) else { continue };
             let pct = silo_pct(si);
             let color = match pct {
-                Some(p) if p > settings.rules.silo_max => ORANGE,
-                _ => GREEN,
+                Some(p) if p > settings.rules.silo_max => pal().orange,
+                _ => pal().green,
             };
             let sub = pct.map(|p| format!("{} {:.0} %", if fr { "rempli à" } else { "filled" }, p)).unwrap_or_default();
             // plusieurs stockages dans un même bâtiment : un seul repère, le plus rempli
@@ -893,9 +893,9 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
         for p in list(snap.data("productions")) {
             let Some(&pos) = by_name.get(s(p, "name")) else { continue };
             let (label, color) = match productions::site_state(p) {
-                productions::Site::Running => (if fr { "en marche" } else { "running" }, GREEN),
-                productions::Site::Blocked => (if fr { "bloquée" } else { "blocked" }, RED),
-                productions::Site::Idle => (if fr { "à l'arrêt" } else { "idle" }, MUTED),
+                productions::Site::Running => (if fr { "en marche" } else { "running" }, pal().green),
+                productions::Site::Blocked => (if fr { "bloquée" } else { "blocked" }, pal().red),
+                productions::Site::Idle => (if fr { "à l'arrêt" } else { "idle" }, pal().muted),
             };
             out.push(Marker { kind: Kind::Production, id: s(p, "id").to_string(), title: s(p, "name").replace('\u{a0}', " "), sub: label.to_string(), pos, color, ring: false });
         }
@@ -903,7 +903,7 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
 
     if layers.animals {
         for h in list(snap.data("husbandries")) {
-            out.push(Marker { kind: Kind::Husbandry, id: s(h, "id").to_string(), title: s(h, "name").to_string(), sub: format!("{} {}", f(h, "animals") as i64, if fr { "animaux" } else { "animals" }), pos: xz(h), color: ACCENT, ring: false });
+            out.push(Marker { kind: Kind::Husbandry, id: s(h, "id").to_string(), title: s(h, "name").to_string(), sub: format!("{} {}", f(h, "animals") as i64, if fr { "animaux" } else { "animals" }), pos: xz(h), color: pal().accent, ring: false });
         }
     }
 
@@ -915,12 +915,12 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
             }
             let st = vehicles::state(v);
             let (label, color) = match st {
-                vehicles::St::Driven => (if fr { "conduit" } else { "driven" }, GREEN),
-                vehicles::St::Ai => (if fr { "ouvrier IA" } else { "AI worker" }, BLUE),
-                vehicles::St::Engine => (if fr { "moteur allumé" } else { "engine on" }, ACCENT),
-                vehicles::St::Broken => (if fr { "en panne" } else { "broken down" }, RED),
-                vehicles::St::Workshop => (if fr { "à l'atelier" } else { "in workshop" }, ORANGE),
-                vehicles::St::Contract => (if fr { "prêt contrat" } else { "contract" }, ACCENT),
+                vehicles::St::Driven => (if fr { "conduit" } else { "driven" }, pal().green),
+                vehicles::St::Ai => (if fr { "ouvrier IA" } else { "AI worker" }, pal().blue),
+                vehicles::St::Engine => (if fr { "moteur allumé" } else { "engine on" }, pal().accent),
+                vehicles::St::Broken => (if fr { "en panne" } else { "broken down" }, pal().red),
+                vehicles::St::Workshop => (if fr { "à l'atelier" } else { "in workshop" }, pal().orange),
+                vehicles::St::Contract => (if fr { "prêt contrat" } else { "contract" }, pal().accent),
                 vehicles::St::Stopped => (if fr { "arrêté" } else { "stopped" }, Color32::from_rgb(214, 222, 216)),
             };
             out.push(Marker { kind: Kind::Vehicle, id: s(v, "id").to_string(), title: s(v, "fullName").to_string(), sub: label.to_string(), pos: xz(v), color, ring: false });
@@ -1015,7 +1015,7 @@ fn alpha(c: Color32, a: u8) -> Color32 {
 }
 
 fn draw_marker(p: &egui::Painter, m: &Marker, c: Pos2, zoom: f32, selected: bool, hovered: bool) {
-    let dark = Color32::from_rgb(14, 20, 16);
+    let dark = pal().bg;
     let boost = if hovered || selected { 2.0 } else { 0.0 };
     match m.kind {
         Kind::Field => {
@@ -1069,7 +1069,7 @@ fn draw_marker(p: &egui::Painter, m: &Marker, c: Pos2, zoom: f32, selected: bool
 fn pill(p: &egui::Painter, at_left_mid: Pos2, text: &str, size: f32, color: Color32) {
     let galley = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), color);
     let at = at_left_mid - Vec2::new(0.0, galley.size().y / 2.0);
-    p.rect_filled(Rect::from_min_size(at - Vec2::new(3.0, 1.0), galley.size() + Vec2::new(6.0, 2.0)), 3.0, Color32::from_rgba_unmultiplied(14, 20, 16, 210));
+    p.rect_filled(Rect::from_min_size(at - Vec2::new(3.0, 1.0), galley.size() + Vec2::new(6.0, 2.0)), 3.0, alpha(pal().bg, 210));
     p.galley(at, galley, color);
 }
 
@@ -1078,7 +1078,7 @@ fn legend_row(ui: &mut egui::Ui, lang: Lang, e: &LegendEntry, hidden: &mut HashS
     let on = !hidden.contains(&e.key);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(rect, 6.0, PANEL2);
+        ui.painter().rect_filled(rect, 6.0, pal().panel2);
     }
     let box_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.center().y - 9.0), Vec2::splat(18.0));
     paint_check_box(ui.painter(), box_rect, on, resp.hovered(), true);
@@ -1086,8 +1086,8 @@ fn legend_row(ui: &mut egui::Ui, lang: Lang, e: &LegendEntry, hidden: &mut HashS
     let mut sw_ui = ui.new_child(egui::UiBuilder::new().max_rect(sw));
     swatch(&mut sw_ui, e.color, &e.stops);
     let faded = e.count == 0 || !on;
-    ui.painter().text(Pos2::new(sw.right() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, &e.label, egui::FontId::proportional(12.5), if faded { MUTED } else { TEXT });
-    ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, e.count.to_string(), egui::FontId::proportional(12.0), Color32::from_rgb(0xA9, 0xBD, 0xB0));
+    ui.painter().text(Pos2::new(sw.right() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, &e.label, egui::FontId::proportional(12.5), if faded { pal().muted } else { pal().text });
+    ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, e.count.to_string(), egui::FontId::proportional(12.0), mix(pal().muted, pal().text, 0.3));
     if resp.on_hover_text(format!("{} ha", fmt_dec(lang, e.ha as f64, 1))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         if on {
             hidden.insert(e.key.clone());
@@ -1104,17 +1104,17 @@ fn group_title(ui: &mut egui::Ui, text: &str, state: Option<Option<bool>>, tip: 
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::click());
     let clickable = state.is_some();
     if clickable && resp.hovered() {
-        ui.painter().rect_filled(rect, 5.0, PANEL2);
+        ui.painter().rect_filled(rect, 5.0, pal().panel2);
     }
-    ui.painter().text(Pos2::new(rect.left() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, text.to_uppercase(), egui::FontId::proportional(11.5), if clickable && resp.hovered() { TEXT } else { Color32::from_rgb(0xB4, 0xC8, 0xBB) });
+    ui.painter().text(Pos2::new(rect.left() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, text.to_uppercase(), egui::FontId::proportional(11.5), if clickable && resp.hovered() { pal().text } else { mix(pal().muted, pal().text, 0.4) });
     if let Some(st) = state {
         let b = Rect::from_center_size(Pos2::new(rect.right() - 16.0, rect.center().y), Vec2::splat(18.0));
         paint_check_box(ui.painter(), b, st == Some(true), resp.hovered(), true);
         if st.is_none() {
-            ui.painter().line_segment([b.left_center() + Vec2::new(4.5, 0.0), b.right_center() - Vec2::new(4.5, 0.0)], egui::Stroke::new(2.2, ACCENT));
+            ui.painter().line_segment([b.left_center() + Vec2::new(4.5, 0.0), b.right_center() - Vec2::new(4.5, 0.0)], egui::Stroke::new(2.2, pal().accent));
         }
     }
-    ui.painter().line_segment([Pos2::new(rect.left() + 6.0, rect.bottom()), Pos2::new(rect.right() - 6.0, rect.bottom())], egui::Stroke::new(1.0, BORDER));
+    ui.painter().line_segment([Pos2::new(rect.left() + 6.0, rect.bottom()), Pos2::new(rect.right() - 6.0, rect.bottom())], egui::Stroke::new(1.0, pal().border));
     ui.add_space(2.0);
     if clickable {
         resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -1134,13 +1134,13 @@ fn selector(ui: &mut egui::Ui, id: &str, title: &str, count: usize, idx: &mut us
         let area = Rect::from_center_size(center, Vec2::splat(h));
         let resp = ui.interact(area, egui::Id::new(key), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let fill = match (big, resp.hovered()) {
-            (true, true) => Color32::from_rgb(0xFF, 0xD8, 0x5C),
-            (true, false) => ACCENT,
-            (false, true) => HOVER,
-            (false, false) => PANEL2,
+            (true, true) => mix(pal().accent, Color32::WHITE, 0.3),
+            (true, false) => pal().accent,
+            (false, true) => pal().hover,
+            (false, false) => pal().panel2,
         };
         ui.painter().circle_filled(center, r, fill);
-        crate::icons::paint(ui, center, glyph, if big { 16.0 } else { 14.0 }, if big { BG } else { TEXT });
+        crate::icons::paint(ui, center, glyph, if big { 16.0 } else { 14.0 }, if big { pal().bg } else { pal().text });
         resp.clicked()
     };
     if arrow(ui, Pos2::new(rect.left() + r, rect.center().y), crate::icons::CHEV_LEFT, format!("{id}_prev")) {
@@ -1151,14 +1151,14 @@ fn selector(ui: &mut egui::Ui, id: &str, title: &str, count: usize, idx: &mut us
         *idx = (*idx + 1) % count;
         changed = true;
     }
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if big { title.to_uppercase() } else { title.to_string() }, egui::FontId::proportional(if big { 14.5 } else { 13.0 }), TEXT);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if big { title.to_uppercase() } else { title.to_string() }, egui::FontId::proportional(if big { 14.5 } else { 13.0 }), pal().text);
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         let w = count as f32 * 16.0;
         ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
         for i in 0..count {
             let (rc, resp) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::click());
-            ui.painter().circle_filled(rc.center(), 4.0, if i == *idx { ACCENT } else if resp.hovered() { TEXT } else { Color32::from_rgb(0x5E, 0x73, 0x66) });
+            ui.painter().circle_filled(rc.center(), 4.0, if i == *idx { pal().accent } else if resp.hovered() { pal().text } else { pal().faint });
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *idx = i;
                 changed = true;
@@ -1184,14 +1184,14 @@ fn layer_row(ui: &mut egui::Ui, on: &mut bool, label: &str, kind: Option<Kind>, 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(10.0);
             let (r, _) = ui.allocate_exact_size(egui::vec2(22.0, 18.0), egui::Sense::hover());
-            let m = Marker { kind: kind.unwrap_or(Kind::Field), id: String::new(), title: String::new(), sub: String::new(), pos: (0.0, 0.0), color: GREEN, ring: false };
+            let m = Marker { kind: kind.unwrap_or(Kind::Field), id: String::new(), title: String::new(), sub: String::new(), pos: (0.0, 0.0), color: pal().green, ring: false };
             match (kind, outline) {
                 (Some(k), _) => {
                     let col = match k {
-                        Kind::Vehicle => GREEN,
-                        Kind::Husbandry => ACCENT,
-                        Kind::Production => GREEN,
-                        _ => GREEN,
+                        Kind::Vehicle => pal().green,
+                        Kind::Husbandry => pal().accent,
+                        Kind::Production => pal().green,
+                        _ => pal().green,
                     };
                     draw_marker(ui.painter(), &Marker { color: col, ..m }, r.center(), 0.0, false, false);
                 }
@@ -1355,7 +1355,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             let to_screen = |x: f32, z: f32| rect.center() + Vec2::new((x - center.x) * zoom, (z - center.y) * zoom);
             let to_world = |p: Pos2| -> geom::P { [center.x + (p.x - rect.center().x) / zoom, center.y + (p.y - rect.center().y) / zoom] };
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, Color32::from_rgb(10, 15, 12));
+            painter.rect_filled(rect, 0.0, mix(pal().bg, Color32::BLACK, 0.25));
             match &st.tex {
                 Some(tex) => {
                     let img = Rect::from_min_max(to_screen(bounds.min.x, bounds.min.y), to_screen(bounds.max.x, bounds.max.y));
@@ -1363,7 +1363,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 }
                 None => {
                     // pas de fond pour cette carte : quadrillage tous les 250 m
-                    let grid = egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2A, 0x3B, 0x30, 160));
+                    let grid = egui::Stroke::new(1.0, alpha(pal().border, 160));
                     let mut x = (bounds.min.x / 250.0).floor() * 250.0;
                     while x <= bounds.max.x {
                         painter.line_segment([to_screen(x, bounds.min.y), to_screen(x, bounds.max.y)], grid);
@@ -1375,7 +1375,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         z += 250.0;
                     }
                     let msg = no_background_message(st.loading.is_some(), st.art_missing.as_ref(), fr);
-                    painter.text(rect.left_top() + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, msg, egui::FontId::proportional(11.0), MUTED);
+                    painter.text(rect.left_top() + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, msg, egui::FontId::proportional(11.0), pal().muted);
                 }
             }
 
@@ -1430,7 +1430,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 } else if hover_field == Some(si) {
                     egui::Stroke::new(2.0, Color32::WHITE)
                 } else if contract {
-                    egui::Stroke::new(3.0, ACCENT)
+                    egui::Stroke::new(3.0, pal().accent)
                 } else if info.owned {
                     egui::Stroke::new(2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 235))
                 } else {
@@ -1481,7 +1481,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             for (c, id, owned) in &labels {
                 let galley = painter.layout_no_wrap(id.clone(), egui::FontId::proportional(if *owned { 11.0 } else { 9.5 }), Color32::WHITE);
                 let r = Rect::from_center_size(*c, galley.size() + Vec2::new(6.0, 2.0));
-                painter.rect_filled(r, 4.0, Color32::from_rgba_unmultiplied(14, 20, 16, if *owned { 220 } else { 150 }));
+                painter.rect_filled(r, 4.0, alpha(pal().bg, if *owned { 220 } else { 150 }));
                 painter.galley(r.min + Vec2::new(3.0, 1.0), galley, Color32::WHITE);
             }
             // infobulle d'un champ (seulement si aucun repère n'est visé)
@@ -1517,7 +1517,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             painter.line_segment([base, base + Vec2::new(len, 0.0)], shadow);
             painter.line_segment([base, base + Vec2::new(len, 0.0)], sc);
             painter.text(base + Vec2::new(len + 8.0, 0.0), egui::Align2::LEFT_CENTER, "100 m", egui::FontId::proportional(11.0), Color32::WHITE);
-            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+            painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, pal().border), egui::StrokeKind::Inside);
         } else {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1583,7 +1583,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                 ui.add_enabled_ui(fields_on, |ui| {
                                     ui.indent("map_field_opts", |ui| {
                                         checkbox(ui, &mut l.others, if fr { "Champs des autres" } else { "Other people's fields" });
-                                        layer_row(ui, &mut l.contracts, if fr { "Contrats en cours" } else { "Active contracts" }, None, Some(ACCENT));
+                                        layer_row(ui, &mut l.contracts, if fr { "Contrats en cours" } else { "Active contracts" }, None, Some(pal().accent));
                                     });
                                 });
                                 ui.label(muted(if fr { "Les champs gardent les couleurs de « Types de cultures »." } else { "Fields keep the « Crop types » colours." }));
@@ -1650,13 +1650,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         let info = infos.get(&sh.farmland).cloned().unwrap_or_default();
                         ui.label(RichText::new(format!("{} {}", if sh.plantation { "Plantation" } else if fr { "Champ" } else { "Field" }, sh.id)).strong());
                         ui.label(muted(if info.owned { if fr { "à toi" } else { "yours" } } else if fr { "pas à toi" } else { "not yours" }));
-                        kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha", fmt_dec(lang, sh.area_ha as f64, 2)), TEXT);
+                        kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha", fmt_dec(lang, sh.area_ha as f64, 2)), pal().text);
                         if info.known {
-                            kv(ui, if fr { "Culture" } else { "Crop" }, if info.crop.is_empty() { (if fr { "aucune" } else { "none" }).to_string() } else { info.crop_title.clone() }, TEXT);
+                            kv(ui, if fr { "Culture" } else { "Crop" }, if info.crop.is_empty() { (if fr { "aucune" } else { "none" }).to_string() } else { info.crop_title.clone() }, pal().text);
                             let g = growth_class(&info);
                             kv(ui, if fr { "État" } else { "State" }, growth_label(lang, g), growth_color(g, (info.gs / info.gmax) as f32));
                             if g == Growth::Growing {
-                                kv(ui, if fr { "Croissance" } else { "Growth" }, format!("{:.0} %", (info.gs / info.gmax * 100.0).clamp(0.0, 100.0)), TEXT);
+                                kv(ui, if fr { "Croissance" } else { "Growth" }, format!("{:.0} %", (info.gs / info.gmax * 100.0).clamp(0.0, 100.0)), pal().text);
                             }
                         } else {
                             ui.label(muted(if fr { "État pas encore lu par le mod." } else { "State not read by the mod yet." }));
@@ -1679,24 +1679,24 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                 match m.kind {
                                     Kind::Field => {
                                         if let Some(r) = fields::build_rows(snap, ignored, settings).into_iter().find(|r| r.id == m.id) {
-                                            kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha", fmt_dec(lang, r.area, 2)), TEXT);
+                                            kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha", fmt_dec(lang, r.area, 2)), pal().text);
                                             if r.ready {
-                                                kv(ui, if fr { "Récolte" } else { "Harvest" }, if fr { "prête" } else { "ready" }, GREEN);
+                                                kv(ui, if fr { "Récolte" } else { "Harvest" }, if fr { "prête" } else { "ready" }, pal().green);
                                             } else if !r.empty {
-                                                kv(ui, if fr { "Croissance" } else { "Growth" }, format!("{:.0} %", (r.gs / r.gmax * 100.0).clamp(0.0, 100.0)), TEXT);
+                                                kv(ui, if fr { "Croissance" } else { "Growth" }, format!("{:.0} %", (r.gs / r.gmax * 100.0).clamp(0.0, 100.0)), pal().text);
                                             }
                                             if m.ring {
-                                                kv(ui, if fr { "Contrat" } else { "Contract" }, if fr { "en cours" } else { "active" }, ACCENT);
+                                                kv(ui, if fr { "Contrat" } else { "Contract" }, if fr { "en cours" } else { "active" }, pal().accent);
                                             }
                                         }
                                     }
                                     Kind::Vehicle => {
                                         if let Some(v) = list(snap.data("vehicles")).iter().find(|v| s(v, "id") == m.id) {
                                             if let Some(fr_) = vehicles::diesel_frac(v) {
-                                                kv(ui, "Diesel", format!("{:.0} %", fr_ * 100.0), if fr_ * 100.0 < vehicles::FUEL_LOW { ORANGE } else { TEXT });
+                                                kv(ui, "Diesel", format!("{:.0} %", fr_ * 100.0), if fr_ * 100.0 < vehicles::FUEL_LOW { pal().orange } else { pal().text });
                                             }
-                                            kv(ui, if fr { "État" } else { "Condition" }, format!("{:.0} %", vehicles::condition(v)), if vehicles::condition_low(v) { ORANGE } else { TEXT });
-                                            kv(ui, if fr { "Valeur" } else { "Value" }, format!("{} €", fmt_int(lang, f(v, "sellValue"))), TEXT);
+                                            kv(ui, if fr { "État" } else { "Condition" }, format!("{:.0} %", vehicles::condition(v)), if vehicles::condition_low(v) { pal().orange } else { pal().text });
+                                            kv(ui, if fr { "Valeur" } else { "Value" }, format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().text);
                                         }
                                     }
                                     _ => {}
@@ -1993,7 +1993,7 @@ mod tests {
     fn bounds_and_priorities() {
         let b = world_bounds(Some(2048.0), &[], &[]);
         assert_eq!(b.width(), 2048.0);
-        let m = |x: f32, z: f32| Marker { kind: Kind::Field, id: "1".into(), title: "t".into(), sub: String::new(), pos: (x, z), color: GREEN, ring: false };
+        let m = |x: f32, z: f32| Marker { kind: Kind::Field, id: "1".into(), title: "t".into(), sub: String::new(), pos: (x, z), color: pal().green, ring: false };
         let b2 = world_bounds(None, &[m(0.0, 0.0), m(100.0, 300.0)], &[]);
         assert_eq!((b2.min.x, b2.max.y), (-150.0, 450.0));
         assert!(Kind::Vehicle.prio() > Kind::Field.prio());

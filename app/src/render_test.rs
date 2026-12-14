@@ -129,7 +129,7 @@ pub fn render(size: (f32, f32), passes: usize, setup: impl Fn(&egui::Context), m
     }
     let (prims, ppp) = last.unwrap();
     let (w, h) = ((size.0 * ppp) as usize, (size.1 * ppp) as usize);
-    let bg = crate::theme::BG;
+    let bg = crate::theme::pal().bg;
     let mut fb = vec![[bg.r(), bg.g(), bg.b(), 255u8]; w * h];
     for cp in &prims {
         let Primitive::Mesh(mesh) = &cp.primitive else { continue };
@@ -220,7 +220,7 @@ mod tests {
                 crate::fonts::install(ctx);
             },
             |ui| {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         let _ = map::show(ui, &guard, Lang::Fr, &settings, &[], st);
                     });
@@ -265,7 +265,7 @@ mod tests {
                 crate::fonts::install(ctx);
             },
             |ui| {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(14, 14))).show(ui, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(14, 14))).show(ui, |ui| {
                     crate::brand::header(ui);
                 });
             },
@@ -287,7 +287,7 @@ mod tests {
         {
             let mut st = crate::pages::todo::TodoState::default();
             let _ = render((900.0, 600.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         let _ = crate::pages::todo::show(ui, &guard, Lang::En, &settings, &hist, &mut st);
                     });
@@ -301,7 +301,7 @@ mod tests {
                 st.filter = crate::pages::todo::Filter::Harvest;
             }
             let _ = render((1500.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         let _ = crate::pages::todo::show(ui, &guard, Lang::Fr, &settings, &hist, &mut st);
                     });
@@ -321,7 +321,7 @@ mod tests {
         for (name, q) in [("search_39", "39"), ("search_ble", "ble")] {
             let mut st = crate::search::SearchState { open: true, query: q.into(), sel: 1 };
             let f = render((1200.0, 700.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG)).show(ui, |_| {});
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg)).show(ui, |_| {});
                 let _ = crate::search::show(ui.ctx(), &mut st, &guard, Lang::Fr, &pages);
             });
             f.save(&dir.join(format!("{name}.png")));
@@ -336,7 +336,7 @@ mod tests {
         let guard = snap.read().unwrap();
         let hist = crate::history::HistoryView::default();
         let _ = render((1500.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     let _ = crate::pages::farm::show(ui, &guard, Lang::Fr, &[], &hist, None);
                 });
@@ -355,7 +355,7 @@ mod tests {
         for (name, lang, size) in [("finances_fr", Lang::Fr, (1500.0, 1900.0)), ("finances_en_small", Lang::En, (900.0, 600.0))] {
             let mut st = crate::pages::finances::FinancesState::default();
             let _ = render(size, 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         crate::pages::finances::show(ui, &guard, lang, &hist, &mut st);
                     });
@@ -373,7 +373,7 @@ mod tests {
         let guard = snap.read().unwrap();
         for (name, lang, size) in [("diagnostic_fr", Lang::Fr, (1100.0, 1000.0)), ("diagnostic_en_small", Lang::En, (900.0, 700.0))] {
             let _ = render(size, 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         crate::pages::diagnostic::show(ui, &guard, lang, "0.20.0");
                     });
@@ -396,7 +396,7 @@ mod tests {
         hist.levels.insert("in:BGA:SILAGE".to_string(), (0..=48).map(|h| (h as f64, 100000.0 - 1000.0 * h as f64)).collect());
         let mut st = crate::pages::productions::ProductionsState::default();
         let _ = render((1500.0, 1000.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     let _ = crate::pages::productions::show(ui, &guard, Lang::Fr, &settings, &hist, &mut st);
                 });
@@ -438,10 +438,10 @@ mod tests {
         let (mut a, mut b, mut c) = (15.0f64, 25.0f64, 6.3f64);
         let (mut seg, mut tog_on, mut tog_off, mut cb_on, mut cb_off) = (1usize, true, false, true, false);
         let _ = render((960.0, 620.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ui, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::same(20))).show(ui, |ui| {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(medium("BOUTONS", 10.5).color(FAINT));
+                    ui.label(medium("BOUTONS", 10.5).color(pal().faint));
                     ui.horizontal(|ui| {
                         primary_button(ui, "Ouvrir dans Champs");
                         button(ui, "Voir");
@@ -453,7 +453,7 @@ mod tests {
                         icon_button(ui, crate::icons::ZOOM_IN, true);
                     });
                     ui.add_space(14.0);
-                    ui.label(medium("CHAMPS", 10.5).color(FAINT));
+                    ui.label(medium("CHAMPS", 10.5).color(pal().faint));
                     ui.horizontal(|ui| {
                         drag_value(ui, &mut a, 2.0..=80.0, 0.1, " %", false);
                         drag_value(ui, &mut b, 2.0..=80.0, 0.1, " %", true);
@@ -461,7 +461,7 @@ mod tests {
                         text_input(ui, &mut text, "Dossier des données", 360.0);
                     });
                     ui.add_space(14.0);
-                    ui.label(medium("FILTRES ET CHOIX", 10.5).color(FAINT));
+                    ui.label(medium("FILTRES ET CHOIX", 10.5).color(pal().faint));
                     ui.horizontal(|ui| {
                         segmented(ui, |ui| {
                             for (i, l) in ["Tous", "En marche", "Bloqués", "À l'arrêt"].iter().enumerate() {
@@ -476,12 +476,12 @@ mod tests {
                         chip(ui, false, "Colza");
                     });
                     ui.add_space(14.0);
-                    ui.label(medium("ÉTATS, INTERRUPTEURS, CASES", 10.5).color(FAINT));
+                    ui.label(medium("ÉTATS, INTERRUPTEURS, CASES", 10.5).color(pal().faint));
                     ui.horizontal(|ui| {
-                        tag_dot(ui, "En marche", GREEN);
-                        tag_dot(ui, "Bloquée", RED);
-                        tag_dot(ui, "Presque pleine", ORANGE);
-                        tag(ui, "Garder", MUTED);
+                        tag_dot(ui, "En marche", pal().green);
+                        tag_dot(ui, "Bloquée", pal().red);
+                        tag_dot(ui, "Presque pleine", pal().orange);
+                        tag(ui, "Garder", pal().muted);
                         ui.add_space(12.0);
                         toggle(ui, &mut tog_on);
                         toggle(ui, &mut tog_off);
@@ -490,12 +490,12 @@ mod tests {
                         checkbox(ui, &mut cb_off, "Pâturage");
                     });
                     ui.add_space(14.0);
-                    ui.label(medium("NIVEAUX", 10.5).color(FAINT));
+                    ui.label(medium("NIVEAUX", 10.5).color(pal().faint));
                     ui.label(egui::RichText::new("Ensilage").size(12.0));
-                    bar(ui, 0.12, ORANGE, ui.available_width());
+                    bar(ui, 0.12, pal().orange, ui.available_width());
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new("Digestat").size(12.0));
-                    bar(ui, 0.96, GREEN, ui.available_width());
+                    bar(ui, 0.96, pal().green, ui.available_width());
                 });
             });
         })
@@ -521,7 +521,7 @@ mod tests {
         let settings = Settings::default();
         let mut st = crate::pages::productions::ProductionsState::default();
         let _ = render((1100.0, 640.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     let _ = crate::pages::productions::show(ui, &snap, Lang::Fr, &settings, &hist, &mut st);
                 });
@@ -547,7 +547,7 @@ mod tests {
         ];
         let mut st = crate::pages::alerts::AlertsState::default();
         let _ = render((1400.0, 800.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 let _ = crate::pages::alerts::show(ui, &hist, &mut settings, &mut st);
             });
         })
@@ -569,7 +569,7 @@ mod tests {
         }
         let mut st = crate::pages::market::MarketState::default();
         let _ = render((1500.0, 1000.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     crate::pages::market::show(ui, &guard, Lang::Fr, &settings, &hist, &mut st);
                 });
@@ -584,7 +584,7 @@ mod tests {
     fn tag_patches(ppp: f32, draw: impl Fn(&mut egui::Ui) + Copy) -> Vec<Vec<[u8; 4]>> {
         use crate::theme::*;
         let frame = render((300.0, 330.0), 3, move |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); ctx.set_pixels_per_point(ppp); }, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ui, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::same(20))).show(ui, |ui| {
                 for _ in 0..7 {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 30.0), egui::Sense::hover());
                     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -594,7 +594,7 @@ mod tests {
         });
         let g = |x: usize, y: usize| frame.px[y * frame.w + x][1];
         let probe = ((20.0 + 4.0) * ppp) as usize;
-        let bg_g = BG.g();
+        let bg_g = pal().bg.g();
         // tranches verticales où le pixel de la colonne de sondage n'est plus le fond
         let mut runs: Vec<(usize, usize)> = Vec::new();
         let mut start = None;
@@ -624,9 +624,9 @@ mod tests {
         use crate::theme::*;
         type Draw = fn(&mut egui::Ui);
         let widgets: [(&str, Draw); 8] = [
-            ("étiquette", |ui| tag(ui, "Disponible", GREEN)),
-            ("étiquette à pastille", |ui| tag_dot(ui, "En marche", GREEN)),
-            ("étiquette sombre", |ui| tag(ui, "Terminé", MUTED)),
+            ("étiquette", |ui| tag(ui, "Disponible", pal().green)),
+            ("étiquette à pastille", |ui| tag_dot(ui, "En marche", pal().green)),
+            ("étiquette sombre", |ui| tag(ui, "Terminé", pal().muted)),
             ("bouton", |ui| { button(ui, "Voir"); }),
             ("bouton compact", |ui| { button_small(ui, "Réactiver"); }),
             ("puce", |ui| { chip(ui, false, "Blé"); }),
@@ -651,14 +651,14 @@ mod tests {
     fn render_tag_column_at_125() {
         use crate::theme::*;
         let frame = render((120.0, 330.0), 3, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); ctx.set_pixels_per_point(1.25); }, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(14))).show(ui, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::same(14))).show(ui, |ui| {
                 for i in 0..9 {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(100.0, 30.0), egui::Sense::hover());
                     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
                     match i % 3 {
-                        0 => tag(&mut c, "Disponible", GREEN),
-                        1 => tag(&mut c, "En cours", ACCENT),
-                        _ => tag(&mut c, "Terminé", MUTED),
+                        0 => tag(&mut c, "Disponible", pal().green),
+                        1 => tag(&mut c, "En cours", pal().accent),
+                        _ => tag(&mut c, "Terminé", pal().muted),
                     }
                 }
             });
@@ -688,7 +688,7 @@ mod tests {
         let first = |section: &str, key: &str| crate::data::list(g.data(section)).first().map(|v| crate::data::s(v, key).to_string());
         let shot = |name: &str, ui_fn: &mut dyn FnMut(&mut egui::Ui)| {
             let _ = render((1400.0, 860.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 14))).show(ui, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 14))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| ui_fn(ui));
                 });
             })

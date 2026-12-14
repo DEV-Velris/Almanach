@@ -113,10 +113,10 @@ pub fn best_prices(market: &Value) -> HashMap<String, f64> {
 /// Texte affiché pour une marge (« +120 €/h » ou « ? ») et sa couleur.
 fn margin_label(lang: Lang, m: &Margin) -> (String, Color32) {
     if !m.complete() {
-        return (format!("{} ?", if lang == Lang::Fr { "marge" } else { "margin" }), FAINT);
+        return (format!("{} ?", if lang == Lang::Fr { "marge" } else { "margin" }), pal().faint);
     }
     let v = m.per_hour;
-    (format!("{} {}{} €/h", if lang == Lang::Fr { "marge" } else { "margin" }, if v > 0.0 { "+" } else { "" }, fmt_int(lang, v)), if v >= 0.0 { GREEN } else { RED })
+    (format!("{} {}{} €/h", if lang == Lang::Fr { "marge" } else { "margin" }, if v > 0.0 { "+" } else { "" }, fmt_int(lang, v)), if v >= 0.0 { pal().green } else { pal().red })
 }
 
 /// Bulle d'aide d'une marge : le calcul détaillé.
@@ -190,11 +190,11 @@ pub fn site_state(site: &Value) -> Site {
 fn mode_tag(ui: &mut egui::Ui, lang: Lang, mode: &str) {
     let fr = lang == Lang::Fr;
     match mode {
-        "keep" => tag(ui, if fr { "Garder" } else { "Keep" }, MUTED),
-        "sell" => tag(ui, if fr { "Vendre" } else { "Sell" }, ACCENT),
-        "deliver" | "distribute" => tag(ui, if fr { "Livrer" } else { "Deliver" }, BLUE),
+        "keep" => tag(ui, if fr { "Garder" } else { "Keep" }, pal().muted),
+        "sell" => tag(ui, if fr { "Vendre" } else { "Sell" }, pal().accent),
+        "deliver" | "distribute" => tag(ui, if fr { "Livrer" } else { "Deliver" }, pal().blue),
         "" => {}
-        o => tag(ui, o, MUTED),
+        o => tag(ui, o, pal().muted),
     }
 }
 
@@ -293,7 +293,7 @@ fn thr_row(ui: &mut egui::Ui, fr: bool, indent: bool, label: &str, value: f64, s
         if indent {
             ui.add_space(12.0);
         }
-        ui.add(egui::Label::new(RichText::new(label).size(12.0).color(if off { FAINT } else { TEXT })).truncate());
+        ui.add(egui::Label::new(RichText::new(label).size(12.0).color(if off { pal().faint } else { pal().text })).truncate());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // emplacement de largeur fixe, vide quand la valeur est héritée : les champs restent alignés d'une ligne à l'autre
             ui.allocate_ui_with_layout(egui::vec2(92.0, CTRL_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -310,7 +310,7 @@ fn thr_row(ui: &mut egui::Ui, fr: bool, indent: bool, label: &str, value: f64, s
                     Source::Site => if fr { "usine" } else { "site" },
                     _ => if fr { "global" } else { "global" },
                 };
-                ui.label(RichText::new(from).size(10.5).color(FAINT));
+                ui.label(RichText::new(from).size(10.5).color(pal().faint));
             }
         });
     });
@@ -324,7 +324,7 @@ pub fn thresholds_ui(ui: &mut egui::Ui, fr: bool, site: &Value, hist: &HistoryVi
     let mut changed = None;
     let watched = |items: &'static str| -> Vec<&Value> { arr(site, items).iter().filter(|i| b(i, "needed") && f(i, "capacity") > 0.0).collect() };
     let (w_in, w_out) = (watched("inputs"), watched("outputs"));
-    ui.label(RichText::new(if fr { "Par défaut, tout suit le réglage de l'écran Alertes. Une valeur sur l'usine s'applique à toutes ses matières, une valeur sur une matière l'emporte." } else { "By default everything follows the Alerts screen setting. A value on the site applies to all its materials; a value on one material wins." }).size(11.0).color(MUTED));
+    ui.label(RichText::new(if fr { "Par défaut, tout suit le réglage de l'écran Alertes. Une valeur sur l'usine s'applique à toutes ses matières, une valeur sur une matière l'emporte." } else { "By default everything follows the Alerts screen setting. A value on the site applies to all its materials; a value on one material wins." }).size(11.0).color(pal().muted));
     ui.add_space(4.0);
     for (dir, label_site, label_item, global, on, items) in [
         (Dir::In, if fr { "Entrées : alerte sous" } else { "Inputs: alert below" }, if fr { "stock sous" } else { "stock below" }, rules.prod_in_min, rules.prod_in, &w_in),
@@ -342,7 +342,7 @@ pub fn thresholds_ui(ui: &mut egui::Ui, fr: bool, site: &Value, hist: &HistoryVi
             }
         }
         if !on {
-            ui.label(RichText::new(if fr { "Règle désactivée dans l'écran Alertes : ces seuils ne servent pas." } else { "Rule switched off in the Alerts screen: these thresholds are not used." }).size(10.5).color(FAINT));
+            ui.label(RichText::new(if fr { "Règle désactivée dans l'écran Alertes : ces seuils ne servent pas." } else { "Rule switched off in the Alerts screen: these thresholds are not used." }).size(10.5).color(pal().faint));
         }
     }
     changed
@@ -365,16 +365,16 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
             // le nom prend la place qui reste à gauche des étiquettes et se tronque (sinon il passe sous « En marche »)
             let reserve = if muted_now { 190.0 } else { 90.0 };
             ui.allocate_ui_with_layout(egui::vec2((ui.available_width() - reserve).max(60.0), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(s(site, "name").replace('\u{a0}', " ")).strong().color(if muted_now { MUTED } else { TEXT })).truncate());
+                ui.add(egui::Label::new(RichText::new(s(site, "name").replace('\u{a0}', " ")).strong().color(if muted_now { pal().muted } else { pal().text })).truncate());
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match st {
-                    Site::Running => tag_dot(ui, if fr { "En marche" } else { "Running" }, GREEN),
-                    Site::Blocked => tag_dot(ui, if fr { "Bloquée" } else { "Blocked" }, RED),
-                    Site::Idle => tag_dot(ui, if fr { "À l'arrêt" } else { "Idle" }, MUTED),
+                    Site::Running => tag_dot(ui, if fr { "En marche" } else { "Running" }, pal().green),
+                    Site::Blocked => tag_dot(ui, if fr { "Bloquée" } else { "Blocked" }, pal().red),
+                    Site::Idle => tag_dot(ui, if fr { "À l'arrêt" } else { "Idle" }, pal().muted),
                 }
                 if muted_now {
-                    tag(ui, if fr { "Non surveillée" } else { "Not monitored" }, MUTED);
+                    tag(ui, if fr { "Non surveillée" } else { "Not monitored" }, pal().muted);
                 }
             });
         });
@@ -393,23 +393,23 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
             (
                 if fr { "Débit partagé" } else { "Shared throughput" },
                 if fr { "Les chaînes activées se partagent le débit du site : chacune tourne à 1 / nombre de chaînes activées." } else { "Enabled chains share the site's throughput: each runs at 1 / number of enabled chains." },
-                ORANGE,
+                pal().orange,
             )
         } else {
             (
                 if fr { "Débit indépendant" } else { "Independent throughput" },
                 if fr { "Chaque chaîne activée tourne à 100 % : le débit n'est pas partagé." } else { "Each enabled chain runs at 100 %: throughput is not shared." },
-                GREEN,
+                pal().green,
             )
         };
         egui::Frame::new().fill(Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 30)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new(title).size(11.5).strong().color(col));
-            ui.label(RichText::new(text).size(11.0).color(MUTED));
+            ui.label(RichText::new(text).size(11.0).color(pal().muted));
         });
         ui.add_space(8.0);
 
-        ui.label(RichText::new(if fr { "CHAÎNES" } else { "CHAINS" }).size(10.0).color(FAINT).strong());
+        ui.label(RichText::new(if fr { "CHAÎNES" } else { "CHAINS" }).size(10.0).color(pal().faint).strong());
         let mut shown = 0;
         for (c, cs) in chains.iter().zip(&states) {
             if *cs == Chain::Off {
@@ -418,9 +418,9 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
             shown += 1;
             ui.horizontal(|ui| {
                 dot(ui, match cs {
-                    Chain::Running => GREEN,
-                    Chain::Blocked(_) => ORANGE,
-                    Chain::Off => FAINT,
+                    Chain::Running => pal().green,
+                    Chain::Blocked(_) => pal().orange,
+                    Chain::Off => pal().faint,
                 });
                 ui.label(RichText::new(s(c, "name")).size(12.5));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match cs {
@@ -433,7 +433,7 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
                             (Why::Unknown, true) => "arrêtée",
                             (Why::Unknown, false) => "stopped",
                         };
-                        ui.label(RichText::new(t).size(11.0).color(ORANGE));
+                        ui.label(RichText::new(t).size(11.0).color(pal().orange));
                     }
                     _ => {
                         let cph = f(c, "cyclesPerHour");
@@ -454,10 +454,10 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
         }
         let off: Vec<&Value> = chains.iter().zip(&states).filter(|(_, s)| **s == Chain::Off).map(|(c, _)| c).collect();
         if !off.is_empty() {
-            collapsing(ui, ("off", s(site, "id")), RichText::new(format!("{} {}", off.len(), if fr { "chaînes désactivées" } else { "disabled chains" })).size(11.0).color(MUTED), |ui| {
+            collapsing(ui, ("off", s(site, "id")), RichText::new(format!("{} {}", off.len(), if fr { "chaînes désactivées" } else { "disabled chains" })).size(11.0).color(pal().muted), |ui| {
                 for c in off {
                     ui.horizontal(|ui| {
-                        dot(ui, FAINT);
+                        dot(ui, pal().faint);
                         ui.label(muted(s(c, "name")));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(muted(format!("{}/h", fmt_dec(lang, f(c, "cyclesPerHour"), 1))));
@@ -481,7 +481,7 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
         let outputs: Vec<&Value> = arr(site, "outputs").iter().filter(|o| used_out.contains(s(o, "fillType")) || f(o, "level") > 0.0).collect();
         if !inputs.is_empty() {
             ui.add_space(6.0);
-            ui.label(RichText::new(if fr { "ENTRÉES" } else { "INPUTS" }).size(10.0).color(FAINT).strong());
+            ui.label(RichText::new(if fr { "ENTRÉES" } else { "INPUTS" }).size(10.0).color(pal().faint).strong());
             for i in inputs {
                 let frac = f(i, "level") / f(i, "capacity").max(1.0);
                 // « tient N jours » : mesuré sur l'historique des niveaux, sinon plein régime (matières consommées par une chaîne activée)
@@ -489,22 +489,22 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
                     let key = format!("in:{}:{}", s(site, "id"), s(i, "fillType"));
                     autonomy::input_estimate(hist.levels.get(&key), site, s(i, "fillType"), f(i, "level")).map(|e| {
                         let urgent = autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
-                        (autonomy::describe(lang, e), if urgent { ORANGE } else { MUTED })
+                        (autonomy::describe(lang, e), if urgent { pal().orange } else { pal().muted })
                     })
                 } else {
                     None
                 };
                 let min = effective_threshold(&hist.prod_thr, rules.prod_in_min, site_id, Dir::In, s(i, "fillType")).0;
-                level_row(ui, units, lang, i, if frac * 100.0 < min { ORANGE } else { BLUE }, None, remaining);
+                level_row(ui, units, lang, i, if frac * 100.0 < min { pal().orange } else { pal().blue }, None, remaining);
             }
         }
         if !outputs.is_empty() {
             ui.add_space(6.0);
-            ui.label(RichText::new(if fr { "SORTIES" } else { "OUTPUTS" }).size(10.0).color(FAINT).strong());
+            ui.label(RichText::new(if fr { "SORTIES" } else { "OUTPUTS" }).size(10.0).color(pal().faint).strong());
             for o in outputs {
                 let frac = f(o, "level") / f(o, "capacity").max(1.0);
                 let min = effective_threshold(&hist.prod_thr, rules.prod_out_free, site_id, Dir::Out, s(o, "fillType")).0;
-                level_row(ui, units, lang, o, if (1.0 - frac) * 100.0 < min { ORANGE } else { GREEN }, Some(s(o, "mode")), None);
+                level_row(ui, units, lang, o, if (1.0 - frac) * 100.0 < min { pal().orange } else { pal().green }, Some(s(o, "mode")), None);
             }
         }
 
@@ -512,7 +512,7 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
         let n_custom = hist.prod_thr.keys().filter(|k| k.split(':').nth(1) == Some(site_id)).count();
         ui.add_space(6.0);
         let head = format!("{}{}", if fr { "Seuils d'alerte" } else { "Alert thresholds" }, if n_custom > 0 { format!(" · {n_custom} {}", if fr { "personnalisé(s)" } else { "custom" }) } else { String::new() });
-        collapsing(ui, ("thr", site_id), RichText::new(head).size(11.0).color(if n_custom > 0 { ACCENT } else { MUTED }), |ui| {
+        collapsing(ui, ("thr", site_id), RichText::new(head).size(11.0).color(if n_custom > 0 { pal().accent } else { pal().muted }), |ui| {
             threshold = thresholds_ui(ui, fr, site, hist, rules);
         });
     });
@@ -543,10 +543,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     }
 
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Sites de production" } else { "Production sites" }, &sites.len().to_string(), &format!("{active_sites} {}", if fr { "en marche" } else { "running" }), MUTED, TEXT),
-        1 => kpi(ui, if fr { "Chaînes en marche" } else { "Chains running" }, &format!("{running} / {total_chains}"), &format!("{} {active_sites} {}", if fr { "sur" } else { "on" }, if fr { "sites" } else { "sites" }), GREEN, TEXT),
-        2 => kpi(ui, if fr { "Coût d'exploitation" } else { "Operating cost" }, &format!("{} €/h", fmt_int(lang, cost)), &format!("{} {}{} €/h{}", if fr { "marge estimée" } else { "estimated margin" }, if margin_sum > 0.0 { "+" } else { "" }, fmt_int(lang, margin_sum), if margin_unknown > 0 { if fr { format!(" ({margin_unknown} sans prix)") } else { format!(" ({margin_unknown} unpriced)") } } else { String::new() }), if margin_sum >= 0.0 { GREEN } else { RED }, TEXT),
-        _ => kpi(ui, if fr { "Blocages" } else { "Blockages" }, &blocked_sites.to_string(), if fr { "sites avec une chaîne activée arrêtée" } else { "sites with a stopped enabled chain" }, if blocked_sites > 0 { ORANGE } else { MUTED }, if blocked_sites > 0 { ORANGE } else { TEXT }),
+        0 => kpi(ui, if fr { "Sites de production" } else { "Production sites" }, &sites.len().to_string(), &format!("{active_sites} {}", if fr { "en marche" } else { "running" }), pal().muted, pal().text),
+        1 => kpi(ui, if fr { "Chaînes en marche" } else { "Chains running" }, &format!("{running} / {total_chains}"), &format!("{} {active_sites} {}", if fr { "sur" } else { "on" }, if fr { "sites" } else { "sites" }), pal().green, pal().text),
+        2 => kpi(ui, if fr { "Coût d'exploitation" } else { "Operating cost" }, &format!("{} €/h", fmt_int(lang, cost)), &format!("{} {}{} €/h{}", if fr { "marge estimée" } else { "estimated margin" }, if margin_sum > 0.0 { "+" } else { "" }, fmt_int(lang, margin_sum), if margin_unknown > 0 { if fr { format!(" ({margin_unknown} sans prix)") } else { format!(" ({margin_unknown} unpriced)") } } else { String::new() }), if margin_sum >= 0.0 { pal().green } else { pal().red }, pal().text),
+        _ => kpi(ui, if fr { "Blocages" } else { "Blockages" }, &blocked_sites.to_string(), if fr { "sites avec une chaîne activée arrêtée" } else { "sites with a stopped enabled chain" }, if blocked_sites > 0 { pal().orange } else { pal().muted }, if blocked_sites > 0 { pal().orange } else { pal().text }),
     });
     ui.add_space(12.0);
 

@@ -142,7 +142,7 @@ pub fn straw_pct(h: &Value) -> Option<f64> {
 fn pct_cell(ui: &mut egui::Ui, v: Option<f64>, low: f64) {
     match v {
         Some(p) => {
-            ui.label(RichText::new(format!("{:.0} %", p)).size(12.0).color(if p < low { ORANGE } else { TEXT }));
+            ui.label(RichText::new(format!("{:.0} %", p)).size(12.0).color(if p < low { pal().orange } else { pal().text }));
         }
         None => {
             ui.label(muted("—"));
@@ -192,16 +192,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     ui.label(muted(format!("{} {} · {} {}", fmt_int(lang, total), if fr { "animaux" } else { "animals" }, all.len(), if fr { "bâtiments" } else { "buildings" })));
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Animaux" } else { "Animals" }, &fmt_int(lang, total), &format!("{} {} {}", if fr { "dans" } else { "in" }, all.len(), if fr { "bâtiments" } else { "buildings" }), MUTED, TEXT),
-        1 => kpi(ui, if fr { "Santé moyenne" } else { "Average health" }, &format!("{} %", fmt_dec(lang, health_avg, 0)), if health_avg >= 99.5 { if fr { "aucun animal malade" } else { "no sick animal" } } else if fr { "à surveiller" } else { "keep an eye" }, if health_avg >= 99.5 { GREEN } else { ORANGE }, TEXT),
-        2 => kpi(ui, if fr { "Productivité minimale" } else { "Lowest productivity" }, &min_prod.map(|(p, _)| format!("{p:.0} %")).unwrap_or("—".into()), &min_prod.map(|(_, n)| n.to_string()).unwrap_or_default(), ORANGE, TEXT),
+        0 => kpi(ui, if fr { "Animaux" } else { "Animals" }, &fmt_int(lang, total), &format!("{} {} {}", if fr { "dans" } else { "in" }, all.len(), if fr { "bâtiments" } else { "buildings" }), pal().muted, pal().text),
+        1 => kpi(ui, if fr { "Santé moyenne" } else { "Average health" }, &format!("{} %", fmt_dec(lang, health_avg, 0)), if health_avg >= 99.5 { if fr { "aucun animal malade" } else { "no sick animal" } } else if fr { "à surveiller" } else { "keep an eye" }, if health_avg >= 99.5 { pal().green } else { pal().orange }, pal().text),
+        2 => kpi(ui, if fr { "Productivité minimale" } else { "Lowest productivity" }, &min_prod.map(|(p, _)| format!("{p:.0} %")).unwrap_or("—".into()), &min_prod.map(|(_, n)| n.to_string()).unwrap_or_default(), pal().orange, pal().text),
         _ => kpi(
             ui,
             if fr { "Nourriture critique" } else { "Critical food" },
             &format!("{} {}", critical.len(), if fr { "bâtiments" } else { "buildings" }),
             &critical.iter().map(|(n, p)| format!("{} {:.0} %", n, p)).collect::<Vec<_>>().join(" · "),
-            RED,
-            if critical.is_empty() { TEXT } else { RED },
+            pal().red,
+            if critical.is_empty() { pal().text } else { pal().red },
         ),
     });
     ui.add_space(16.0);
@@ -258,12 +258,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match i {
                         0 => {
                             ui.vertical(|ui| {
-                                ui.add(egui::Label::new(RichText::new(s(h, "name")).size(12.5).strong().color(if is_muted(hist, id) { MUTED } else { TEXT })).truncate());
+                                ui.add(egui::Label::new(RichText::new(s(h, "name")).size(12.5).strong().color(if is_muted(hist, id) { pal().muted } else { pal().text })).truncate());
                                 ui.label(muted(format!("{}{}", type_label(lang, s(h, "animalType"), true), if is_muted(hist, id) { if fr { " · non surveillé" } else { " · not monitored" } } else { "" })));
                             });
                         }
                         1 => {
-                            bar(ui, (n / max.max(1.0)) as f32, ACCENT, 56.0);
+                            bar(ui, (n / max.max(1.0)) as f32, pal().accent, 56.0);
                             ui.label(muted(format!("{} / {}", n as i64, max as i64)));
                         }
                         2 => match h.get("health").and_then(Value::as_f64) {
@@ -285,7 +285,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         4 => {
                             let p = food_pct(h);
                             if let Some(p) = p {
-                                bar(ui, (p / 100.0) as f32, if p < food_min / 2.0 { RED } else if p < food_min { ORANGE } else { GREEN }, 44.0);
+                                bar(ui, (p / 100.0) as f32, if p < food_min / 2.0 { pal().red } else if p < food_min { pal().orange } else { pal().green }, 44.0);
                             }
                             pct_cell(ui, p, food_min);
                         }
@@ -306,7 +306,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 };
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(s(h, "name")).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, type_label(lang, s(h, "animalType"), true), ACCENT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, type_label(lang, s(h, "animalType"), true), pal().accent));
                 });
                 let muted_now = is_muted(hist, s(h, "id"));
                 if button(ui, if muted_now { if fr { "Surveiller à nouveau ce bâtiment" } else { "Monitor this building again" } } else if fr { "Ne plus surveiller (alertes, bandeaux)" } else { "Stop monitoring (alerts, banners)" }).clicked() {
@@ -317,14 +317,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 if clusters.is_empty() {
                     ui.label(muted(if fr { "Aucun animal dans ce bâtiment." } else { "No animal in this building." }));
                 } else {
-                    ui.label(RichText::new(if fr { "GROUPES" } else { "GROUPS" }).size(10.0).color(FAINT).strong());
+                    ui.label(RichText::new(if fr { "GROUPES" } else { "GROUPS" }).size(10.0).color(pal().faint).strong());
                     for c in clusters {
-                        egui::Frame::new().fill(PANEL2).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                        egui::Frame::new().fill(pal().panel2).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let n_c = f(c, "animals") as i64;
                                 ui.label(RichText::new(format!("{} · {} {}", subtype_label(lang, s(c, "subType")), n_c, if fr { if n_c > 1 { "têtes" } else { "tête" } } else { "head" })).size(12.5).strong());
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} € / {}", fmt_int(lang, f(c, "sellPrice")), if fr { "tête" } else { "head" })).size(12.0).strong().color(ACCENT)));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} € / {}", fmt_int(lang, f(c, "sellPrice")), if fr { "tête" } else { "head" })).size(12.0).strong().color(pal().accent)));
                             });
                             let extra = arr(c, "infos").iter().filter(|i| s(i, "title") != "Santé").map(|i| format!("{} {}", s(i, "title").to_lowercase(), s(i, "text"))).collect::<Vec<_>>().join(" · ");
                             ui.label(muted(format!("{} {} {} · {} {:.0} %{}", if fr { "âge" } else { "age" }, f(c, "age") as i64, if fr { "mois" } else { "months" }, if fr { "santé" } else { "health" }, f(c, "health"), if extra.is_empty() { String::new() } else { format!(" · {extra}") })));
@@ -335,11 +335,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 let food = arr(h, "food");
                 if !food.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(if fr { "NOURRITURE" } else { "FOOD" }).size(10.0).color(FAINT).strong());
+                    ui.label(RichText::new(if fr { "NOURRITURE" } else { "FOOD" }).size(10.0).color(pal().faint).strong());
                     // durée restante d'après la baisse observée du stock total de nourriture du bâtiment
                     if let Some(e) = crate::autonomy::from_points(hist.levels.get(&format!("food:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), f(h, "foodTotal")) {
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
-                        ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { ORANGE } else { MUTED }));
+                        ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { pal().orange } else { pal().muted }));
                     }
                     for fd in food {
                         let (v, cap) = (f(fd, "value"), f(fd, "capacity"));
@@ -347,26 +347,26 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             ui.label(RichText::new(s(fd, "title")).size(12.0));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} L", fmt_int(lang, v))).size(12.0).strong()));
                         });
-                        bar(ui, (v / cap.max(1.0)) as f32, if v > 0.0 { ORANGE } else { BORDER }, ui.available_width());
+                        bar(ui, (v / cap.max(1.0)) as f32, if v > 0.0 { pal().orange } else { pal().border }, ui.available_width());
                         ui.add_space(4.0);
                     }
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new(if fr { "STOCKS DU BÂTIMENT" } else { "BUILDING STOCKS" }).size(10.0).color(FAINT).strong());
+                ui.label(RichText::new(if fr { "STOCKS DU BÂTIMENT" } else { "BUILDING STOCKS" }).size(10.0).color(pal().faint).strong());
                 if let Some(stw) = h.get("straw") {
                     let (v, cap) = (f(stw, "level"), f(stw, "capacity"));
-                    kv(ui, if fr { "Paille" } else { "Straw" }, format!("{} / {}", units.qty(lang, "STRAW", v), units.qty(lang, "STRAW", cap)), TEXT);
+                    kv(ui, if fr { "Paille" } else { "Straw" }, format!("{} / {}", units.qty(lang, "STRAW", v), units.qty(lang, "STRAW", cap)), pal().text);
                     if let Some(e) = crate::autonomy::from_points(hist.levels.get(&format!("straw:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), v) {
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
-                        ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { ORANGE } else { MUTED }));
+                        ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { pal().orange } else { pal().muted }));
                     }
-                    bar(ui, (v / cap.max(1.0)) as f32, GREEN, ui.available_width());
+                    bar(ui, (v / cap.max(1.0)) as f32, pal().green, ui.available_width());
                     ui.add_space(4.0);
                 }
                 for o in arr(h, "outputs").iter().filter(|o| f(o, "level") > 0.0) {
                     let (v, cap) = (f(o, "level"), f(o, "capacity"));
-                    kv(ui, s(o, "title"), format!("{} / {}", units.qty(lang, s(o, "fillType"), v), units.qty(lang, s(o, "fillType"), cap)), TEXT);
-                    bar(ui, (v / cap.max(1.0)) as f32, GREEN, ui.available_width());
+                    kv(ui, s(o, "title"), format!("{} / {}", units.qty(lang, s(o, "fillType"), v), units.qty(lang, s(o, "fillType"), cap)), pal().text);
+                    bar(ui, (v / cap.max(1.0)) as f32, pal().green, ui.available_width());
                     ui.add_space(4.0);
                 }
             });

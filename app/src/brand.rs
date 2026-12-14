@@ -39,7 +39,7 @@ pub fn logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 
 /// En-tête de la barre latérale : logo + nom. Repli sur un « A » jaune si l'image ne se décode pas.
 pub fn header(ui: &mut egui::Ui) {
-    use crate::theme::{ACCENT, BG};
+    use crate::theme::pal;
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
         match logo(ui.ctx()) {
@@ -47,8 +47,8 @@ pub fn header(ui: &mut egui::Ui) {
                 ui.painter().image(tex.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
             }
             None => {
-                ui.painter().rect_filled(r, egui::CornerRadius::same(8), ACCENT);
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(16.0), BG);
+                ui.painter().rect_filled(r, egui::CornerRadius::same(8), pal().accent);
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(16.0), pal().bg);
             }
         }
         ui.label(egui::RichText::new("Almanach").size(15.0).strong());
