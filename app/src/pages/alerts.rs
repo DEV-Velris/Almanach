@@ -218,6 +218,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                     ch |= rule_row(ui, if fr { "pH bas (Precision Farming, champ analysé)" } else { "Low pH (Precision Farming, analysed field)" }, &mut r.ph, Some((&mut r.ph_min, 4.5, 8.0, "")));
                     ch |= rule_row(ui, if fr { "Mauvaises herbes vivantes sur plus de" } else { "Live weeds on more than" }, &mut r.weeds, Some((&mut r.weeds_pct, 5.0, 100.0, " %")));
                     ch |= rule_row(ui, if fr { "Nourriture d'un bâtiment sous" } else { "Building food below" }, &mut r.food, Some((&mut r.food_min, 5.0, 90.0, " %")));
+                    ch |= rule_row(ui, if fr { "Eau d'un bâtiment (abreuvoir manuel) sous" } else { "Building water (manual trough) below" }, &mut r.water, Some((&mut r.water_min, 5.0, 90.0, " %")));
                     ch |= rule_row(ui, if fr { "Paille d'un bâtiment sous" } else { "Building straw below" }, &mut r.straw, Some((&mut r.straw_min, 5.0, 90.0, " %")));
                     ch |= rule_row(ui, if fr { "Contrat accepté expirant sous" } else { "Accepted contract expiring within" }, &mut r.contract, Some((&mut r.contract_hours, 1.0, 48.0, " h")));
                     ch |= rule_row(ui, if fr { "Carburant d'une machine sous" } else { "Machine fuel below" }, &mut r.fuel, Some((&mut r.fuel_min, 5.0, 50.0, " %")));

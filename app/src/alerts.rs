@@ -25,7 +25,7 @@ impl Severity {
 #[derive(Clone, Debug)]
 pub struct Alert {
     pub severity: Severity,
-    /// harvest, ph, weeds, food, straw, contract, fuel, silo
+    /// harvest, ph, weeds, food, water, straw, contract, fuel, silo
     pub kind: String,
     /// identifiant stable de l'objet (numéro de champ, id du bâtiment...)
     pub id: String,
@@ -44,7 +44,7 @@ pub fn urgency_cmp(a: &Alert, b: &Alert) -> std::cmp::Ordering {
     fn rank(kind: &str) -> u8 {
         match kind {
             "contract" | "loan" => 0,
-            "food" => 1,
+            "food" | "water" => 1,
             "straw" => 2,
             "fuel" => 3,
             "production" => 4,
@@ -96,7 +96,7 @@ impl Alert {
 pub fn category_of(kind: &str) -> &'static str {
     match kind {
         "harvest" | "ph" | "weeds" | "rain" => "fields",
-        "food" | "straw" => "animals",
+        "food" | "water" | "straw" => "animals",
         "contract" => "contracts",
         "fuel" => "machines",
         "silo" | "bunker" => "storage",
@@ -115,6 +115,7 @@ pub fn title_for(lang: Lang, kind: &str, subject: &str, value: f64) -> String {
         "ph" => format!("{field} {subject} : {} ({})", if fr { "pH bas" } else { "low pH" }, fmt_dec(lang, value, 2)),
         "weeds" => format!("{field} {subject} : {} ({:.0} %)", if fr { "mauvaises herbes" } else { "weeds" }, value),
         "food" => format!("{subject} : {} ({:.0} %)", if fr { "nourriture basse" } else { "food running low" }, value),
+        "water" => format!("{subject} : {} ({:.0} %)", if fr { "eau basse" } else { "water running low" }, value),
         "straw" => format!("{subject} : {} ({:.0} %)", if fr { "paille basse" } else { "straw running low" }, value),
         "contract" => format!("{subject} : {} {:.0} h", if fr { "expire dans" } else { "expires in" }, value),
         "fuel" => format!("{subject} : {} ({:.0} %)", if fr { "carburant bas" } else { "fuel low" }, value),
@@ -364,6 +365,16 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
                 out.push(Alert { severity: if pct < rules.food_min / 2.0 { Severity::Critical } else { Severity::Warn }, kind: "food".into(), id: id.into(), subject: name.into(), value: pct, detail: detail.clone() });
             }
         }
+        // l'eau n'est exportée que pour les bâtiments à cuve (abreuvoir manuel) : pas d'alerte quand l'eau est automatique
+        if let Some(w) = h.get("water") {
+            let cap = f(w, "capacity");
+            if rules.water && cap > 0.0 {
+                let pct = f(w, "level") / cap * 100.0;
+                if pct < rules.water_min {
+                    out.push(Alert { severity: if pct < rules.water_min / 2.0 { Severity::Critical } else { Severity::Warn }, kind: "water".into(), id: id.into(), subject: name.into(), value: pct, detail: detail.clone() });
+                }
+            }
+        }
         if let Some(st) = h.get("straw") {
             let cap = f(st, "capacity");
             if rules.straw && cap > 0.0 {
@@ -577,6 +588,43 @@ pub fn production_alerts(productions: &Value, rules: &Rules, ignored: &[String],
 mod tests {
     use super::*;
 
+    fn husbandries_snapshot(data: serde_json::Value) -> crate::data::Snapshot {
+        let mut snap = crate::data::Snapshot::default();
+        let json = serde_json::json!({"seq": 1, "gameTime": {}, "data": data});
+        snap.sections.insert("husbandries".into(), std::sync::Arc::new(crate::data::parse_section(&json.to_string(), std::time::SystemTime::now()).unwrap()));
+        snap
+    }
+
+    /// Eau d'un enclos à cuve manuelle : sous le seuil = alerte, sous la moitié = critique ; pas d'alerte pour l'eau automatique
+    /// (le mod n'exporte alors pas `water`), un bâtiment vide, une règle coupée, ni un bâtiment ignoré.
+    #[test]
+    fn water_alert_only_for_manual_troughs_with_animals() {
+        let snap = husbandries_snapshot(serde_json::json!([
+            {"id": "p1", "name": "Pâturage", "animals": 102.0, "maxAnimals": 102.0, "water": {"capacity": 15000.0, "level": 0.0}},
+            {"id": "p2", "name": "Enclos moutons", "animals": 20.0, "maxAnimals": 30.0, "water": {"capacity": 6000.0, "level": 900.0}},
+            {"id": "p3", "name": "Enclos plein", "animals": 5.0, "maxAnimals": 30.0, "water": {"capacity": 6000.0, "level": 5000.0}},
+            {"id": "p4", "name": "Parc à veaux vide", "animals": 0.0, "maxAnimals": 20.0, "water": {"capacity": 6000.0, "level": 0.0}},
+            {"id": "p5", "name": "Étable à eau automatique", "animals": 35.0, "maxAnimals": 35.0}
+        ]));
+        let rules = Rules::default();
+        let none = Default::default();
+        let water: Vec<Alert> = compute(&snap, &rules, &[], &none).into_iter().filter(|a| a.kind == "water").collect();
+        assert_eq!(water.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["p1", "p2"]);
+        assert_eq!(water[0].severity, Severity::Critical);
+        assert_eq!(water[1].severity, Severity::Warn);
+        assert_eq!(water[0].category(), "animals");
+        assert_eq!(water[0].title(Lang::Fr), "Pâturage : eau basse (0 %)");
+        assert_eq!(water[1].title(Lang::En), "Enclos moutons : water running low (15 %)");
+        // bâtiment mis de côté (« husb:<id> ») : plus d'alerte pour lui
+        let ignored = ["husb:p1".to_string()];
+        assert_eq!(compute(&snap, &rules, &ignored, &none).iter().filter(|a| a.kind == "water").count(), 1);
+        // règle coupée, ou seuil abaissé sous le niveau de p2 (15 %)
+        let off = Rules { water: false, ..Rules::default() };
+        assert_eq!(compute(&snap, &off, &[], &none).iter().filter(|a| a.kind == "water").count(), 0);
+        let low = Rules { water_min: 10.0, ..Rules::default() };
+        assert_eq!(compute(&snap, &low, &[], &none).iter().filter(|a| a.kind == "water").count(), 1);
+    }
+
     #[test]
     fn rain_alert_needs_ready_fields_and_rain_soon() {
         let mk = |hourly: serde_json::Value, ready: bool| {
@@ -706,6 +754,7 @@ mod tests {
         assert_eq!(title_for(Lang::Fr, "ph", "115", 6.03), "Champ 115 : pH bas (6,03)");
         assert_eq!(title_for(Lang::En, "ph", "115", 6.03), "Field 115 : low pH (6.03)");
         assert_eq!(category_of("straw"), "animals");
+        assert_eq!(category_of("water"), "animals");
         assert_eq!(category_of("production"), "productions");
         assert_eq!(title_for(Lang::Fr, "production", "Usine de biogaz · Fumier", 1.0), "Usine de biogaz · Fumier : arrêtée, entrée manquante");
         assert_eq!(title_for(Lang::En, "production", "Mill · Flour", 2.0), "Mill · Flour : stopped, output full");
@@ -725,6 +774,23 @@ mod tests {
         if let Some(bga) = list(&v["data"]).iter().find(|p| s(p, "id") == "BGA") {
             let ids: Vec<&str> = al.iter().filter(|a| a.id.starts_with("BGA:")).map(|a| a.id.as_str()).collect();
             assert!(!ids.contains(&"BGA:biogasalfalfa") && !ids.contains(&"BGA:biogas"), "{ids:?} {}", bga["name"]);
+        }
+    }
+
+    /// Données réelles : un bâtiment avec animaux dont la cuve d'eau manuelle est sous le seuil doit sortir ; l'eau automatique jamais.
+    #[test]
+    fn real_water_alerts_if_available() {
+        let Some(dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
+        let Ok(text) = std::fs::read_to_string(std::path::Path::new(&dir).join("husbandries.json")) else { return };
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let snap = husbandries_snapshot(v["data"].clone());
+        let al: Vec<Alert> = compute(&snap, &Rules::default(), &[], &Default::default()).into_iter().filter(|a| a.kind == "water").collect();
+        for a in &al {
+            println!("{} | {} | {}", a.key(), a.title(Lang::Fr), a.severity as i32);
+        }
+        for h in list(&v["data"]) {
+            let low_trough = f(h, "animals") > 0.0 && h.get("water").map(|w| f(w, "capacity") > 0.0 && f(w, "level") / f(w, "capacity") * 100.0 < Rules::default().water_min).unwrap_or(false);
+            assert_eq!(al.iter().any(|a| a.id == s(h, "id")), low_trough, "{}", s(h, "name"));
         }
     }
 

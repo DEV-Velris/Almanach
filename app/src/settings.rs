@@ -40,6 +40,9 @@ pub struct Rules {
     pub food_min: f64,
     pub straw: bool,
     pub straw_min: f64,
+    /// eau d'un bâtiment sans abreuvoir automatique (cuve à remplir à la main) sous ce pourcentage de la capacité
+    pub water: bool,
+    pub water_min: f64,
     pub contract: bool,
     pub contract_hours: f64,
     pub fuel: bool,
@@ -79,6 +82,8 @@ impl Default for Rules {
             food_min: 30.0,
             straw: true,
             straw_min: 20.0,
+            water: true,
+            water_min: 20.0,
             contract: true,
             contract_hours: 12.0,
             fuel: false,

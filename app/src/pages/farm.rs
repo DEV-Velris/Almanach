@@ -151,6 +151,7 @@ fn alert_tag(lang: Lang, key: &str) -> (&'static str, Color32) {
         "ph" => ("pH", pal().orange),
         "weeds" => (if fr { "Herbes" } else { "Weeds" }, pal().orange),
         "food" => (if fr { "Nourriture" } else { "Food" }, pal().orange),
+        "water" => (if fr { "Eau" } else { "Water" }, pal().orange),
         "straw" => (if fr { "Paille" } else { "Straw" }, pal().orange),
         "silo" => (if fr { "Silo" } else { "Silo" }, pal().orange),
         "production" => (if fr { "Production" } else { "Production" }, pal().orange),

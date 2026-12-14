@@ -35,7 +35,7 @@ pub struct HistoryView {
     pub game_day: i64,
     /// alertes en sourdine
     pub snoozed: Vec<Snoozed>,
-    /// niveaux des stocks d'usine (`in:<site>:<produit>`) et de nourriture / paille (`food:<id>`, `straw:<id>`) sur 10 jours : (heure de jeu, niveau)
+    /// niveaux des stocks d'usine (`in:<site>:<produit>`) et de nourriture / paille / eau (`food:<id>`, `straw:<id>`, `water:<id>`) sur 10 jours : (heure de jeu, niveau)
     pub levels: std::collections::HashMap<String, Vec<(f64, f64)>>,
     /// (heure de jeu absolue = jour*24+heure, argent)
     pub money: Vec<(f64, f64)>,

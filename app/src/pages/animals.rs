@@ -28,6 +28,7 @@ pub enum Col {
     Productivity,
     Food,
     Straw,
+    Water,
 }
 
 pub struct AnimalsState {
@@ -129,14 +130,24 @@ pub fn food_pct(h: &Value) -> Option<f64> {
     }
 }
 
-pub fn straw_pct(h: &Value) -> Option<f64> {
-    let st = h.get("straw")?;
+/// Niveau (en %) d'un stock du bâtiment exporté sous la forme `{level, capacity}` ; `None` s'il n'existe pas.
+fn stock_pct(h: &Value, key: &str) -> Option<f64> {
+    let st = h.get(key)?;
     let cap = f(st, "capacity");
     if cap > 0.0 {
         Some(f(st, "level") / cap * 100.0)
     } else {
         None
     }
+}
+
+pub fn straw_pct(h: &Value) -> Option<f64> {
+    stock_pct(h, "straw")
+}
+
+/// Eau d'une cuve à remplir à la main ; `None` quand le bâtiment a un abreuvoir automatique (le mod n'exporte alors rien).
+pub fn water_pct(h: &Value) -> Option<f64> {
+    stock_pct(h, "water")
 }
 
 fn pct_cell(ui: &mut egui::Ui, v: Option<f64>, low: f64) {
@@ -159,6 +170,7 @@ fn sort_cmp(a: &Value, b: &Value, col: Col) -> std::cmp::Ordering {
             Col::Productivity => v.get("productivity").and_then(Value::as_f64).unwrap_or(-1.0),
             Col::Food => food_pct(v).unwrap_or(-1.0),
             Col::Straw => straw_pct(v).unwrap_or(-1.0),
+            Col::Water => water_pct(v).unwrap_or(-1.0),
             Col::Name => 0.0,
         }
     };
@@ -237,8 +249,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     (Col::Productivity, if fr { "Product." } else { "Product." }),
                     (Col::Food, if fr { "Nourriture" } else { "Food" }),
                     (Col::Straw, if fr { "Paille" } else { "Straw" }),
+                    (Col::Water, if fr { "Eau" } else { "Water" }),
                 ];
-                let widths = col_widths(ui.available_width(), &[3.0, 2.0, 1.0, 1.1, 1.4, 1.0]);
+                let widths = col_widths(ui.available_width(), &[3.0, 2.0, 1.0, 1.1, 1.4, 1.0, 1.0]);
                 table_header(ui, &widths, |i, ui| {
                     let (col, name) = heads[i];
                     let state = if st.sort == col { Some(st.asc) } else { None };
@@ -289,7 +302,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             }
                             pct_cell(ui, p, food_min);
                         }
-                        _ => pct_cell(ui, straw_pct(h), settings.rules.straw_min),
+                        5 => pct_cell(ui, straw_pct(h), settings.rules.straw_min),
+                        _ => pct_cell(ui, water_pct(h), settings.rules.water_min),
                     });
                     if resp.clicked() {
                         st.selected = Some(id.to_string());
@@ -363,6 +377,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     bar(ui, (v / cap.max(1.0)) as f32, pal().green, ui.available_width());
                     ui.add_space(4.0);
                 }
+                if let Some(w) = h.get("water") {
+                    let (v, cap) = (f(w, "level"), f(w, "capacity"));
+                    kv(ui, if fr { "Eau (cuve manuelle)" } else { "Water (manual trough)" }, format!("{} / {}", units.liters(lang, v), units.liters(lang, cap)), if water_pct(h).map(|p| p < settings.rules.water_min).unwrap_or(false) { pal().orange } else { pal().text });
+                    if let Some(e) = crate::autonomy::from_points(hist.levels.get(&format!("water:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), v) {
+                        let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
+                        ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { pal().orange } else { pal().muted }));
+                    }
+                    bar(ui, (v / cap.max(1.0)) as f32, pal().blue, ui.available_width());
+                    ui.add_space(4.0);
+                }
                 for o in arr(h, "outputs").iter().filter(|o| f(o, "level") > 0.0) {
                     let (v, cap) = (f(o, "level"), f(o, "capacity"));
                     kv(ui, s(o, "title"), format!("{} / {}", units.qty(lang, s(o, "fillType"), v), units.qty(lang, s(o, "fillType"), cap)), pal().text);
@@ -392,5 +416,10 @@ mod tests {
         assert!((food_pct(&h).unwrap() - 20.0).abs() < 1e-9);
         assert!((straw_pct(&h).unwrap() - 75.0).abs() < 1e-9);
         assert!(food_pct(&json!({})).is_none());
+        // eau : cuve à remplir à la main (niveau en %) ; abreuvoir automatique = rien d'exporté
+        let w = json!({"water": {"capacity": 15000.0, "level": 3000.0}});
+        assert!((water_pct(&w).unwrap() - 20.0).abs() < 1e-9);
+        assert!(water_pct(&h).is_none());
+        assert!(water_pct(&json!({"water": {"capacity": 0.0, "level": 0.0}})).is_none());
     }
 }
