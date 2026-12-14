@@ -13,13 +13,13 @@ use serde_json::Value;
 pub fn weather(lang: Lang, ty: &str) -> (&'static str, &'static str, Color32) {
     let fr = lang == Lang::Fr;
     match ty {
-        "SUN" => (if fr { "Soleil" } else { "Sunny" }, icons::SUN, ACCENT),
-        "PARTIALLY_CLOUDY" => (if fr { "Éclaircies" } else { "Partly cloudy" }, icons::CLOUD_SUN, ACCENT),
-        "CLOUDY" => (if fr { "Nuageux" } else { "Cloudy" }, icons::CLOUD, MUTED),
-        "RAIN" => (if fr { "Pluie" } else { "Rain" }, icons::RAIN, BLUE),
-        "SNOW" => (if fr { "Neige" } else { "Snow" }, icons::SNOW, TEXT),
-        "FOG" => (if fr { "Brouillard" } else { "Fog" }, icons::FOG, MUTED),
-        _ => ("—", icons::CLOUD, MUTED),
+        "SUN" => (if fr { "Soleil" } else { "Sunny" }, icons::SUN, pal().accent),
+        "PARTIALLY_CLOUDY" => (if fr { "Éclaircies" } else { "Partly cloudy" }, icons::CLOUD_SUN, pal().accent),
+        "CLOUDY" => (if fr { "Nuageux" } else { "Cloudy" }, icons::CLOUD, pal().muted),
+        "RAIN" => (if fr { "Pluie" } else { "Rain" }, icons::RAIN, pal().blue),
+        "SNOW" => (if fr { "Neige" } else { "Snow" }, icons::SNOW, pal().text),
+        "FOG" => (if fr { "Brouillard" } else { "Fog" }, icons::FOG, pal().muted),
+        _ => ("—", icons::CLOUD, pal().muted),
     }
 }
 
@@ -59,22 +59,22 @@ pub fn outlook_lines(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
     };
     if o.wet_now {
         match o.dry_at {
-            Some((n, h)) => line(ui, if fr { format!("Pluie jusqu'à {} ({})", clock(h), in_hours(lang, n)) } else { format!("Rain until {} ({})", clock(h), in_hours(lang, n)) }, BLUE),
-            None => line(ui, if fr { format!("Pluie pendant au moins {} h", o.span) } else { format!("Rain for at least {} h", o.span) }, BLUE),
+            Some((n, h)) => line(ui, if fr { format!("Pluie jusqu'à {} ({})", clock(h), in_hours(lang, n)) } else { format!("Rain until {} ({})", clock(h), in_hours(lang, n)) }, pal().blue),
+            None => line(ui, if fr { format!("Pluie pendant au moins {} h", o.span) } else { format!("Rain for at least {} h", o.span) }, pal().blue),
         }
     } else {
         match (o.rain_at, o.rain_len) {
             (Some((n, h)), len) => {
                 let l = len.unwrap_or(1);
-                line(ui, if fr { format!("Prochaine pluie à {} ({}){}", clock(h), in_hours(lang, n), if l > 1 { format!(", pendant {l} h") } else { String::new() }) } else { format!("Next rain at {} ({}){}", clock(h), in_hours(lang, n), if l > 1 { format!(", for {l} h") } else { String::new() }) }, BLUE);
+                line(ui, if fr { format!("Prochaine pluie à {} ({}){}", clock(h), in_hours(lang, n), if l > 1 { format!(", pendant {l} h") } else { String::new() }) } else { format!("Next rain at {} ({}){}", clock(h), in_hours(lang, n), if l > 1 { format!(", for {l} h") } else { String::new() }) }, pal().blue);
             }
-            _ => line(ui, if fr { format!("Aucune pluie annoncée sur {} h", o.span) } else { format!("No rain announced for {} h", o.span) }, GREEN),
+            _ => line(ui, if fr { format!("Aucune pluie annoncée sur {} h", o.span) } else { format!("No rain announced for {} h", o.span) }, pal().green),
         }
     }
     if !o.sunny_now {
         match o.sun_at {
-            Some((n, h)) => line(ui, if fr { format!("Retour du beau temps à {} ({})", clock(h), in_hours(lang, n)) } else { format!("Fair weather back at {} ({})", clock(h), in_hours(lang, n)) }, ACCENT),
-            None => line(ui, if fr { format!("Pas de beau temps annoncé sur {} h", o.span) } else { format!("No fair weather announced for {} h", o.span) }, MUTED),
+            Some((n, h)) => line(ui, if fr { format!("Retour du beau temps à {} ({})", clock(h), in_hours(lang, n)) } else { format!("Fair weather back at {} ({})", clock(h), in_hours(lang, n)) }, pal().accent),
+            None => line(ui, if fr { format!("Pas de beau temps annoncé sur {} h", o.span) } else { format!("No fair weather announced for {} h", o.span) }, pal().muted),
         }
     }
 
@@ -103,7 +103,7 @@ fn hourly_outlook(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
         let r = egui::Rect::from_min_size(egui::pos2(bar.min.x + seg * i as f32, bar.min.y), egui::vec2(seg - 1.0, bar.height()));
         ui.painter().rect_filled(r, CornerRadius::same(2), col);
         if sl.hour % 6 == 0 || i == 0 {
-            ui.painter().text(egui::pos2(r.min.x, bar.max.y + 3.0), egui::Align2::LEFT_TOP, clock(sl.hour), egui::FontId::proportional(10.0), MUTED);
+            ui.painter().text(egui::pos2(r.min.x, bar.max.y + 3.0), egui::Align2::LEFT_TOP, clock(sl.hour), egui::FontId::proportional(10.0), pal().muted);
         }
     }
     if let Some(pos) = resp.hover_pos() {
@@ -147,27 +147,28 @@ fn machines_in_use(snap: &Snapshot) -> Vec<&Value> {
 fn alert_tag(lang: Lang, key: &str) -> (&'static str, Color32) {
     let fr = lang == Lang::Fr;
     match key.split(':').next().unwrap_or("") {
-        "harvest" => (if fr { "Prêt" } else { "Ready" }, GREEN),
-        "ph" => ("pH", ORANGE),
-        "weeds" => (if fr { "Herbes" } else { "Weeds" }, ORANGE),
-        "food" => (if fr { "Nourriture" } else { "Food" }, ORANGE),
-        "straw" => (if fr { "Paille" } else { "Straw" }, ORANGE),
-        "silo" => (if fr { "Silo" } else { "Silo" }, ORANGE),
-        "production" => (if fr { "Production" } else { "Production" }, ORANGE),
-        "loan" => (if fr { "Prêt" } else { "Loan" }, RED),
-        "demand" => (if fr { "Demande" } else { "Demand" }, ACCENT),
-        "bunker" => (if fr { "Silo prêt" } else { "Silo ready" }, GREEN),
-        "rain" => (if fr { "Pluie" } else { "Rain" }, BLUE),
-        "prodin" => (if fr { "Stock usine" } else { "Factory stock" }, ORANGE),
-        "prodout" => (if fr { "Sortie usine" } else { "Factory output" }, ORANGE),
-        "contract" => (if fr { "Contrat" } else { "Contract" }, ACCENT),
-        "fuel" => (if fr { "Carburant" } else { "Fuel" }, ORANGE),
-        _ => ("", MUTED),
+        "harvest" => (if fr { "Prêt" } else { "Ready" }, pal().green),
+        "ph" => ("pH", pal().orange),
+        "weeds" => (if fr { "Herbes" } else { "Weeds" }, pal().orange),
+        "food" => (if fr { "Nourriture" } else { "Food" }, pal().orange),
+        "water" => (if fr { "Eau" } else { "Water" }, pal().orange),
+        "straw" => (if fr { "Paille" } else { "Straw" }, pal().orange),
+        "silo" => (if fr { "Silo" } else { "Silo" }, pal().orange),
+        "production" => (if fr { "Production" } else { "Production" }, pal().orange),
+        "loan" => (if fr { "Prêt" } else { "Loan" }, pal().red),
+        "demand" => (if fr { "Demande" } else { "Demand" }, pal().accent),
+        "bunker" => (if fr { "Silo prêt" } else { "Silo ready" }, pal().green),
+        "rain" => (if fr { "Pluie" } else { "Rain" }, pal().blue),
+        "prodin" => (if fr { "Stock usine" } else { "Factory stock" }, pal().orange),
+        "prodout" => (if fr { "Sortie usine" } else { "Factory output" }, pal().orange),
+        "contract" => (if fr { "Contrat" } else { "Contract" }, pal().accent),
+        "fuel" => (if fr { "Carburant" } else { "Fuel" }, pal().orange),
+        _ => ("", pal().muted),
     }
 }
 
 fn money_chart(ui: &mut egui::Ui, lang: Lang, hist: &HistoryView) {
-    crate::chart::line_chart(ui, lang, &hist.money, 190.0, ACCENT, &|v| format!("{} €", fmt_int(lang, v)));
+    crate::chart::line_chart(ui, lang, &hist.money, 190.0, pal().accent, &|v| format!("{} €", fmt_int(lang, v)));
 }
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hist: &HistoryView, money_start: Option<f64>) -> Option<String> {
@@ -181,11 +182,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
         0 => {
             let delta = money_start.map(|m| money - m).unwrap_or(0.0);
-            let (txt, col) = if delta >= 0.0 { (format!("+{} € {}", fmt_int(lang, delta), t(lang, "kpi.since_open")), GREEN) } else { (format!("{} € {}", fmt_int(lang, delta), t(lang, "kpi.since_open")), RED) };
-            kpi(ui, t(lang, "kpi.money"), &format!("{} €", fmt_int(lang, money)), &txt, col, TEXT);
+            let (txt, col) = if delta >= 0.0 { (format!("+{} € {}", fmt_int(lang, delta), t(lang, "kpi.since_open")), pal().green) } else { (format!("{} € {}", fmt_int(lang, delta), t(lang, "kpi.since_open")), pal().red) };
+            kpi(ui, t(lang, "kpi.money"), &format!("{} €", fmt_int(lang, money)), &txt, col, pal().text);
         }
-        1 => kpi(ui, t(lang, "kpi.loan"), &format!("{} €", fmt_int(lang, f(farm, "loan"))), &format!("{} {} €", t(lang, "kpi.loan_max"), fmt_int(lang, f(farm, "loanMax"))), MUTED, TEXT),
-        2 => kpi(ui, t(lang, "kpi.area"), &format!("{} ha", fmt_dec(lang, f(counts, "areaHa"), 1)), &format!("{} {} · {} {}", f(counts, "fieldsOwned") as i64, t(lang, "kpi.fields"), f(counts, "farmlandsOwned") as i64, t(lang, "kpi.parcels")), MUTED, TEXT),
+        1 => kpi(ui, t(lang, "kpi.loan"), &format!("{} €", fmt_int(lang, f(farm, "loan"))), &format!("{} {} €", t(lang, "kpi.loan_max"), fmt_int(lang, f(farm, "loanMax"))), pal().muted, pal().text),
+        2 => kpi(ui, t(lang, "kpi.area"), &format!("{} ha", fmt_dec(lang, f(counts, "areaHa"), 1)), &format!("{} {} · {} {}", f(counts, "fieldsOwned") as i64, t(lang, "kpi.fields"), f(counts, "farmlandsOwned") as i64, t(lang, "kpi.parcels")), pal().muted, pal().text),
         _ => {
             // entretien réel prélevé par le jeu : dernière entrée de l'historique (mois écoulé), pas la somme
             // des « frais journaliers » des bâtiments (c'est le montant d'UN MOIS du jeu, pas d'un jour)
@@ -211,7 +212,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                     format!("{} {}", with_upkeep, if fr { "bâtiments avec entretien" } else { "buildings with upkeep" }),
                 ),
             };
-            kpi(ui, t(lang, "kpi.upkeep"), &value, &sub, ORANGE, TEXT)
+            kpi(ui, t(lang, "kpi.upkeep"), &value, &sub, pal().orange, pal().text)
         }
     });
     ui.add_space(16.0);
@@ -272,7 +273,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                         ui.label(RichText::new(t(lang, "watch.title")).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !alerts.is_empty() {
-                                tag(ui, &alerts.len().to_string(), ACCENT);
+                                tag(ui, &alerts.len().to_string(), pal().accent);
                             }
                         });
                     });
@@ -283,9 +284,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                     for a in alerts.iter().take(6) {
                         ui.horizontal(|ui| {
                             dot(ui, match a.severity {
-                                Severity::Critical => RED,
-                                Severity::Warn => ORANGE,
-                                Severity::Info => GREEN,
+                                Severity::Critical => pal().red,
+                                Severity::Warn => pal().orange,
+                                Severity::Info => pal().green,
                             });
                             ui.label(RichText::new(a.title(lang)).size(12.5));
                             let (tg, tc) = alert_tag(lang, &a.key());
@@ -302,7 +303,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(t(lang, "contracts.title")).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            tag(ui, &format!("{} {}", mine.len(), t(lang, "contracts.accepted")), BLUE);
+                            tag(ui, &format!("{} {}", mine.len(), t(lang, "contracts.accepted")), pal().blue);
                         });
                     });
                     ui.add_space(6.0);
@@ -313,21 +314,21 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(format!("{} · {} {}", s(c, "title"), t(lang, "field"), f(c, "field") as i64)).size(12.5));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(ACCENT).strong());
+                                ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
                             });
                         });
                         ui.horizontal(|ui| {
                             let costs = f(c, "vehicleCosts");
                             if costs > 0.0 {
-                                tag(ui, &format!("{} −{} €", t(lang, "contracts.rental"), fmt_int(lang, costs)), ORANGE);
+                                tag(ui, &format!("{} −{} €", t(lang, "contracts.rental"), fmt_int(lang, costs)), pal().orange);
                             } else {
-                                tag(ui, t(lang, "contracts.no_rental"), MUTED);
+                                tag(ui, t(lang, "contracts.no_rental"), pal().muted);
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(muted(format!("{:.0} % · {:.0} h {}", f(c, "completion"), (f(c, "minutesLeft") / 60.0).ceil(), t(lang, "contracts.left"))));
                             });
                         });
-                        bar(ui, (f(c, "completion") / 100.0) as f32, ACCENT, ui.available_width());
+                        bar(ui, (f(c, "completion") / 100.0) as f32, pal().accent, ui.available_width());
                         ui.add_space(8.0);
                     }
                 }
@@ -336,7 +337,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                         ui.label(RichText::new(t(lang, "machines.title")).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !machines.is_empty() {
-                                tag(ui, &machines.len().to_string(), GREEN);
+                                tag(ui, &machines.len().to_string(), pal().green);
                             }
                         });
                     });
@@ -352,11 +353,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                             ui.label(RichText::new(s(v, "name")).size(12.5));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if b(v, "ai") {
-                                    tag(ui, t(lang, "machines.ai"), BLUE);
+                                    tag(ui, t(lang, "machines.ai"), pal().blue);
                                 } else if b(v, "entered") {
-                                    tag(ui, t(lang, "machines.driven"), GREEN);
+                                    tag(ui, t(lang, "machines.driven"), pal().green);
                                 } else {
-                                    tag(ui, t(lang, "machines.engine"), MUTED);
+                                    tag(ui, t(lang, "machines.engine"), pal().muted);
                                 }
                             });
                         });
@@ -386,7 +387,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                                     ui.vertical(|ui| {
                                         ui.set_width(w);
                                         ui.label(muted(format!("{} {:.0} %", label, frac * 100.0)));
-                                        bar(ui, *frac, if *frac < 0.25 { ORANGE } else { GREEN }, w);
+                                        bar(ui, *frac, if *frac < 0.25 { pal().orange } else { pal().green }, w);
                                     });
                                 }
                             });
@@ -395,7 +396,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                         let rect = block.response.rect.expand2(egui::vec2(6.0, 3.0));
                         let resp = ui.interact(rect, egui::Id::new(("farm_machine", s(v, "id"))), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.hovered() {
-                            ui.painter().set(bg, egui::Shape::rect_filled(rect, 6.0, PANEL2));
+                            ui.painter().set(bg, egui::Shape::rect_filled(rect, 6.0, pal().panel2));
                         }
                         if resp.clicked() {
                             open_vehicle = Some(s(v, "id").to_string());

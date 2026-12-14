@@ -114,14 +114,14 @@ pub fn great_demands(snap: &Snapshot) -> Vec<Demand> {
 fn demand_banner(ui: &mut egui::Ui, lang: Lang, units: &Units, demands: &[Demand]) {
     let fr = lang == Lang::Fr;
     egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(0xF0, 0xC4, 0x3C, 28))
-        .stroke(egui::Stroke::new(1.0, ACCENT))
+        .fill(alpha(pal().accent, 28))
+        .stroke(egui::Stroke::new(1.0, pal().accent))
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                tag(ui, if fr { "Grande demande" } else { "Great demand" }, ACCENT);
+                tag(ui, if fr { "Grande demande" } else { "Great demand" }, pal().accent);
                 ui.label(muted(if fr { "Un acheteur paie plus cher pour un temps limité." } else { "A buyer pays more for a limited time." }));
             });
             ui.add_space(4.0);
@@ -129,7 +129,7 @@ fn demand_banner(ui: &mut egui::Ui, lang: Lang, units: &Units, demands: &[Demand
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&d.title).strong());
                     ui.label(muted(format!("{} {}", if fr { "chez" } else { "at" }, d.station)));
-                    ui.label(RichText::new(units.price(lang, &d.fill, d.price)).strong().color(GREEN));
+                    ui.label(RichText::new(units.price(lang, &d.fill, d.price)).strong().color(pal().green));
                     if let Some(m) = d.multiplier {
                         ui.label(muted(format!("(×{})", fmt_dec(lang, m, 2))));
                     }
@@ -137,7 +137,7 @@ fn demand_banner(ui: &mut egui::Ui, lang: Lang, units: &Units, demands: &[Demand
                         ui.label(muted(format!("· {} {} h", if fr { "dure" } else { "lasts" }, fmt_int(lang, h))));
                     }
                     if d.stock > 0.0 {
-                        ui.label(RichText::new(format!("· {} {}", if fr { "en stock :" } else { "in stock:" }, units.qty(lang, &d.fill, d.stock))).color(ACCENT));
+                        ui.label(RichText::new(format!("· {} {}", if fr { "en stock :" } else { "in stock:" }, units.qty(lang, &d.fill, d.stock))).color(pal().accent));
                     } else {
                         ui.label(muted(if fr { "· rien en stock" } else { "· none in stock" }));
                     }
@@ -153,10 +153,10 @@ fn demand_banner(ui: &mut egui::Ui, lang: Lang, units: &Units, demands: &[Demand
 fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
     let fr = lang == Lang::Fr;
     match t {
-        Trend::Demand => tag(ui, if fr { "Grande demande" } else { "Great demand" }, ACCENT),
-        Trend::Climbing => tag(ui, if fr { "Hausse" } else { "Rising" }, GREEN),
-        Trend::Falling => tag(ui, if fr { "Baisse" } else { "Falling" }, RED),
-        Trend::Stable => tag(ui, "Stable", MUTED),
+        Trend::Demand => tag(ui, if fr { "Grande demande" } else { "Great demand" }, pal().accent),
+        Trend::Climbing => tag(ui, if fr { "Hausse" } else { "Rising" }, pal().green),
+        Trend::Falling => tag(ui, if fr { "Baisse" } else { "Falling" }, pal().red),
+        Trend::Stable => tag(ui, "Stable", pal().muted),
         Trend::None => {
             ui.label(muted("—"));
         }
@@ -224,10 +224,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     ui.label(muted(format!("{} {} · {} {}{}", stations.len(), if fr { "points de vente" } else { "selling points" }, all.len(), if fr { "produits cotés" } else { "listed products" }, if mult > 0.0 { format!(" · {} ×{}", if fr { "difficulté économique" } else { "economic difficulty" }, fmt_dec(lang, mult, 1)) } else { String::new() })));
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Points de vente" } else { "Selling points" }, &stations.len().to_string(), "", MUTED, TEXT),
-        1 => kpi(ui, if fr { "Prix en hausse" } else { "Rising prices" }, &up.to_string(), if fr { "produit × acheteur" } else { "product × buyer" }, GREEN, TEXT),
-        2 => kpi(ui, if fr { "Prix en baisse" } else { "Falling prices" }, &down.to_string(), if fr { "produit × acheteur" } else { "product × buyer" }, RED, TEXT),
-        _ => kpi(ui, if fr { "Stock à bon prix" } else { "Stock at a good price" }, &format!("{} {}", good.len(), if fr { "produits" } else { "products" }), if fr { "en hausse ou saison favorable" } else { "rising or favourable season" }, ACCENT, TEXT),
+        0 => kpi(ui, if fr { "Points de vente" } else { "Selling points" }, &stations.len().to_string(), "", pal().muted, pal().text),
+        1 => kpi(ui, if fr { "Prix en hausse" } else { "Rising prices" }, &up.to_string(), if fr { "produit × acheteur" } else { "product × buyer" }, pal().green, pal().text),
+        2 => kpi(ui, if fr { "Prix en baisse" } else { "Falling prices" }, &down.to_string(), if fr { "produit × acheteur" } else { "product × buyer" }, pal().red, pal().text),
+        _ => kpi(ui, if fr { "Stock à bon prix" } else { "Stock at a good price" }, &format!("{} {}", good.len(), if fr { "produits" } else { "products" }), if fr { "en hausse ou saison favorable" } else { "rising or favourable season" }, pal().accent, pal().text),
     });
     ui.add_space(16.0);
 
@@ -237,7 +237,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     let mut chip = |ui: &mut egui::Ui, f: Filter, label: &str| {
-                        if ui.selectable_label(st.filter == f, label).clicked() {
+                        if chip(ui, st.filter == f, &label).clicked() {
                             st.filter = f;
                             st.page = 0;
                         }
@@ -296,7 +296,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let sel = st.selected.as_deref() == Some(r.fill);
                     let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match i {
                         0 => cell_text(ui, RichText::new(r.title).size(12.5).strong()),
-                        1 => cell_text(ui, RichText::new(units.price(lang, r.fill, r.best)).size(12.0).color(ACCENT)),
+                        1 => cell_text(ui, RichText::new(units.price(lang, r.fill, r.best)).size(12.0).color(pal().accent)),
                         2 => cell_text(ui, RichText::new(r.buyer).size(12.0)),
                         3 => trend_tag(ui, lang, r.trend),
                         _ => season_bars(ui, r.season, period),
@@ -310,13 +310,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.label(muted(if pages > 1 { format!("{}–{} {} {}", st.page * per_page + 1, ((st.page + 1) * per_page).min(shown.len()), if fr { "sur" } else { "of" }, shown.len()) } else { format!("{} {}", shown.len(), if fr { "produits" } else { "products" }) }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let nxt = egui::Button::new(RichText::new(crate::icons::CHEV_RIGHT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page + 1 < pages, nxt).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
                                 st.page += 1;
                             }
                             ui.label(muted(format!("{} / {}", st.page + 1, pages)));
-                            let prv = egui::Button::new(RichText::new(crate::icons::CHEV_LEFT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page > 0, prv).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_LEFT, st.page > 0).clicked() {
                                 st.page -= 1;
                             }
                         });
@@ -335,21 +333,21 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.label(RichText::new(r.title).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| trend_tag(ui, lang, r.trend));
                 });
-                ui.label(RichText::new(units.price(lang, r.fill, r.best)).size(22.0).strong().color(ACCENT));
+                ui.label(RichText::new(units.price(lang, r.fill, r.best)).size(22.0).strong().color(pal().accent));
                 let cur = season_factor(r.season, period);
                 ui.label(muted(format!("{} {} · {} ×{} · {} {}", if fr { "base" } else { "base" }, units.price(lang, r.fill, r.base), if fr { "saison" } else { "season" }, fmt_dec(lang, cur, 2), if fr { "meilleur acheteur" } else { "best buyer" }, r.buyer)));
                 ui.add_space(8.0);
                 // courbe du meilleur prix mesuré (un point par heure de jeu, enregistré localement par sauvegarde), dans l'unité affichée
-                ui.label(RichText::new(if fr { "PRIX — 30 DERNIERS JOURS" } else { "PRICE — LAST 30 DAYS" }).size(10.0).color(FAINT).strong());
+                ui.label(RichText::new(if fr { "PRIX — 30 DERNIERS JOURS" } else { "PRICE — LAST 30 DAYS" }).size(10.0).color(pal().faint).strong());
                 let series: Vec<(f64, f64)> = hist.prices.get(r.fill).map(|v| v.iter().map(|(h, p)| (*h, units.price_value(r.fill, *p))).collect()).unwrap_or_default();
                 let fill_name = r.fill.to_string();
-                crate::chart::line_chart(ui, lang, &series, 90.0, ACCENT, &|v| {
+                crate::chart::line_chart(ui, lang, &series, 90.0, pal().accent, &|v| {
                     let unit = units.price(lang, &fill_name, 0.0);
                     let suffix = unit.split_once(' ').map(|x| x.1.to_string()).unwrap_or_default();
                     format!("{} {}", fmt_int(lang, v), suffix)
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new(if fr { "FACTEUR SAISONNIER PAR MOIS" } else { "SEASONAL FACTOR PER MONTH" }).size(10.0).color(FAINT).strong());
+                ui.label(RichText::new(if fr { "FACTEUR SAISONNIER PAR MOIS" } else { "SEASONAL FACTOR PER MONTH" }).size(10.0).color(pal().faint).strong());
                 season_chart(ui, r.season, period, 90.0);
                 if let Some((bp, bf)) = best_period(r.season) {
                     ui.label(muted(format!("{} {} · {} ×{} — {} {} · ×{}", if fr { "mois actuel" } else { "current month" }, period, if fr { "meilleur" } else { "best" }, fmt_dec(lang, bf, 2), if fr { "mois" } else { "month" }, bp, fmt_dec(lang, cur, 2))));
@@ -359,9 +357,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         let now = owned * r.best;
                         let later = now / cur * bf;
                         let diff = later - now;
-                        egui::Frame::new().fill(Color32::from_rgba_unmultiplied(240, 196, 60, 30)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                        egui::Frame::new().fill(alpha(pal().accent, 30)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(if fr { "Attendre ou vendre ?" } else { "Wait or sell?" }).strong().color(ACCENT).size(12.5));
+                            ui.label(RichText::new(if fr { "Attendre ou vendre ?" } else { "Wait or sell?" }).strong().color(pal().accent).size(12.5));
                             let (word_now, word_later) = (if fr { "valent" } else { "are worth" }, if fr { "Au mois" } else { "At month" });
                             ui.label(RichText::new(format!("{} {} {} {} € {}. {} {} : ≈ {} € ({}{} €).", if fr { "Vos" } else { "Your" }, units.qty(lang, r.fill, owned), word_now, fmt_int(lang, now), if fr { "aujourd'hui" } else { "today" }, word_later, bp, fmt_int(lang, later), if diff >= 0.0 { "+" } else { "" }, fmt_int(lang, diff))).size(11.5));
                             ui.label(muted(if fr { "Estimation : le prix évolue seul selon le facteur saisonnier ; les tendances du marché ne sont pas prévues." } else { "Estimate: only the seasonal factor is applied; market trends are not forecast." }));
@@ -369,7 +367,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     }
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new(if fr { "ACHETEURS" } else { "BUYERS" }).size(10.0).color(FAINT).strong());
+                ui.label(RichText::new(if fr { "ACHETEURS" } else { "BUYERS" }).size(10.0).color(pal().faint).strong());
                 let mut buyers: Vec<(&str, f64, Trend)> = stations.iter().filter_map(|stn| arr(stn, "fillTypes").iter().find(|ft| s(ft, "fillType") == r.fill).map(|ft| (s(stn, "name"), f(ft, "price"), trend_of(s(ft, "trend"))))).collect();
                 buyers.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                 for (name, price, tr) in buyers.iter().take(12) {
@@ -396,7 +394,7 @@ fn season_bars(ui: &mut egui::Ui, season: &[Value], period: i64) {
     for (i, v) in season.iter().enumerate() {
         let h = (v.as_f64().unwrap_or(0.0) / max) as f32 * rect.height();
         let x = rect.left() + i as f32 * 7.0;
-        let col = if i as i64 + 1 == period { ACCENT } else if i as i64 + 1 == best { GREEN } else { BORDER };
+        let col = if i as i64 + 1 == period { pal().accent } else if i as i64 + 1 == best { pal().green } else { pal().border };
         ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x, rect.bottom() - h), egui::pos2(x + 5.0, rect.bottom())), 1.0, col);
     }
 }
@@ -414,9 +412,9 @@ fn season_chart(ui: &mut egui::Ui, season: &[Value], period: i64, height: f32) {
         let frac = if hi > lo { ((v.as_f64().unwrap_or(lo) - lo) / (hi - lo)) as f32 } else { 0.5 };
         let h = 8.0 + frac * (height - 8.0);
         let x = rect.left() + i as f32 * w;
-        let col = if i as i64 + 1 == period { ACCENT } else if i as i64 + 1 == best { GREEN } else { BORDER };
+        let col = if i as i64 + 1 == period { pal().accent } else if i as i64 + 1 == best { pal().green } else { pal().border };
         ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x + 2.0, rect.top() + height - h), egui::pos2(x + w - 2.0, rect.top() + height)), 3.0, col);
-        ui.painter().text(egui::pos2(x + w / 2.0, rect.bottom() - 6.0), egui::Align2::CENTER_CENTER, (i + 1).to_string(), egui::FontId::proportional(10.0), if i as i64 + 1 == period { ACCENT } else { FAINT });
+        ui.painter().text(egui::pos2(x + w / 2.0, rect.bottom() - 6.0), egui::Align2::CENTER_CENTER, (i + 1).to_string(), egui::FontId::proportional(10.0), if i as i64 + 1 == period { pal().accent } else { pal().faint });
     }
 }
 

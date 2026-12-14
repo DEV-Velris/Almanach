@@ -12,7 +12,7 @@
 local modName = g_currentModName or "FS25_Almanach"
 
 Almanach = {}
-Almanach.VERSION  = "1.3.2.0"
+Almanach.VERSION  = "1.3.3.0"
 Almanach.SCHEMA   = 2
 Almanach.dir      = nil
 Almanach.seq      = 0
@@ -366,6 +366,7 @@ function Almanach.header(section)
         mod      = Almanach.VERSION,
         section  = section,
         seq      = Almanach.seq,
+        session  = Almanach.session,
         wall     = getDate and getDate("%Y-%m-%dT%H:%M:%S") or nil,
         gameTime = Almanach.gameTime(),
         farmId   = myFarmId(),
@@ -416,7 +417,48 @@ end
 -- Lifecycle
 -- ---------------------------------------------------------------------------
 
+-- A new mission (another savegame, or the same one reloaded) must start from a clean state, whether or not the engine sources this file
+-- again: every cache below holds objects or numbers of the PREVIOUS mission (PF handle, farmland queue, session totals, one-shot flags).
+function Almanach.resetSession()
+    Almanach.failed = {}
+    Almanach.storeCache = {}
+    Almanach.fin = {}
+    Almanach.moneyHits = 0
+    Almanach.timing = {}
+    Almanach.statusTimer = 0
+    Almanach.hookLog = {}
+    Almanach.prefilled = nil
+    Almanach.pfPrefilled = nil
+    Almanach.pfForceAll = false
+    Almanach.pf = nil
+    Almanach.pfSampled = {}
+    Almanach.pfSampledT = {}
+    Almanach.pfIdleT = 0
+    Almanach.pfLastForced = nil
+    Almanach.shapesDone = nil
+    Almanach.otherCache = {}
+    Almanach.otherQueue = {}
+    Almanach.plant = nil
+    Almanach.mapInfoCache = nil
+    Almanach.bankCache = nil
+    Almanach.mpdiagPass = 0
+    for i, s in ipairs(Almanach.sections) do
+        s.every = s.baseEvery or s.every -- an interval raised by the watchdog goes back to its nominal value
+        s.baseEvery = nil
+        s.done = nil
+        s.runs = nil
+        s.timer = math.max(0, s.every - 400 * i)
+    end
+    -- identifies this mission in every file written below: the app drops files of another session (a stale file left by the previous
+    -- savegame must never be shown, nor recorded in the history of this one)
+    Almanach.sessionCount = (Almanach.sessionCount or 0) + 1
+    local stamp = getDate and getDate("%Y%m%d%H%M%S") or "0"
+    Almanach.session = string.format("%s-%d-%d", stamp, math.floor(g_time or 0), Almanach.sessionCount)
+end
+
 function Almanach:loadMap(name)
+    Almanach.disabled = false
+    Almanach.resetSession()
     Almanach.role = Almanach.detectRole()
     if Almanach.role.dedicated then
         -- no player, no dashboard: a dedicated server must not spend CPU or touch the disk for this
@@ -434,17 +476,19 @@ function Almanach:deleteMap()
     Almanach.removeMoneyObserver()
     if Almanach.dir ~= nil then
         Almanach.writeFile("status", {
-            schema = Almanach.SCHEMA, mod = Almanach.VERSION, running = false,
+            schema = Almanach.SCHEMA, mod = Almanach.VERSION, running = false, session = Almanach.session,
             wall = getDate and getDate("%Y-%m-%dT%H:%M:%S") or nil,
         })
     end
+    -- the mission is gone: a hook or update still wired to this instance (the file sourced again for the next mission) must do nothing
+    Almanach.dir = nil
 end
 
 function Almanach.writeStatus()
     local errs = {}
     for k, v in pairs(Almanach.failed) do errs[k] = tostring(v) end
     Almanach.writeFile("status", {
-        schema = Almanach.SCHEMA, mod = Almanach.VERSION, running = true,
+        schema = Almanach.SCHEMA, mod = Almanach.VERSION, running = true, session = Almanach.session,
         wall = getDate and getDate("%Y-%m-%dT%H:%M:%S") or nil,
         seq = Almanach.seq,
         errors = errs,

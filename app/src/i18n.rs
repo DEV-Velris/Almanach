@@ -74,6 +74,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "alert.ph" => ("pH bas", "Low pH"),
         "alert.weeds" => ("Mauvaises herbes", "Weeds"),
         "alert.food" => ("nourriture basse", "food running low"),
+        "alert.water" => ("eau basse", "water running low"),
         "alert.straw" => ("paille basse", "straw running low"),
         "alert.contract" => ("expire bientôt", "expires soon"),
         "alert.fuel" => ("carburant bas", "fuel low"),

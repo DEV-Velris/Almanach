@@ -1,5 +1,7 @@
 //! Réglages de l'app (langue, unités, dossier des données), enregistrés dans %APPDATA%\Almanach\settings.json.
 use serde::{Deserialize, Serialize};
+use eframe::egui::Color32;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -38,6 +40,9 @@ pub struct Rules {
     pub food_min: f64,
     pub straw: bool,
     pub straw_min: f64,
+    /// eau d'un bâtiment sans abreuvoir automatique (cuve à remplir à la main) sous ce pourcentage de la capacité
+    pub water: bool,
+    pub water_min: f64,
     pub contract: bool,
     pub contract_hours: f64,
     pub fuel: bool,
@@ -77,6 +82,8 @@ impl Default for Rules {
             food_min: 30.0,
             straw: true,
             straw_min: 20.0,
+            water: true,
+            water_min: 20.0,
             contract: true,
             contract_hours: 12.0,
             fuel: false,
@@ -98,6 +105,48 @@ impl Default for Rules {
     }
 }
 
+/// Thème de l'interface : un préréglage de départ, et les couleurs que le joueur a changées par-dessus.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct ThemeSettings {
+    /// « forest » (d'origine), « night », « charcoal » ou « light » ; un identifiant inconnu donne « forest »
+    pub preset: String,
+    /// couleurs choisies, par-dessus le préréglage : nom (voir `theme::BASE_KEYS` et `DERIVED_KEYS`) -> « #rrggbb »
+    pub custom: BTreeMap<String, String>,
+}
+
+impl Default for ThemeSettings {
+    fn default() -> Self {
+        Self { preset: "forest".into(), custom: BTreeMap::new() }
+    }
+}
+
+impl ThemeSettings {
+    /// La palette à afficher : le préréglage, puis les couleurs choisies. Quand une des quatre couleurs de base dont les autres se
+    /// déduisent (fond, panneau, texte, texte atténué) est changée, `panel2`, `hover`, `border` et `faint` sont recalculées ;
+    /// celles que le joueur a réglées lui-même (« Avancé ») passent en dernier et l'emportent. Une valeur illisible est ignorée.
+    pub fn palette(&self) -> crate::theme::Palette {
+        use crate::theme::{from_hex, Palette, BASE_KEYS, DERIVED_KEYS};
+        let mut p = Palette::preset(&self.preset);
+        let mut shifts_derived = false;
+        for key in BASE_KEYS {
+            if let Some(c) = self.custom.get(key).and_then(|h| from_hex(h)) {
+                p.set(key, c);
+                shifts_derived |= matches!(key, "bg" | "panel" | "text" | "muted");
+            }
+        }
+        if shifts_derived {
+            p.derive();
+        }
+        for key in DERIVED_KEYS {
+            if let Some(c) = self.custom.get(key).and_then(|h| from_hex(h)) {
+                p.set(key, c);
+            }
+        }
+        p
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -111,11 +160,12 @@ pub struct Settings {
     pub notify: bool,
     /// ... seulement les alertes graves (rouge)
     pub notify_critical_only: bool,
+    pub theme: ThemeSettings,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false }
+        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default() }
     }
 }
 
@@ -172,5 +222,100 @@ impl Settings {
             }
         }
         with(&home.join("Documents"), "FS25_Almanach")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{contrast, from_hex, to_hex, Palette, BASE_KEYS, DERIVED_KEYS, PRESETS};
+
+    #[test]
+    fn default_theme_is_the_original_palette() {
+        assert_eq!(ThemeSettings::default().palette(), Palette::forest());
+        // un fichier de réglages d'avant les thèmes se lit toujours, avec le thème d'origine
+        let old: Settings = serde_json::from_str(r#"{"lang":"En","notify":false}"#).unwrap();
+        assert_eq!(old.theme.palette(), Palette::forest());
+        assert_eq!(old.lang, Lang::En);
+    }
+
+    #[test]
+    fn theme_roundtrips_through_json_and_ignores_garbage() {
+        let mut th = ThemeSettings { preset: "night".into(), ..Default::default() };
+        th.custom.insert("accent".into(), "#ff8800".into());
+        th.custom.insert("text".into(), "not a colour".into());
+        th.custom.insert("unknown".into(), "#123456".into());
+        let s = Settings { theme: th.clone(), ..Default::default() };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.theme, th);
+        let p = back.theme.palette();
+        assert_eq!(p.accent, from_hex("ff8800").unwrap());
+        // la valeur illisible est ignorée : le texte reste celui du préréglage ; un préréglage inconnu retombe sur le thème d'origine
+        assert_eq!(p.text, Palette::preset("night").text);
+        assert_eq!(ThemeSettings { preset: "nope".into(), ..Default::default() }.palette(), Palette::forest());
+    }
+
+    #[test]
+    fn changing_a_base_colour_rederives_the_others_and_explicit_overrides_win() {
+        let forest = Palette::forest();
+        let mut th = ThemeSettings::default();
+        th.custom.insert("accent".into(), "#3366ff".into());
+        // l'accent ne déplace aucune couleur déduite : celles du thème d'origine restent exactes
+        let p = th.palette();
+        assert_eq!((p.panel2, p.hover, p.border, p.faint), (forest.panel2, forest.hover, forest.border, forest.faint));
+        th.custom.insert("panel".into(), "#202830".into());
+        let p = th.palette();
+        assert_ne!(p.panel2, forest.panel2);
+        assert_eq!(p.panel, from_hex("#202830").unwrap());
+        th.custom.insert("border".into(), "#abcdef".into());
+        assert_eq!(th.palette().border, from_hex("#abcdef").unwrap());
+    }
+
+    #[test]
+    fn hex_conversion() {
+        assert_eq!(to_hex(Color32::from_rgb(0xF0, 0xC4, 0x3C)), "#f0c43c");
+        for s in ["#F0C43C", "f0c43c", " #f0c43c "] {
+            assert_eq!(from_hex(s), Some(Color32::from_rgb(0xF0, 0xC4, 0x3C)), "{s}");
+        }
+        assert_eq!(from_hex("#fc3"), Some(Color32::from_rgb(0xFF, 0xCC, 0x33)));
+        for bad in ["", "#", "#12345", "#1234567", "#gg0000", "rouge"] {
+            assert_eq!(from_hex(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn derived_formulas_stay_close_to_the_original_theme() {
+        // `derive` appliquée aux couleurs de base du thème d'origine retrouve ses couleurs déduites à quelques niveaux près
+        let (mut d, f) = (Palette::forest(), Palette::forest());
+        d.derive();
+        for key in DERIVED_KEYS {
+            let (a, b) = (d.get(key).unwrap(), f.get(key).unwrap());
+            let worst = (0..3).map(|k| (a[k] as i32 - b[k] as i32).abs()).max().unwrap();
+            assert!(worst <= 6, "{key} : {} contre {} (écart {worst})", to_hex(a), to_hex(b));
+        }
+    }
+
+    #[test]
+    fn presets_are_readable() {
+        for id in PRESETS {
+            let p = Palette::preset(id);
+            assert!(contrast(p.text, p.panel) >= 7.0, "{id} : texte / panneau {:.1}", contrast(p.text, p.panel));
+            assert!(contrast(p.text, p.bg) >= 7.0, "{id} : texte / fond {:.1}", contrast(p.text, p.bg));
+            assert!(contrast(p.muted, p.panel) >= 4.5, "{id} : texte atténué / panneau {:.1}", contrast(p.muted, p.panel));
+            for key in ["accent", "green", "red", "orange", "blue"] {
+                let c = contrast(p.get(key).unwrap(), p.panel);
+                assert!(c >= 3.0, "{id} : {key} / panneau {c:.1}");
+            }
+            // le texte posé sur le fond d'accent reste lisible
+            assert!(contrast(p.ink(), p.accent) >= 4.5, "{id} : texte sur accent {:.1}", contrast(p.ink(), p.accent));
+            // chaque couleur de base et déduite est bien lisible par sa clé
+            for key in BASE_KEYS.iter().chain(DERIVED_KEYS.iter()) {
+                assert!(p.get(key).is_some(), "{id} : clé {key}");
+            }
+        }
+        let (dark, light) = (Palette::preset("forest"), Palette::preset("light"));
+        assert!(dark.is_dark() && !light.is_dark());
+        let all: Vec<_> = PRESETS.iter().map(|id| Palette::preset(id)).collect();
+        assert!(all.iter().enumerate().all(|(i, a)| all.iter().skip(i + 1).all(|b| a != b)), "préréglages distincts");
     }
 }

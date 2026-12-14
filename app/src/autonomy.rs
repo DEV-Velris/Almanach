@@ -101,7 +101,7 @@ pub fn describe(lang: Lang, e: Estimate) -> String {
 }
 
 /// Stocks à enregistrer chaque heure de jeu : matières d'entrée des usines (`in:<site>:<produit>`, seulement celles qu'une chaîne
-/// activée consomme), nourriture (`food:<id>`) et paille (`straw:<id>`) des bâtiments qui ont des animaux.
+/// activée consomme), nourriture (`food:<id>`), paille (`straw:<id>`) et eau (`water:<id>`) des bâtiments qui ont des animaux.
 pub fn tracked_levels(snap: &Snapshot) -> std::collections::HashMap<String, f64> {
     let mut out = std::collections::HashMap::new();
     for site in list(snap.data("productions")) {
@@ -122,6 +122,11 @@ pub fn tracked_levels(snap: &Snapshot) -> std::collections::HashMap<String, f64>
         if let Some(st) = h.get("straw") {
             if f(st, "capacity") > 0.0 {
                 out.insert(format!("straw:{id}"), f(st, "level"));
+            }
+        }
+        if let Some(w) = h.get("water") {
+            if f(w, "capacity") > 0.0 {
+                out.insert(format!("water:{id}"), f(w, "level"));
             }
         }
     }
@@ -157,21 +162,22 @@ mod tests {
     }
 
     #[test]
-    fn tracks_needed_inputs_food_and_straw() {
+    fn tracks_needed_inputs_food_straw_and_water() {
         use crate::data::Section;
         use std::sync::Arc;
         let mut snap = Snapshot::default();
-        let mk = |data: Value| Arc::new(Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: Value::Null, data, mod_version: String::new(), role: String::new() });
+        let mk = |data: Value| Arc::new(Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: Value::Null, data, session: String::new(), mod_version: String::new(), role: String::new() });
         snap.sections.insert("productions".into(), mk(json!([{"id": "BGA", "inputs": [
             {"fillType": "SILAGE", "level": 100.0, "needed": true}, {"fillType": "ALFALFA", "level": 5.0, "needed": false}]}])));
         snap.sections.insert("husbandries".into(), mk(json!([
-            {"id": "h1", "animals": 10.0, "foodCapacity": 1000.0, "foodTotal": 400.0, "straw": {"capacity": 100.0, "level": 30.0}},
+            {"id": "h1", "animals": 10.0, "foodCapacity": 1000.0, "foodTotal": 400.0, "straw": {"capacity": 100.0, "level": 30.0}, "water": {"capacity": 500.0, "level": 120.0}},
             {"id": "h2", "animals": 0.0, "foodCapacity": 1000.0, "foodTotal": 400.0}])));
         let t = tracked_levels(&snap);
         let mut keys: Vec<_> = t.keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, vec!["food:h1", "in:BGA:SILAGE", "straw:h1"]);
+        assert_eq!(keys, vec!["food:h1", "in:BGA:SILAGE", "straw:h1", "water:h1"]);
         assert_eq!(t["food:h1"], 400.0);
+        assert_eq!(t["water:h1"], 120.0);
     }
 
     #[test]

@@ -7,7 +7,7 @@ A local dashboard for your **Farming Simulator 25** farm. A small read-only mod 
 - **Everything stays on your PC.** No server, no account, no network access, no web view. The app is a single ~16 MB executable (egui, Rust) and uses about 90 MB of RAM.
 - **Read-only.** The mod never changes your game. It observes.
 - **French and English** interface, with a settings page (units, language, thresholds, notifications).
-- Developed and tested on the **Le Mechet** map in single player, with Precision Farming, Advanced Damage System, Bank And Credit and a litres-to-tonnes mod, and also tried on **Catuaí** (the Beans & Alpacas DLC map). Every map loads; the map screen shows a background for most of them (see *Map backgrounds* below).
+- Developed and tested on the **Le Mechet** map in single player, with Precision Farming, Advanced Damage System, Bank And Credit and a litres-to-tonnes mod, and also tried on **Catuaí** (the Beans & Alpacas DLC map) and **Kinlaig** (the Highlands Fishing DLC map). Every map loads; the map screen shows a background for most of them (see *Map backgrounds* below).
 
 > Not affiliated with GIANTS Software. *Farming Simulator* is a trademark of GIANTS Software.
 
@@ -44,7 +44,7 @@ The app does not ship the game's maps. It reads the picture of the map (the in-g
 
 - **base-game maps** (Riverbend Springs, Zielonka, Hutan Pantai): the loose `overview.dds` in the game's `data\maps` folder;
 - **map mods**: the overview image inside the mod's zip, read without unzipping it;
-- **official DLC maps**: the DLC is an encrypted archive that only the game can open, so the picture cannot be read. **Catuaí** has a picture built into the executable (a crop of the preview image GIANTS published for the expansion). For any other DLC map the map screen shows a grid with the outlines and markers, and a message saying why. You can supply your own picture: a square image already cropped to the terrain, saved as `<map id>.custom.png` in `%APPDATA%\Almanach\maps` (in the map id, every character other than letters, digits, `_` and `-` becomes `_`; for Catuaí: `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
+- **official DLC maps**: the DLC is an encrypted archive that only the game can open, so the picture cannot be read. **Catuaí** and **Kinlaig** have a picture built into the executable (for Catuaí a crop of the preview image GIANTS published for the expansion, for Kinlaig a crop of a top-down picture of the map). For any other DLC map the map screen shows a grid with the outlines and markers, and a message saying why. You can supply your own picture: a square image already cropped to the terrain, saved as `<map id>.custom.png` in `%APPDATA%\Almanach\maps` (in the map id, every character other than letters, digits, `_` and `-` becomes `_`; for Catuaí: `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
 
 Le Mechet and Deutschland are also built in, as a fallback. The terrain size comes from the mod (Almanach mod 1.2 or later). Reading the files was checked on the decoding side (identical to an image library on a base-game `overview.dds`, and read from a zip) but **has not been run in game on base-game or mod maps yet**.
 
@@ -67,7 +67,7 @@ Silos, bunkers, bales and pallets, with the value of your stock at the best curr
 Every production site and chain: running, stopped for missing input or full output, input and output stocks, **how long the stock lasts**, and an **estimated margin per hour** at the current best selling prices. A site can be left out of the alerts.
 
 ### Animals
-Health, productivity, food and straw per building, with **"lasts N days"** measured from the app's own history. Buildings you do not use for animals can be ignored.
+Health, productivity, food, water (for buildings with a manual trough) and straw per building, with **"lasts N days"** measured from the app's own history. Buildings you do not use for animals can be ignored.
 
 ![Animals](docs/screenshots/08-animals.png)
 
@@ -87,12 +87,13 @@ Available and accepted contracts with the reward, the cost of rented machines an
 ![Contracts](docs/screenshots/11-contracts.png)
 
 ### Alerts and notifications
-A journal of the alerts that are still true (harvest ready, weeds, low pH, low food or straw, expiring contracts, fuel, nearly full silos, stopped or starved factories, loan payments, great demand, rain coming while fields are ready, fermented bunker). Each rule has a switch and a threshold. You can **snooze** an alert for 1 to 30 game days or stop monitoring a building or factory. Optional Windows notifications, grouped when several alerts arrive together.
+A journal of the alerts that are still true (harvest ready, weeds, low pH, low food, water or straw, expiring contracts, fuel, nearly full silos, stopped or starved factories, loan payments, great demand, rain coming while fields are ready, fermented bunker). Each rule has a switch and a threshold; the stock thresholds of a factory (or of one of its inputs and outputs) can be overridden for that factory alone. The **water** alert only concerns buildings with a trough you fill by hand: with automatic water the game has nothing to run out of, and nothing is raised. You can **snooze** an alert for 1 to 30 game days or stop monitoring a building or factory. Optional Windows notifications, grouped when several alerts arrive together.
 
 ![Alerts](docs/screenshots/12-alerts.png)
 
 ### And also
 - **Search with `Ctrl+K`** from anywhere: a field number, a vehicle name, a building, a contract, a screen.
+- **Appearance** in Settings: four colour presets (forest, night, charcoal, light), a picker for each colour with its hex code, and a warning when a combination is hard to read.
 - **Units**: litres or tonnes, and prices per 1,000 L, per tonne or per 100 kg (it follows a litres-to-tonnes mod automatically).
 - **Diagnostic** in Settings: mod version, errors, detected mods, time per section, and a button that copies everything for a bug report.
 
@@ -126,11 +127,11 @@ The mod is built so that you never feel it: each section runs on its own interva
 | Litres to tonnes mod (`FS25_ChangeLiter2Tonnes`) | Detected; units follow it. |
 | GreatDemandNotification | Not required: great demand is read from the game itself. |
 | Multiplayer | **Experimental and untested.** Each player would run the mod and read their own farm; nothing has been run on a server yet. |
-| Other maps | The data is read on any map. Checked in game on **Le Mechet** and **Catuaí** (field outlines, positions, background, coffee plantations). The background of base-game maps and map mods is read from your game files (not run in game yet); DLC maps other than Catuaí have no background (see *Map backgrounds*). Deutschland: its built-in picture was only checked against building positions; its field outlines were never exported in game. |
+| Other maps | The data is read on any map. Checked in game on **Le Mechet**, **Catuaí** (field outlines, positions, background, coffee plantations) and **Kinlaig** (field outlines, background). The background of base-game maps and map mods is read from your game files (not run in game yet); DLC maps other than Catuaí and Kinlaig have no background (see *Map backgrounds*). Deutschland: its built-in picture was only checked against building positions; its field outlines were never exported in game. |
 
 ## Status
 
-This is a personal project, developed against one savegame (Le Mechet, single player) and tried on one other (Catuaí). Expect rough edges, and please [open an issue](https://github.com/DEV-Velris/Almanach/issues) with the Diagnostic text. The thresholds that are guesses (for example the lime level without Precision Farming) are marked as such in the source and can be changed in Settings where they have a setting.
+This is a personal project, developed against one savegame (Le Mechet, single player) and tried on two others (Catuaí, Kinlaig). Expect rough edges, and please [open an issue](https://github.com/DEV-Velris/Almanach/issues) with the Diagnostic text. The thresholds that are guesses (for example the lime level without Precision Farming) are marked as such in the source and can be changed in Settings where they have a setting.
 
 ## Repository content
 
@@ -157,15 +158,16 @@ cargo build --release                 # Windows: target\release\almanach.exe
 ALMANACH_TEST_DATA=<folder with exported JSON files> cargo test --release
 ```
 
-The project is cross-compiled from Linux (`app/build.sh`, MinGW) by its author; a native Windows build with the GNU toolchain should work, but it has not been tried. The map backgrounds of Le Mechet, Deutschland and Catuaí are embedded in the executable as a fallback (`app/assets/*_map.png`).
+The project is cross-compiled from Linux (`app/build.sh`, MinGW) by its author; a native Windows build with the GNU toolchain should work, but it has not been tried. The map backgrounds of Le Mechet, Deutschland, Catuaí and Kinlaig are embedded in the executable as a fallback (`app/assets/*_map.png`).
 
 The Lua tests (`tools/test_farmexport.py`, `test_farmexport_mp.py`) need the `lupa` package.
 
 ## Credits
 
 - Icons: [Lucide](https://lucide.dev) (ISC licence, `app/assets/LUCIDE-LICENSE.txt`).
+- Font: [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1, `app/assets/INTER-LICENSE.txt`).
 - Interface: [egui / eframe](https://github.com/emilk/egui). Storage: SQLite through `rusqlite`.
-- Map backgrounds: crops of the overview images of the *Le Mechet* and *Deutschland* maps, which belong to their authors, and a crop of the preview image of the *Catuaí* map that GIANTS Software published for the Beans & Alpacas expansion, which belongs to GIANTS Software.
+- Map backgrounds: crops of the overview images of the *Le Mechet* and *Deutschland* maps, which belong to their authors, a crop of the preview image of the *Catuaí* map that GIANTS Software published for the Beans & Alpacas expansion, and a crop of a top-down picture of the *Kinlaig* map (Highlands Fishing expansion), both of which belong to GIANTS Software.
 
 ## Licence
 

@@ -143,16 +143,13 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
 
     egui::Area::new(egui::Id::new("global_search")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, [0.0, 90.0]).show(ctx, |ui| {
         egui::Frame::new()
-            .fill(PANEL)
-            .stroke(egui::Stroke::new(1.0, ACCENT))
-            .corner_radius(CornerRadius::same(12))
+            .fill(pal().panel)
+            .stroke(egui::Stroke::new(1.0, alpha(pal().text, 26)))
+            .corner_radius(CornerRadius::same(14))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.set_width(560.0);
-                let edit = egui::TextEdit::singleline(&mut st.query)
-                    .hint_text(if fr { "Rechercher un champ, une machine, un bâtiment, un contrat…" } else { "Search a field, machine, building, contract…" })
-                    .desired_width(f32::INFINITY);
-                let resp = ui.add(edit);
+                let resp = text_input(ui, &mut st.query, if fr { "Rechercher un champ, une machine, un bâtiment, un contrat…" } else { "Search a field, machine, building, contract…" }, f32::INFINITY);
                 resp.request_focus();
                 if resp.changed() {
                     st.sel = 0;
@@ -166,15 +163,15 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
                 for (i, h) in results.iter().enumerate() {
                     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
                     if i == st.sel {
-                        ui.painter().rect_filled(rect, CornerRadius::same(6), ACCENT.gamma_multiply(0.18));
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), pal().accent.gamma_multiply(0.18));
                     } else if r.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(6), HOVER);
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), pal().hover);
                     }
                     let mid = rect.center().y;
-                    ui.painter().text(egui::pos2(rect.min.x + 8.0, mid), Align2::LEFT_CENTER, cat_label(lang, h.cat), egui::FontId::proportional(11.0), MUTED);
-                    ui.painter().text(egui::pos2(rect.min.x + 86.0, mid), Align2::LEFT_CENTER, &h.title, egui::FontId::proportional(13.0), TEXT);
+                    ui.painter().text(egui::pos2(rect.min.x + 8.0, mid), Align2::LEFT_CENTER, cat_label(lang, h.cat), egui::FontId::proportional(11.0), pal().muted);
+                    ui.painter().text(egui::pos2(rect.min.x + 86.0, mid), Align2::LEFT_CENTER, &h.title, egui::FontId::proportional(13.0), pal().text);
                     if !h.sub.is_empty() {
-                        ui.painter().text(egui::pos2(rect.max.x - 8.0, mid), Align2::RIGHT_CENTER, &h.sub, egui::FontId::proportional(11.5), MUTED);
+                        ui.painter().text(egui::pos2(rect.max.x - 8.0, mid), Align2::RIGHT_CENTER, &h.sub, egui::FontId::proportional(11.5), pal().muted);
                     }
                     if r.clicked() {
                         chosen = Some(h.clone());

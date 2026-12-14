@@ -67,9 +67,9 @@ fn sort_key(c: &Value, col: Col) -> (String, f64) {
 fn state_tag(ui: &mut egui::Ui, lang: Lang, st: State) {
     let fr = lang == Lang::Fr;
     match st {
-        State::Available => tag(ui, if fr { "Disponible" } else { "Available" }, GREEN),
-        State::InProgress => tag(ui, if fr { "En cours" } else { "In progress" }, ACCENT),
-        State::Done => tag(ui, if fr { "Terminé" } else { "Done" }, MUTED),
+        State::Available => tag(ui, if fr { "Disponible" } else { "Available" }, pal().green),
+        State::InProgress => tag(ui, if fr { "En cours" } else { "In progress" }, pal().accent),
+        State::Done => tag(ui, if fr { "Terminé" } else { "Done" }, pal().muted),
     }
 }
 
@@ -87,17 +87,17 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
     let fr = lang == Lang::Fr;
 
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Contrats disponibles" } else { "Available contracts" }, &open.len().to_string(), &format!("{} {} €", if fr { "valeur totale" } else { "total value" }, fmt_int(lang, open_total)), MUTED, TEXT),
-        1 => kpi(ui, if fr { "En cours" } else { "In progress" }, &mine.len().to_string(), &format!("{} €", fmt_int(lang, mine.iter().map(|c| f(c, "reward")).sum())), ACCENT, TEXT),
+        0 => kpi(ui, if fr { "Contrats disponibles" } else { "Available contracts" }, &open.len().to_string(), &format!("{} {} €", if fr { "valeur totale" } else { "total value" }, fmt_int(lang, open_total)), pal().muted, pal().text),
+        1 => kpi(ui, if fr { "En cours" } else { "In progress" }, &mine.len().to_string(), &format!("{} €", fmt_int(lang, mine.iter().map(|c| f(c, "reward")).sum())), pal().accent, pal().text),
         2 => kpi(
             ui,
             if fr { "Meilleur net" } else { "Best net" },
             &best.map(|c| format!("{}{} €", if net(c) >= 0.0 { "+" } else { "" }, fmt_int(lang, net(c)))).unwrap_or("—".into()),
             &best.map(|c| format!("{} · {} {}", s(c, "title"), if fr { "champ" } else { "field" }, f(c, "field") as i64)).unwrap_or_default(),
-            GREEN,
-            TEXT,
+            pal().green,
+            pal().text,
         ),
-        _ => kpi(ui, if fr { "Expirent bientôt" } else { "Expiring soon" }, &soon.to_string(), if fr { "dans moins de 12 h de jeu" } else { "in under 12 game hours" }, if soon > 0 { ORANGE } else { MUTED }, if soon > 0 { ORANGE } else { TEXT }),
+        _ => kpi(ui, if fr { "Expirent bientôt" } else { "Expiring soon" }, &soon.to_string(), if fr { "dans moins de 12 h de jeu" } else { "in under 12 game hours" }, if soon > 0 { pal().orange } else { pal().muted }, if soon > 0 { pal().orange } else { pal().text }),
     });
     ui.add_space(16.0);
 
@@ -111,11 +111,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{} · {} {}", s(c, "title"), if fr { "champ" } else { "field" }, f(c, "field") as i64)).size(13.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(ACCENT).strong());
+                        ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
                         ui.label(muted(format!("{:.0} % · {}", f(c, "completion"), hours(f(c, "minutesLeft")))));
                     });
                 });
-                bar(ui, (f(c, "completion") / 100.0) as f32, ACCENT, ui.available_width());
+                bar(ui, (f(c, "completion") / 100.0) as f32, pal().accent, ui.available_width());
                 ui.add_space(6.0);
             }
         });
@@ -132,13 +132,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    if ui.selectable_label(st.filter.is_none(), format!("{} {}", if fr { "Tous" } else { "All" }, all.len())).clicked() {
+                    if chip(ui, st.filter.is_none(), &format!("{} {}", if fr { "Tous" } else { "All" }, all.len())).clicked() {
                         st.filter = None;
                         st.page = 0;
                     }
                     for ty in &types {
                         let n = all.iter().filter(|c| s(c, "title") == ty).count();
-                        if ui.selectable_label(st.filter.as_deref() == Some(ty.as_str()), format!("{ty} {n}")).clicked() {
+                        if chip(ui, st.filter.as_deref() == Some(ty.as_str()), &format!("{ty} {n}")).clicked() {
                             st.filter = Some(ty.clone());
                             st.page = 0;
                         }
@@ -169,7 +169,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                 ];
                 table_header(ui, &widths, |i, ui| {
                     if i == 6 {
-                        ui.label(RichText::new(if fr { "État" } else { "State" }).size(11.0).color(FAINT).strong());
+                        ui.label(RichText::new(if fr { "État" } else { "State" }).size(11.0).color(pal().faint).strong());
                         return;
                     }
                     let (col, name) = heads[i];
@@ -192,13 +192,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                         2 => cell_text(ui, RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).size(12.0)),
                         3 => {
                             let rent = f(c, "vehicleCosts");
-                            cell_text(ui, RichText::new(if rent > 0.0 { format!("−{} €", fmt_int(lang, rent)) } else { "—".into() }).size(12.0).color(if rent > 0.0 { RED } else { MUTED }));
+                            cell_text(ui, RichText::new(if rent > 0.0 { format!("−{} €", fmt_int(lang, rent)) } else { "—".into() }).size(12.0).color(if rent > 0.0 { pal().red } else { pal().muted }));
                         }
                         4 => {
                             let n = net(c);
-                            cell_text(ui, RichText::new(format!("{}{} €", if n >= 0.0 { "+" } else { "" }, fmt_int(lang, n))).size(12.0).strong().color(if n >= 0.0 { GREEN } else { RED }));
+                            cell_text(ui, RichText::new(format!("{}{} €", if n >= 0.0 { "+" } else { "" }, fmt_int(lang, n))).size(12.0).strong().color(if n >= 0.0 { pal().green } else { pal().red }));
                         }
-                        5 => cell_text(ui, RichText::new(hours(f(c, "minutesLeft"))).size(12.0).color(if f(c, "minutesLeft") < 720.0 { ORANGE } else { TEXT })),
+                        5 => cell_text(ui, RichText::new(hours(f(c, "minutesLeft"))).size(12.0).color(if f(c, "minutesLeft") < 720.0 { pal().orange } else { pal().text })),
                         _ => state_tag(ui, lang, state(c)),
                     });
                     if resp.clicked() {
@@ -214,13 +214,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                     }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let nxt = egui::Button::new(RichText::new(crate::icons::CHEV_RIGHT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page + 1 < pages, nxt).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
                                 st.page += 1;
                             }
                             ui.label(muted(format!("{} / {}", st.page + 1, pages)));
-                            let prv = egui::Button::new(RichText::new(crate::icons::CHEV_LEFT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page > 0, prv).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_LEFT, st.page > 0).clicked() {
                                 st.page -= 1;
                             }
                         });
@@ -242,15 +240,15 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                 });
                 ui.add_space(6.0);
                 let n = net(c);
-                ui.label(RichText::new(format!("{}{} €", if n >= 0.0 { "+" } else { "" }, fmt_int(lang, n))).size(28.0).strong().color(if n >= 0.0 { GREEN } else { RED }));
+                ui.label(RichText::new(format!("{}{} €", if n >= 0.0 { "+" } else { "" }, fmt_int(lang, n))).size(28.0).strong().color(if n >= 0.0 { pal().green } else { pal().red }));
                 ui.label(muted(if fr { "net avec matériel loué" } else { "net with rented equipment" }));
                 ui.label(muted(format!("+{} € {}", fmt_int(lang, f(c, "reward")), if fr { "avec mes machines" } else { "with my machines" })));
                 ui.add_space(10.0);
                 for (k, v, col) in [
-                    (if fr { "Gain" } else { "Reward" }, format!("{} €", fmt_int(lang, f(c, "reward"))), ACCENT),
-                    (if fr { "Location du matériel" } else { "Equipment rental" }, format!("−{} €", fmt_int(lang, f(c, "vehicleCosts"))), RED),
-                    (if fr { "Temps restant" } else { "Time left" }, format!("{} {}", hours(f(c, "minutesLeft")), if fr { "de jeu" } else { "game time" }), TEXT),
-                    (if fr { "Avancement" } else { "Progress" }, format!("{:.0} %", f(c, "completion")), TEXT),
+                    (if fr { "Gain" } else { "Reward" }, format!("{} €", fmt_int(lang, f(c, "reward"))), pal().accent),
+                    (if fr { "Location du matériel" } else { "Equipment rental" }, format!("−{} €", fmt_int(lang, f(c, "vehicleCosts"))), pal().red),
+                    (if fr { "Temps restant" } else { "Time left" }, format!("{} {}", hours(f(c, "minutesLeft")), if fr { "de jeu" } else { "game time" }), pal().text),
+                    (if fr { "Avancement" } else { "Progress" }, format!("{:.0} %", f(c, "completion")), pal().text),
                 ] {
                     ui.horizontal(|ui| {
                         ui.label(muted(k));

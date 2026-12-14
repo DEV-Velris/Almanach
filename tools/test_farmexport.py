@@ -261,6 +261,7 @@ function runUpdates(n, dt)
 end
 for _,l in ipairs(listeners) do if l.loadMap then l:loadMap("x") end end
 function stop() for _,l in ipairs(listeners) do if l.deleteMap then l:deleteMap() end end end
+function start() for _,l in ipairs(listeners) do if l.loadMap then l:loadMap("x") end end end
 function bookings()
   Farm.changeBalance(theFarm, 5000, MoneyType.HARVEST)
   Farm.changeBalance(theFarm, -300, MoneyType.FUEL)
@@ -433,6 +434,30 @@ if not missing:
     check("status: running, no section errors", st["running"] is False or st["errors"] == {})
     check("contracts: actual costs + spawned flag", "actualVehicleCosts" in c[0] and c[0]["spawnedVehicles"] is False)
     check("vehicles: property name", "propertyName" in t and t["missionVehicle"] is False)
+
+# second mission in the same game process (another savegame loaded without quitting the game): the previous mission's state must be gone
+# and every file must carry the new session id so the app can tell them apart.
+if not missing:
+    s1 = lua.eval("Almanach.session")
+    check("session: the id is written in every section and in status.json", bool(s1) and all(J[n].get("session") == s1 for n in ("farm", "finances", "catalog", "fieldshapes", "status")))
+    check("session: state of the first mission is filled (else the reset below proves nothing)", lua.eval("Almanach.shapesDone == true and Almanach.moneyHits > 0 and next(Almanach.fin) ~= nil and Almanach.plant ~= nil"))
+    st_end = json.load(open(d + "status.json"))
+    check("deleteMap: last status says not running, with the session", st_end.get("running") is False and st_end.get("session") == s1)
+    check("deleteMap: the dead instance writes nothing any more", lua.eval("Almanach.dir == nil"))
+    lua.globals().runUpdates(10, 3000)
+    check("deleteMap: updates after the end of the mission are inert", json.load(open(d + "status.json")).get("running") is False)
+    lua.execute("g_farmManager:getFarmById(1).money = 200000; g_gui.open = false")
+    lua.globals().start()
+    check("second mission: new session id", lua.eval("Almanach.session") not in (None, s1))
+    check("second mission: session totals, one-shot flags, PF and field caches reset",
+          lua.eval("Almanach.moneyHits == 0 and next(Almanach.fin) == nil and Almanach.shapesDone == nil and Almanach.plant == nil and Almanach.pf == nil and next(Almanach.pfSampled) == nil and #Almanach.otherQueue == 0 and Almanach.prefilled == nil"))
+    check("second mission: one-shot sections armed again", lua.eval("(function() for _, s in ipairs(Almanach.sections) do if s.done or s.runs then return false end end return true end)()"))
+    lua.execute("Mission00.loadMission00Finished(); Mission00.onStartMission(); g_gui.open = true")
+    lua.globals().runUpdates(30, 3000)
+    s2 = lua.eval("Almanach.session")
+    J2 = {n: json.load(open(d + n + ".json")) for n in ("farm", "finances", "catalog", "fieldshapes", "status")}
+    check("second mission: every file rewritten under the new session (catalog and field outlines included)", all(J2[n].get("session") == s2 for n in J2))
+    check("second mission: money is the new savegame's, session income starts from zero", J2["farm"]["data"]["money"] == 200000 and J2["finances"]["data"]["session"]["income"] == 0)
 
 # error path: break sections; must log once per streak, keep other sections alive and report in status.json
 lua.execute("g_currentMission.vehicleSystem = { vehicles = 5 }; g_currentMission.placeableSystem = 7")

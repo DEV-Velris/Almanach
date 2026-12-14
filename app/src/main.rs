@@ -7,6 +7,7 @@ mod brand;
 mod chart;
 mod data;
 mod geom;
+mod fonts;
 mod history;
 mod icons;
 mod notify;
@@ -69,6 +70,8 @@ struct App {
     dir_edit: String,
     hist: Arc<RwLock<history::HistoryView>>,
     money_start: Option<f64>,
+    /// partie à laquelle `money_start` et les états des écrans se rapportent (`Snapshot::epoch`)
+    epoch: u64,
     contracts: pages::contracts::ContractsState,
     alerts_state: pages::alerts::AlertsState,
     fields: pages::fields::FieldsState,
@@ -90,16 +93,17 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::apply(&cc.egui_ctx);
-        icons::install(&cc.egui_ctx);
         let settings = Settings::load();
+        theme::set_palette(settings.theme.palette());
+        theme::apply(&cc.egui_ctx);
+        fonts::install(&cc.egui_ctx);
         let dir = Arc::new(RwLock::new(settings.resolved_data_dir()));
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
         let hist = Arc::new(RwLock::new(history::HistoryView::default()));
         let shared_settings = Arc::new(RwLock::new(settings.clone()));
         data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), cc.egui_ctx.clone());
         let dir_edit = settings.data_dir.clone();
-        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, db: None, db_key: String::new() }
+        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, db: None, db_key: String::new() }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, alert_count: usize) {
@@ -119,14 +123,14 @@ impl App {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(8.0);
             // état du jeu
-            theme::card().inner_margin(egui::Margin::same(12)).fill(PANEL2).show(ui, |ui| {
+            theme::card().inner_margin(egui::Margin::same(12)).fill(pal().panel2).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 let (dot, text) = if snap.sections.is_empty() {
-                    (FAINT, t(lang, "status.no_data"))
+                    (pal().faint, t(lang, "status.no_data"))
                 } else if snap.connected() {
-                    (GREEN, t(lang, "status.connected"))
+                    (pal().green, t(lang, "status.connected"))
                 } else {
-                    (ORANGE, t(lang, "status.stale"))
+                    (pal().orange, t(lang, "status.stale"))
                 };
                 ui.horizontal(|ui| {
                     theme::dot(ui, dot);
@@ -138,7 +142,7 @@ impl App {
                     ui.label(muted(format!("{} · {} {}", data::s(sg, "map"), if lang == Lang::Fr { "sauvegarde" } else { "savegame" }, data::f(sg, "index") as i64)));
                 }
                 if let Some(age) = snap.age_secs() {
-                    ui.label(RichText::new(format!("{} {} s", t(lang, "status.ago"), age)).size(11.0).color(FAINT));
+                    ui.label(RichText::new(format!("{} {} s", t(lang, "status.ago"), age)).size(11.0).color(pal().faint));
                 }
             });
             if self.nav_item(ui, icons::SETTINGS, t(lang, "nav.settings"), self.page == Page::Settings, None, item_h) {
@@ -151,16 +155,16 @@ impl App {
         let desired = egui::vec2(ui.available_width(), height);
         let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
         if active || resp.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(8), if active { HOVER } else { PANEL2 });
+            ui.painter().rect_filled(rect, CornerRadius::same(8), if active { pal().hover } else { pal().panel2 });
         }
-        let color = if active { TEXT } else { MUTED };
+        let color = if active { pal().text } else { pal().muted };
         let font = egui::FontId::proportional(13.0);
-        icons::paint(ui, rect.left_center() + egui::vec2(24.0, 0.0), glyph, 17.0, if active { ACCENT } else { MUTED });
-        ui.painter().text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, font, if active { TEXT } else { color });
+        icons::paint(ui, rect.left_center() + egui::vec2(24.0, 0.0), glyph, 17.0, if active { pal().accent } else { pal().muted });
+        ui.painter().text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, font, if active { pal().text } else { color });
         if let Some(n) = badge {
             let r = egui::Rect::from_center_size(rect.right_center() - egui::vec2(20.0, 0.0), egui::vec2(24.0, 18.0));
-            ui.painter().rect_filled(r, CornerRadius::same(9), egui::Color32::from_rgb(0x3C, 0x2C, 0x24));
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(11.0), RED);
+            ui.painter().rect_filled(r, CornerRadius::same(9), mix(pal().panel2, pal().red, 0.22));
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(11.0), pal().red);
         }
         resp.clicked()
     }
@@ -196,9 +200,16 @@ impl App {
         });
     }
 
-    fn commit_settings(&mut self) {
+    fn commit_settings(&mut self, ctx: &egui::Context) {
         self.settings.save();
         *self.shared_settings.write().unwrap() = self.settings.clone();
+        // le thème change tout de suite, sans redémarrage
+        let palette = self.settings.theme.palette();
+        if palette != theme::pal() {
+            theme::set_palette(palette);
+            theme::apply(ctx);
+            ctx.request_repaint();
+        }
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -207,28 +218,28 @@ impl App {
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(RichText::new(t(lang, "settings.language")).strong());
-            ui.horizontal(|ui| {
-                changed |= ui.selectable_value(&mut self.settings.lang, Lang::Fr, "Français").changed();
-                changed |= ui.selectable_value(&mut self.settings.lang, Lang::En, "English").changed();
+            theme::segmented(ui, |ui| {
+                changed |= choice(ui, &mut self.settings.lang, Lang::Fr, "Français").changed();
+                changed |= choice(ui, &mut self.settings.lang, Lang::En, "English").changed();
             });
             ui.add_space(10.0);
             ui.label(RichText::new(t(lang, "settings.qty")).strong());
-            ui.horizontal(|ui| {
-                changed |= ui.selectable_value(&mut self.settings.qty, QtyMode::Auto, t(lang, "qty.auto")).changed();
-                changed |= ui.selectable_value(&mut self.settings.qty, QtyMode::Liters, t(lang, "qty.liters")).changed();
-                changed |= ui.selectable_value(&mut self.settings.qty, QtyMode::Tonnes, t(lang, "qty.tonnes")).changed();
+            theme::segmented(ui, |ui| {
+                changed |= choice(ui, &mut self.settings.qty, QtyMode::Auto, t(lang, "qty.auto")).changed();
+                changed |= choice(ui, &mut self.settings.qty, QtyMode::Liters, t(lang, "qty.liters")).changed();
+                changed |= choice(ui, &mut self.settings.qty, QtyMode::Tonnes, t(lang, "qty.tonnes")).changed();
             });
             ui.add_space(10.0);
             ui.label(RichText::new(t(lang, "settings.price")).strong());
-            ui.horizontal(|ui| {
-                changed |= ui.selectable_value(&mut self.settings.price, PriceMode::Auto, t(lang, "qty.auto")).changed();
-                changed |= ui.selectable_value(&mut self.settings.price, PriceMode::Per1000L, t(lang, "price.1000l")).changed();
-                changed |= ui.selectable_value(&mut self.settings.price, PriceMode::PerTonne, t(lang, "price.tonne")).changed();
-                changed |= ui.selectable_value(&mut self.settings.price, PriceMode::Per100Kg, t(lang, "price.100kg")).changed();
+            theme::segmented(ui, |ui| {
+                changed |= choice(ui, &mut self.settings.price, PriceMode::Auto, t(lang, "qty.auto")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::Per1000L, t(lang, "price.1000l")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::PerTonne, t(lang, "price.tonne")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::Per100Kg, t(lang, "price.100kg")).changed();
             });
             ui.add_space(10.0);
             ui.label(RichText::new(t(lang, "settings.dir")).strong());
-            let resp = ui.add(egui::TextEdit::singleline(&mut self.dir_edit).desired_width(f32::INFINITY));
+            let resp = theme::text_input(ui, &mut self.dir_edit, "", f32::INFINITY);
             if resp.lost_focus() && self.dir_edit != self.settings.data_dir {
                 self.settings.data_dir = self.dir_edit.clone();
                 *self.dir.write().unwrap() = self.settings.resolved_data_dir();
@@ -238,23 +249,25 @@ impl App {
             ui.label(muted(self.dir.read().unwrap().display().to_string()));
         });
         ui.add_space(16.0);
+        changed |= pages::appearance::show(ui, lang, &mut self.settings.theme);
+        ui.add_space(16.0);
         pages::diagnostic::show(ui, snap, lang, env!("CARGO_PKG_VERSION"));
         if changed {
-            self.commit_settings();
+            self.commit_settings(ui.ctx());
         }
     }
 }
 
 fn chip(ui: &mut egui::Ui, a: &str, b: &str, accent: bool) {
     egui::Frame::new()
-        .fill(PANEL)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(pal().panel)
+        .stroke(Stroke::new(1.0, pal().border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(muted(a));
-                ui.label(RichText::new(b).size(12.0).strong().color(if accent { ACCENT } else { TEXT }));
+                ui.label(RichText::new(b).size(12.0).strong().color(if accent { pal().accent } else { pal().text }));
             });
         });
 }
@@ -271,6 +284,21 @@ impl eframe::App for App {
         let lang = self.settings.lang;
         let hist = self.hist.read().unwrap().clone();
         let alerts = hist.current.clone();
+        // une autre sauvegarde (ou la même rechargée) a pris la place : l'argent de départ, les sélections et les filtres de la précédente n'ont plus de sens
+        if snap.epoch != self.epoch {
+            self.epoch = snap.epoch;
+            self.money_start = None;
+            self.contracts = Default::default();
+            self.alerts_state = Default::default();
+            self.fields = Default::default();
+            self.todo = Default::default();
+            self.storage = Default::default();
+            self.vehicles = Default::default();
+            self.productions = Default::default();
+            self.animals = Default::default();
+            self.market = Default::default();
+            self.finances = Default::default();
+        }
         if self.money_start.is_none() && snap.sections.contains_key("farm") {
             self.money_start = Some(data::f(snap.data("farm"), "money"));
         }
@@ -280,27 +308,27 @@ impl eframe::App for App {
             self.db_key = hist.save_key.clone();
         }
 
-        egui::Panel::left("sidebar").exact_size(220.0).frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
+        egui::Panel::left("sidebar").exact_size(220.0).frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
             self.sidebar(ui, &snap, hist.unread);
         });
-        egui::Panel::top("topbar").frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(28, 16))).show(ui, |ui| {
+        egui::Panel::top("topbar").frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 16))).show(ui, |ui| {
             self.topbar(ui, &snap);
         });
         let mut action = pages::alerts::AlertsAction::default();
         let mut fields_action = pages::fields::FieldsAction::default();
         let mut animals_action = pages::animals::AnimalsAction::default();
-        let mut productions_mute: Option<(String, bool)> = None;
+        let mut productions_action = pages::productions::ProductionsAction::default();
         let mut map_action = pages::map::MapAction::default();
         let mut farm_go: Option<String> = None;
         let mut todo_go: Option<(&'static str, String)> = None;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.page {
                 Page::Farm => farm_go = pages::farm::show(ui, &snap, lang, &alerts, &hist, self.money_start),
                 Page::Todo => todo_go = pages::todo::show(ui, &snap, lang, &self.settings, &hist, &mut self.todo),
                 Page::Contracts => pages::contracts::show(ui, &snap, lang, &mut self.contracts),
                 Page::Fields => fields_action = pages::fields::show(ui, &snap, lang, &self.settings, &hist, &mut self.fields),
                 Page::Vehicles => pages::vehicles::show(ui, &snap, lang, &hist, &mut self.vehicles),
-                Page::Productions => productions_mute = pages::productions::show(ui, &snap, lang, &self.settings, &hist, &mut self.productions),
+                Page::Productions => productions_action = pages::productions::show(ui, &snap, lang, &self.settings, &hist, &mut self.productions),
                 Page::Animals => animals_action = pages::animals::show(ui, &snap, lang, &self.settings, &hist, &mut self.animals),
                 Page::Map => map_action = pages::map::show(ui, &snap, lang, &self.settings, &hist.ignored, &mut self.map),
                 Page::Market => pages::market::show(ui, &snap, lang, &self.settings, &hist, &mut self.market),
@@ -332,7 +360,7 @@ impl eframe::App for App {
             notify::toast(if lang == Lang::Fr { "Almanach : notification de test" } else { "Almanach: test notification" }, if lang == Lang::Fr { "Si tu vois ceci, les notifications fonctionnent." } else { "If you see this, notifications work." });
         }
         if action.settings_changed {
-            self.commit_settings();
+            self.commit_settings(ui.ctx());
         }
         if action.mark_all || !action.mark_read.is_empty() {
             if let Some(db) = &self.db {
@@ -363,11 +391,23 @@ impl eframe::App for App {
             }
             self.hist.write().unwrap().dirty = true;
         }
-        if let Some((key, on)) = productions_mute {
+        if let Some((key, on)) = productions_action.mute {
             if let Some(db) = &self.db {
                 let _ = db.set_ignored(&key, on);
             }
             self.hist.write().unwrap().dirty = true;
+        }
+        if let Some((key, pct)) = productions_action.threshold {
+            if let Some(db) = &self.db {
+                let _ = db.set_prod_threshold(&key, pct);
+            }
+            // la valeur affichée vient de cette copie : on la met à jour tout de suite (le thread de données ne la relit que sous ~1 s), sinon un glissement « recolle » à l'ancienne valeur
+            let mut h = self.hist.write().unwrap();
+            match pct {
+                Some(p) => h.prod_thr.insert(key, p),
+                None => h.prod_thr.remove(&key),
+            };
+            h.dirty = true;
         }
         if let Some((field, on)) = fields_action.set_pasture {
             if let Some(db) = &self.db {

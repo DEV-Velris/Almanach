@@ -177,12 +177,12 @@ pub fn label(lang: Lang, k: Kind) -> &'static str {
 
 fn dot_color(t: &Task) -> Color32 {
     match t.kind {
-        Kind::Contract => if t.a * 60.0 < 720.0 { RED } else { ACCENT },
-        Kind::Withered => RED,
-        Kind::Harvest => GREEN,
-        Kind::Weeds | Kind::Nitrogen | Kind::Lime => ORANGE,
-        Kind::Sow => ACCENT,
-        Kind::Stones => MUTED,
+        Kind::Contract => if t.a * 60.0 < 720.0 { pal().red } else { pal().accent },
+        Kind::Withered => pal().red,
+        Kind::Harvest => pal().green,
+        Kind::Weeds | Kind::Nitrogen | Kind::Lime => pal().orange,
+        Kind::Sow => pal().accent,
+        Kind::Stones => pal().muted,
     }
 }
 
@@ -374,10 +374,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let ha = |ks: &[Kind]| tasks.iter().filter(|t| ks.contains(&t.kind)).fold(0.0, |acc, t| acc + t.area);
     let treat = [Kind::Weeds, Kind::Nitrogen, Kind::Lime];
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Travaux à faire" } else { "Jobs to do" }, &tasks.len().to_string(), &forecast_sentence(lang, &fc), if fc.next_wet == Some(1) || fc.raining_now || !fc.wet_hours.is_empty() { BLUE } else { MUTED }, TEXT),
-        1 => kpi(ui, if fr { "À récolter" } else { "To harvest" }, &count(&[Kind::Harvest]).to_string(), &format!("{} ha", fmt_dec(lang, ha(&[Kind::Harvest]), 1)), GREEN, if count(&[Kind::Harvest]) > 0 { GREEN } else { TEXT }),
-        2 => kpi(ui, if fr { "Traitements" } else { "Treatments" }, &count(&treat).to_string(), &format!("{} · {} · {}", if fr { "herbes" } else { "weeds" }, if fr { "azote" } else { "nitrogen" }, if fr { "chaux" } else { "lime" }), MUTED, TEXT),
-        _ => kpi(ui, if fr { "À semer" } else { "To sow" }, &count(&[Kind::Sow]).to_string(), &format!("{} ha", fmt_dec(lang, ha(&[Kind::Sow]), 1)), ACCENT, TEXT),
+        0 => kpi(ui, if fr { "Travaux à faire" } else { "Jobs to do" }, &tasks.len().to_string(), &forecast_sentence(lang, &fc), if fc.next_wet == Some(1) || fc.raining_now || !fc.wet_hours.is_empty() { pal().blue } else { pal().muted }, pal().text),
+        1 => kpi(ui, if fr { "À récolter" } else { "To harvest" }, &count(&[Kind::Harvest]).to_string(), &format!("{} ha", fmt_dec(lang, ha(&[Kind::Harvest]), 1)), pal().green, if count(&[Kind::Harvest]) > 0 { pal().green } else { pal().text }),
+        2 => kpi(ui, if fr { "Traitements" } else { "Treatments" }, &count(&treat).to_string(), &format!("{} · {} · {}", if fr { "herbes" } else { "weeds" }, if fr { "azote" } else { "nitrogen" }, if fr { "chaux" } else { "lime" }), pal().muted, pal().text),
+        _ => kpi(ui, if fr { "À semer" } else { "To sow" }, &count(&[Kind::Sow]).to_string(), &format!("{} ha", fmt_dec(lang, ha(&[Kind::Sow]), 1)), pal().accent, pal().text),
     });
     ui.add_space(16.0);
 
@@ -432,7 +432,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 table_header(ui, &widths, |i, ui| {
                     let (col, name) = heads[i];
                     let Some(col) = col else {
-                        ui.label(RichText::new(name).size(11.0).color(FAINT).strong());
+                        ui.label(RichText::new(name).size(11.0).color(pal().faint).strong());
                         return;
                     };
                     let state = if st.sort == col { Some(st.asc) } else { None };
@@ -454,7 +454,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         }
                         1 => cell_text(ui, RichText::new(&t.field).size(12.0)),
                         2 => cell_text(ui, RichText::new(if t.crop.is_empty() { "—" } else { &t.crop }).size(12.0)),
-                        3 => cell_text(ui, RichText::new(match (t.kind, &rain_tag) { (Kind::Harvest, Some(tag)) => format!("{}  ·  {tag}", detail(lang, t)), _ => detail(lang, t) }).size(12.0).color(MUTED)),
+                        3 => cell_text(ui, RichText::new(match (t.kind, &rain_tag) { (Kind::Harvest, Some(tag)) => format!("{}  ·  {tag}", detail(lang, t)), _ => detail(lang, t) }).size(12.0).color(pal().muted)),
                         _ => cell_text(ui, RichText::new(if t.area > 0.0 { format!("{} ha", fmt_dec(lang, t.area, 1)) } else { "—".into() }).size(12.0)),
                     });
                     if resp.clicked() {
@@ -470,13 +470,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let nxt = egui::Button::new(RichText::new(crate::icons::CHEV_RIGHT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page + 1 < pages, nxt).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
                                 st.page += 1;
                             }
                             ui.label(muted(format!("{} / {}", st.page + 1, pages)));
-                            let prv = egui::Button::new(RichText::new(crate::icons::CHEV_LEFT).family(crate::icons::family()));
-                            if ui.add_enabled(st.page > 0, prv).clicked() {
+                            if icon_button(ui, crate::icons::CHEV_LEFT, st.page > 0).clicked() {
                                 st.page -= 1;
                             }
                         });
@@ -490,7 +488,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.label(RichText::new(if fr { "Prévisions" } else { "Forecast" }).strong());
                 ui.add_space(4.0);
                 if crate::weather::slots(snap).is_empty() {
-                    ui.label(RichText::new(forecast_sentence(lang, &fc)).size(13.0).strong().color(if fc.raining_now || fc.next_wet.is_some() { BLUE } else { GREEN }));
+                    ui.label(RichText::new(forecast_sentence(lang, &fc)).size(13.0).strong().color(if fc.raining_now || fc.next_wet.is_some() { pal().blue } else { pal().green }));
                 } else {
                     crate::pages::farm::outlook_lines(ui, snap, lang);
                 }
@@ -510,7 +508,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         ui.add_sized([74.0, 18.0], egui::Label::new(muted(match *off { 1 => if fr { "Demain".to_string() } else { "Tomorrow".to_string() }, o => format!("+{o} {}", if fr { "j" } else { "d" }) })));
                         let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                         crate::icons::paint(ui, r.center(), glyph, 14.0, color);
-                        ui.label(RichText::new(name).size(12.0).color(if is_wet(ty) { BLUE } else { TEXT }));
+                        ui.label(RichText::new(name).size(12.0).color(if is_wet(ty) { pal().blue } else { pal().text }));
                     });
                 }
             });
