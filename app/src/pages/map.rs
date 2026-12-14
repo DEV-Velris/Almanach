@@ -1014,8 +1014,11 @@ fn alpha(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
+/// Fond des étiquettes et des marqueurs posés sur l'image de la carte : toujours sombre (leur texte est blanc), quel que soit le thème.
+const OVERLAY: Color32 = Color32::from_rgb(14, 20, 16);
+
 fn draw_marker(p: &egui::Painter, m: &Marker, c: Pos2, zoom: f32, selected: bool, hovered: bool) {
-    let dark = pal().bg;
+    let dark = OVERLAY;
     let boost = if hovered || selected { 2.0 } else { 0.0 };
     match m.kind {
         Kind::Field => {
@@ -1069,7 +1072,7 @@ fn draw_marker(p: &egui::Painter, m: &Marker, c: Pos2, zoom: f32, selected: bool
 fn pill(p: &egui::Painter, at_left_mid: Pos2, text: &str, size: f32, color: Color32) {
     let galley = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), color);
     let at = at_left_mid - Vec2::new(0.0, galley.size().y / 2.0);
-    p.rect_filled(Rect::from_min_size(at - Vec2::new(3.0, 1.0), galley.size() + Vec2::new(6.0, 2.0)), 3.0, alpha(pal().bg, 210));
+    p.rect_filled(Rect::from_min_size(at - Vec2::new(3.0, 1.0), galley.size() + Vec2::new(6.0, 2.0)), 3.0, alpha(OVERLAY, 210));
     p.galley(at, galley, color);
 }
 
@@ -1481,7 +1484,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             for (c, id, owned) in &labels {
                 let galley = painter.layout_no_wrap(id.clone(), egui::FontId::proportional(if *owned { 11.0 } else { 9.5 }), Color32::WHITE);
                 let r = Rect::from_center_size(*c, galley.size() + Vec2::new(6.0, 2.0));
-                painter.rect_filled(r, 4.0, alpha(pal().bg, if *owned { 220 } else { 150 }));
+                painter.rect_filled(r, 4.0, alpha(OVERLAY, if *owned { 220 } else { 150 }));
                 painter.galley(r.min + Vec2::new(3.0, 1.0), galley, Color32::WHITE);
             }
             // infobulle d'un champ (seulement si aucun repère n'est visé)

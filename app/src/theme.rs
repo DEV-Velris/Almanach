@@ -70,6 +70,124 @@ impl Palette {
     }
 }
 
+/// Couleurs que le joueur règle : clés stables, utilisées dans le fichier de réglages.
+pub const BASE_KEYS: [&str; 9] = ["bg", "panel", "text", "muted", "accent", "green", "red", "orange", "blue"];
+/// Couleurs déduites des précédentes (surcharge possible dans « Avancé »).
+pub const DERIVED_KEYS: [&str; 4] = ["panel2", "hover", "border", "faint"];
+/// Préréglages proposés, dans l'ordre d'affichage.
+pub const PRESETS: [&str; 4] = ["forest", "night", "charcoal", "light"];
+
+impl Palette {
+    /// Valeur d'une couleur par sa clé (`BASE_KEYS` ou `DERIVED_KEYS`).
+    pub fn get(&self, key: &str) -> Option<Color32> {
+        Some(match key {
+            "bg" => self.bg,
+            "panel" => self.panel,
+            "panel2" => self.panel2,
+            "border" => self.border,
+            "hover" => self.hover,
+            "text" => self.text,
+            "muted" => self.muted,
+            "faint" => self.faint,
+            "accent" => self.accent,
+            "green" => self.green,
+            "red" => self.red,
+            "blue" => self.blue,
+            "orange" => self.orange,
+            _ => return None,
+        })
+    }
+
+    /// Change une couleur par sa clé ; faux si la clé est inconnue.
+    pub fn set(&mut self, key: &str, c: Color32) -> bool {
+        let slot = match key {
+            "bg" => &mut self.bg,
+            "panel" => &mut self.panel,
+            "panel2" => &mut self.panel2,
+            "border" => &mut self.border,
+            "hover" => &mut self.hover,
+            "text" => &mut self.text,
+            "muted" => &mut self.muted,
+            "faint" => &mut self.faint,
+            "accent" => &mut self.accent,
+            "green" => &mut self.green,
+            "red" => &mut self.red,
+            "blue" => &mut self.blue,
+            "orange" => &mut self.orange,
+            _ => return false,
+        };
+        *slot = c;
+        true
+    }
+
+    /// Recalcule `panel2`, `hover`, `border` et `faint` à partir de `bg`, `panel`, `text` et `muted`.
+    /// Les facteurs reproduisent, à quelques niveaux près, ceux du thème d'origine : les surfaces et filets sont le panneau
+    /// tiré vers la couleur du texte, le texte discret est le texte atténué ramené vers le fond.
+    pub fn derive(&mut self) {
+        self.panel2 = mix(self.panel, self.text, 0.04);
+        self.hover = mix(self.panel, self.text, 0.07);
+        self.border = mix(self.panel, self.text, 0.11);
+        self.faint = mix(self.bg, self.muted, 0.64);
+    }
+
+    /// Un préréglage par son identifiant ; un identifiant inconnu donne le thème d'origine.
+    pub fn preset(id: &str) -> Self {
+        let rgb = |h: u32| Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8);
+        let mut p = Self::forest();
+        match id {
+            "night" => {
+                p.bg = rgb(0x0C111B);
+                p.panel = rgb(0x141B2A);
+                p.text = rgb(0xE6EAF4);
+                p.muted = rgb(0x8D98B2);
+                p.blue = rgb(0x5AA9F0);
+            }
+            "charcoal" => {
+                p.bg = rgb(0x101010);
+                p.panel = rgb(0x1A1A1A);
+                p.text = rgb(0xECECEC);
+                p.muted = rgb(0x9B9B9B);
+            }
+            "light" => {
+                p.bg = rgb(0xF2F4F1);
+                p.panel = rgb(0xFFFFFF);
+                p.text = rgb(0x17211B);
+                p.muted = rgb(0x56665C);
+                p.accent = rgb(0xA97300);
+                p.green = rgb(0x1B8A48);
+                p.red = rgb(0xC8381F);
+                p.orange = rgb(0xB85C00);
+                p.blue = rgb(0x1F6FB2);
+            }
+            _ => return p,
+        }
+        p.derive();
+        p
+    }
+}
+
+/// « #RRGGBB » en minuscules.
+pub fn to_hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+/// « #RRGGBB », « RRGGBB » ou « #RGB » (avec ou sans dièse, majuscules ou minuscules) ; `None` si le texte n'est pas une couleur.
+pub fn from_hex(s: &str) -> Option<Color32> {
+    let h = s.trim().trim_start_matches('#');
+    if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    match h.len() {
+        6 => Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)),
+        3 => {
+            let d = |n: u32| ((v >> n) & 0xF) as u8 * 17;
+            Some(Color32::from_rgb(d(8), d(4), d(0)))
+        }
+        _ => None,
+    }
+}
+
 thread_local! {
     /// Palette de l'interface, propre au fil d'affichage (les tests de rendu tournent en parallèle, chacun avec la sienne).
     static PALETTE: std::cell::Cell<Palette> = const { std::cell::Cell::new(Palette::forest()) };
@@ -144,7 +262,7 @@ pub fn focus_ring(painter: &egui::Painter, rect: egui::Rect, radius: u8) {
 }
 
 pub fn apply(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
+    let mut v = if pal().is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
     let r = CornerRadius::same(RADIUS);
     let well = pal().well();
     v.panel_fill = pal().bg;
@@ -178,6 +296,9 @@ pub fn apply(ctx: &egui::Context) {
         w.expansion = 0.0;
     }
     v.selection.bg_fill = mix(pal().bg, pal().accent, 0.22);
+    v.hyperlink_color = pal().blue;
+    v.warn_fg_color = pal().orange;
+    v.error_fg_color = pal().red;
     v.selection.stroke = Stroke::new(1.0, pal().accent);
     ctx.set_visuals(v);
     // Inter est plus large qu'Ubuntu Light à corps égal : tailles de base un cran plus petites

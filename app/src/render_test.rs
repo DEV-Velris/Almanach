@@ -430,14 +430,13 @@ mod tests {
     }
 
     /// Planche de composants dans egui (polices et thème réels) : boutons, champs, segments, puces, étiquettes, interrupteurs, barres.
-    #[test]
-    fn render_components_board() {
+    /// Une planche de composants (boutons, champs, segments, puces, étiquettes, interrupteurs, barres) avec la palette courante.
+    fn board_frame(size: (f32, f32)) -> Frame {
         use crate::theme::*;
-        let dir = out_dir();
         let mut text = String::from("…/modSettings/FS25_Almanach");
         let (mut a, mut b, mut c) = (15.0f64, 25.0f64, 6.3f64);
         let (mut seg, mut tog_on, mut tog_off, mut cb_on, mut cb_off) = (1usize, true, false, true, false);
-        let _ = render((960.0, 620.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+        render(size, 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::same(20))).show(ui, |ui| {
                 card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -499,7 +498,12 @@ mod tests {
                 });
             });
         })
-        .save(&dir.join("components_board.png"));
+    }
+
+    /// Planche de composants dans egui (polices et thème réels).
+    #[test]
+    fn render_components_board() {
+        board_frame((960.0, 620.0)).save(&out_dir().join("components_board.png"));
     }
 
     /// Écran Productions avec deux sites en JSON (sans données réelles) : états à pastille, seuils personnalisés, bouton de surveillance.
@@ -666,13 +670,10 @@ mod tests {
         frame.save(&out_dir().join("tags_125.png"));
     }
 
-    /// Un PNG par écran (contenu de la zone centrale, sans barre latérale ni bandeau du haut), avec les données de `ALMANACH_TEST_DATA`
-    /// et un élément sélectionné quand l'écran a une fiche de détail. La carte a ses propres rendus (`render_map_pages`).
-    #[test]
-    fn render_every_page() {
+    /// Un PNG par écran (contenu de la zone centrale, sans barre latérale ni bandeau du haut), avec les données de `snap`
+    /// et un élément sélectionné quand l'écran a une fiche de détail. Palette courante du fil d'exécution.
+    fn every_page(snap: &Shared, dir: &std::path::Path, prefix: &str) {
         use crate::pages::*;
-        let Some(snap) = snapshot() else { return };
-        let dir = out_dir();
         let g = snap.read().unwrap();
         let settings = Settings::default();
         let mut hist = crate::history::HistoryView::default();
@@ -692,7 +693,7 @@ mod tests {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| ui_fn(ui));
                 });
             })
-            .save(&dir.join(format!("page_{name}.png")));
+            .save(&dir.join(format!("{prefix}_{name}.png")));
         };
         for lang in [Lang::Fr] {
             shot("01_ferme", &mut |ui| { let _ = farm::show(ui, &g, lang, &[], &hist, None); });
@@ -725,6 +726,49 @@ mod tests {
             let mut st = finances::FinancesState::default();
             shot("11_finances", &mut |ui| finances::show(ui, &g, lang, &hist, &mut st));
         }
+    }
+
+    /// Un PNG par écran (thème d'origine), avec les données de `ALMANACH_TEST_DATA`. La carte a ses propres rendus (`render_map_pages`).
+    #[test]
+    fn render_every_page() {
+        let Some(snap) = snapshot() else { return };
+        every_page(&snap, &out_dir(), "page");
+    }
+
+    /// Les mêmes écrans avec chacun des autres préréglages (`theme_<préréglage>_<écran>.png`).
+    #[test]
+    fn render_every_page_in_every_theme() {
+        let Some(snap) = snapshot() else { return };
+        for id in crate::theme::PRESETS.iter().filter(|id| **id != "forest") {
+            crate::theme::set_palette(crate::theme::Palette::preset(id));
+            every_page(&snap, &out_dir(), &format!("theme_{id}"));
+        }
+        crate::theme::set_palette(crate::theme::Palette::forest());
+    }
+
+    /// Planche de composants et carte « Apparence » pour chaque préréglage, puis avec des couleurs choisies à la main (sans données réelles).
+    #[test]
+    fn render_theme_cards_and_boards() {
+        use crate::settings::{Lang, ThemeSettings};
+        let dir = out_dir();
+        for id in crate::theme::PRESETS {
+            crate::theme::set_palette(crate::theme::Palette::preset(id));
+            board_frame((960.0, 620.0)).save(&dir.join(format!("theme_{id}_board.png")));
+        }
+        // carte « Apparence » : thème d'origine, puis thème personnalisé avec un texte volontairement trop pâle (avertissement de contraste)
+        let mut custom = ThemeSettings { preset: "night".into(), ..Default::default() };
+        custom.custom.insert("accent".into(), "#ff6f61".into());
+        custom.custom.insert("text".into(), "#55606f".into());
+        for (name, mut th) in [("default", ThemeSettings::default()), ("custom", custom)] {
+            crate::theme::set_palette(th.palette());
+            let _ = render((1000.0, 330.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::same(20))).show(ui, |ui| {
+                    let _ = crate::pages::appearance::show(ui, Lang::Fr, &mut th);
+                });
+            })
+            .save(&dir.join(format!("theme_card_{name}.png")));
+        }
+        crate::theme::set_palette(crate::theme::Palette::forest());
     }
 
     /// Écrans × données × langue × taille de fenêtre : aucun ne doit paniquer (le build release est en `panic = "abort"` : une panique

@@ -91,9 +91,10 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let settings = Settings::load();
+        theme::set_palette(settings.theme.palette());
         theme::apply(&cc.egui_ctx);
         fonts::install(&cc.egui_ctx);
-        let settings = Settings::load();
         let dir = Arc::new(RwLock::new(settings.resolved_data_dir()));
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
         let hist = Arc::new(RwLock::new(history::HistoryView::default()));
@@ -197,9 +198,16 @@ impl App {
         });
     }
 
-    fn commit_settings(&mut self) {
+    fn commit_settings(&mut self, ctx: &egui::Context) {
         self.settings.save();
         *self.shared_settings.write().unwrap() = self.settings.clone();
+        // le thème change tout de suite, sans redémarrage
+        let palette = self.settings.theme.palette();
+        if palette != theme::pal() {
+            theme::set_palette(palette);
+            theme::apply(ctx);
+            ctx.request_repaint();
+        }
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
@@ -239,9 +247,11 @@ impl App {
             ui.label(muted(self.dir.read().unwrap().display().to_string()));
         });
         ui.add_space(16.0);
+        changed |= pages::appearance::show(ui, lang, &mut self.settings.theme);
+        ui.add_space(16.0);
         pages::diagnostic::show(ui, snap, lang, env!("CARGO_PKG_VERSION"));
         if changed {
-            self.commit_settings();
+            self.commit_settings(ui.ctx());
         }
     }
 }
@@ -333,7 +343,7 @@ impl eframe::App for App {
             notify::toast(if lang == Lang::Fr { "Almanach : notification de test" } else { "Almanach: test notification" }, if lang == Lang::Fr { "Si tu vois ceci, les notifications fonctionnent." } else { "If you see this, notifications work." });
         }
         if action.settings_changed {
-            self.commit_settings();
+            self.commit_settings(ui.ctx());
         }
         if action.mark_all || !action.mark_read.is_empty() {
             if let Some(db) = &self.db {
