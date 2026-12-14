@@ -1,4 +1,5 @@
 //! Thème sombre vert (mêmes couleurs que les maquettes Figma) et petits composants réutilisables.
+use eframe::egui::emath::GuiRounding;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
 
 pub const BG: Color32 = Color32::from_rgb(0x0E, 0x14, 0x10);
@@ -37,6 +38,21 @@ pub fn alpha(c: Color32, a: u8) -> Color32 {
 /// Texte en graisse medium (boutons, filtres, valeurs).
 pub fn medium(text: impl Into<String>, size: f32) -> RichText {
     RichText::new(text.into()).size(size).family(crate::fonts::medium())
+}
+
+/// Cale un rectangle sur la grille de pixels physiques : coin haut-gauche arrondi au pixel, taille en nombre entier de pixels.
+/// Sans ça, des lignes de 30 pt qui tombent sur des demi-pixels (Windows à 125 % ou 150 %) donnent des composants de 33 ou 34 px
+/// de haut et des bords plus ou moins nets d'une ligne à l'autre. À appliquer à tout composant dessiné à la main.
+pub fn snap(ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
+    let ppp = ui.pixels_per_point();
+    let size = egui::vec2((rect.width() * ppp).round() / ppp, (rect.height() * ppp).round() / ppp);
+    egui::Rect::from_min_size(rect.min.round_to_pixels(ppp), size)
+}
+
+/// Ordonnée d'un filet de 1 px calée au centre d'un pixel physique (un trait posé entre deux pixels serait étalé sur les deux).
+pub fn snap_line_y(ui: &egui::Ui, y: f32) -> f32 {
+    let ppp = ui.pixels_per_point();
+    ((y * ppp).floor() + 0.5) / ppp
 }
 
 /// Anneau de focus : trait d'accent à l'intérieur et halo translucide autour.
@@ -118,6 +134,7 @@ pub fn kpi(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, sub_color: Co
 /// Barre de progression fine (0..1).
 pub fn bar(ui: &mut egui::Ui, frac: f32, color: Color32, width: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 6.0), egui::Sense::hover());
+    let rect = snap(ui, rect);
     ui.painter().rect_filled(rect, CornerRadius::same(3), BORDER);
     let mut fill = rect;
     fill.set_width((width * frac.clamp(0.0, 1.0)).max(if frac > 0.0 { 2.0 } else { 0.0 }));
@@ -130,24 +147,33 @@ pub fn dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().circle_filled(r.center(), 4.0, color);
 }
 
-/// Étiquette colorée arrondie (comme « Prêt », « Nourriture » dans les maquettes).
+/// Hauteur d'une étiquette (capsule) : fixe, pour qu'elle ne s'étire pas dans une ligne de tableau centrée.
+const TAG_H: f32 = 20.0;
+
+fn paint_tag(ui: &mut egui::Ui, text: &str, color: Color32, dot: bool) {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::new(11.0, crate::fonts::medium()), color);
+    let dot_w = if dot { 13.0 } else { 0.0 };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(galley.size().x + 18.0 + dot_w, TAG_H), egui::Sense::hover());
+    let rect = snap(ui, rect);
+    ui.painter().rect_filled(rect, CornerRadius::same((TAG_H / 2.0) as u8), alpha(color, 38));
+    let mut x = rect.left() + 9.0;
+    if dot {
+        let c = egui::pos2(x + 4.0, rect.center().y);
+        ui.painter().circle_filled(c, 4.5, alpha(color, 50));
+        ui.painter().circle_filled(c, 2.8, color);
+        x += dot_w;
+    }
+    ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0).round_to_pixels(ui.pixels_per_point()), galley, color);
+}
+
+/// Étiquette colorée en capsule (comme « Prêt », « Nourriture » dans les maquettes).
 pub fn tag(ui: &mut egui::Ui, text: &str, color: Color32) {
-    Frame::new().fill(alpha(color, 38)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(8, 1)).show(ui, |ui| {
-        ui.label(medium(text, 11.0).color(color));
-    });
+    paint_tag(ui, text, color, false);
 }
 
 /// Étiquette d'état : comme `tag`, avec une pastille lumineuse devant le texte.
 pub fn tag_dot(ui: &mut egui::Ui, text: &str, color: Color32) {
-    Frame::new().fill(alpha(color, 38)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(8, 1)).show(ui, |ui| {
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-            ui.painter().circle_filled(r.center(), 4.5, alpha(color, 50));
-            ui.painter().circle_filled(r.center(), 2.8, color);
-            ui.label(medium(text, 11.0).color(color));
-        });
-    });
+    paint_tag(ui, text, color, true);
 }
 
 /// Répartit des colonnes de largeurs proportionnelles (ratios) avec un espace fixe ; la hauteur de la rangée = la plus haute.
@@ -217,7 +243,7 @@ pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, label: impl Into<String>) -> e
         *on = !*on;
         resp.mark_changed();
     }
-    let box_rect = egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - BOX / 2.0), egui::vec2(BOX, BOX));
+    let box_rect = snap(ui, egui::Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - BOX / 2.0), egui::vec2(BOX, BOX)));
     paint_check_box(ui.painter(), box_rect, *on, resp.hovered(), enabled);
     ui.painter().galley(egui::pos2(box_rect.right() + 9.0, rect.center().y - galley.size().y / 2.0), galley, if enabled { TEXT } else { FAINT });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -228,6 +254,7 @@ pub fn chip(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
     let font = egui::FontId::new(12.0, crate::fonts::medium());
     let size = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT).size();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size.x + 22.0, 26.0), egui::Sense::click());
+    let rect = snap(ui, rect);
     let t = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.12);
     let r = CornerRadius::same(13);
     if selected {
@@ -262,6 +289,7 @@ pub fn segment(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response
     let font = egui::FontId::new(12.5, crate::fonts::medium());
     let size = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT).size();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size.x + 26.0, CTRL_H - 6.0), egui::Sense::click());
+    let rect = snap(ui, rect);
     let t = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.12);
     let sel = ui.ctx().animate_bool_with_time(resp.id.with("sel"), selected, 0.14);
     let r = CornerRadius::same(RADIUS);
@@ -286,6 +314,7 @@ pub fn choice<T: PartialEq>(ui: &mut egui::Ui, current: &mut T, value: T, label:
 /// Interrupteur on/off : le bouton glisse.
 pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
     let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(34.0, 20.0), egui::Sense::click());
+    let rect = snap(ui, rect);
     let mut changed = false;
     if resp.clicked() {
         *on = !*on;
@@ -322,6 +351,7 @@ fn paint_button(ui: &mut egui::Ui, label: &str, icon: bool, kind: BtnKind, h: f3
     let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x;
     let w = if icon { h } else { tw + if small { 20.0 } else { 28.0 } };
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    let rect = snap(ui, rect);
     let t = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered() && enabled, 0.12);
     let down = resp.is_pointer_button_down_on() && enabled;
     let (mut fill, mut fg) = match kind {
@@ -378,6 +408,7 @@ pub fn icon_button(ui: &mut egui::Ui, glyph: &str, enabled: bool) -> egui::Respo
 fn field_frame(ui: &mut egui::Ui, width: f32) -> (egui::Rect, f32) {
     let w = if width.is_finite() { width } else { ui.available_width() };
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, CTRL_H), egui::Sense::hover());
+    let rect = snap(ui, rect);
     let hov = ui.rect_contains_pointer(rect);
     let t = ui.ctx().animate_bool_with_time(egui::Id::new(("field", rect.min.x as i32, rect.min.y as i32)), hov, 0.12);
     ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), mix(BG, Color32::BLACK, 0.3 * t));
@@ -511,6 +542,7 @@ pub fn table_header(ui: &mut egui::Ui, widths: &[f32], cell: impl FnMut(usize, &
 pub fn table_row(ui: &mut egui::Ui, widths: &[f32], h: f32, selected: bool, cell: impl FnMut(usize, &mut egui::Ui)) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
     let hovered = ui.rect_contains_pointer(rect);
+    let rect = snap(ui, rect);
     if selected {
         ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(0xF0, 0xC4, 0x3C, 38));
         let bar = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), egui::vec2(3.0, h - 10.0));
@@ -518,7 +550,8 @@ pub fn table_row(ui: &mut egui::Ui, widths: &[f32], h: f32, selected: bool, cell
     } else if hovered {
         ui.painter().rect_filled(rect, CornerRadius::same(6), PANEL2);
     }
-    ui.painter().line_segment([rect.left_bottom() + egui::vec2(6.0, 0.0), rect.right_bottom() - egui::vec2(6.0, 0.0)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2A, 0x3B, 0x30, 110)));
+    let line_y = snap_line_y(ui, rect.bottom());
+    ui.painter().line_segment([egui::pos2(rect.left() + 6.0, line_y), egui::pos2(rect.right() - 6.0, line_y)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2A, 0x3B, 0x30, 110)));
     lay_cells(ui, rect, widths, cell);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

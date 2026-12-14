@@ -573,6 +573,155 @@ mod tests {
         .save(&dir.join("market_prices.png"));
     }
 
+    /// Les bords d'une étiquette doivent être pixel pour pixel identiques d'une ligne à l'autre, quelle que soit l'échelle d'affichage
+    /// (Windows 125 %, 150 %…) : sinon des lignes de 30 pt qui tombent sur des demi-pixels donnent des contours de netteté différente.
+    /// Compare la zone du bord gauche et des coins (sans texte) de sept étiquettes empilées comme dans un tableau.
+    fn tag_patches(ppp: f32, draw: impl Fn(&mut egui::Ui) + Copy) -> Vec<Vec<[u8; 4]>> {
+        use crate::theme::*;
+        let frame = render((300.0, 330.0), 3, move |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); ctx.set_pixels_per_point(ppp); }, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(20))).show(ui, |ui| {
+                for _ in 0..7 {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 30.0), egui::Sense::hover());
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                    draw(&mut c);
+                }
+            });
+        });
+        let g = |x: usize, y: usize| frame.px[y * frame.w + x][1];
+        let probe = ((20.0 + 4.0) * ppp) as usize;
+        let bg_g = BG.g();
+        // tranches verticales où le pixel de la colonne de sondage n'est plus le fond
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut start = None;
+        for y in 0..frame.h {
+            let on = g(probe, y) > bg_g + 2;
+            match (on, start) {
+                (true, None) => start = Some(y),
+                (false, Some(s)) => { runs.push((s, y)); start = None; }
+                _ => {}
+            }
+        }
+        let x0 = (20.0 * ppp) as usize - 1;
+        let x1 = x0 + (6.0 * ppp) as usize + 3;
+        runs.iter().map(|&(s, e)| {
+            let mut patch = vec![[e as u8 - s as u8, 0, 0, 0]];
+            for y in (s - 1)..(e + 1) {
+                for x in x0..x1 {
+                    patch.push(frame.px[y * frame.w + x]);
+                }
+            }
+            patch
+        }).collect()
+    }
+
+    #[test]
+    fn custom_widget_edges_are_identical_in_every_row() {
+        use crate::theme::*;
+        type Draw = fn(&mut egui::Ui);
+        let widgets: [(&str, Draw); 8] = [
+            ("étiquette", |ui| tag(ui, "Disponible", GREEN)),
+            ("étiquette à pastille", |ui| tag_dot(ui, "En marche", GREEN)),
+            ("étiquette sombre", |ui| tag(ui, "Terminé", MUTED)),
+            ("bouton", |ui| { button(ui, "Voir"); }),
+            ("bouton compact", |ui| { button_small(ui, "Réactiver"); }),
+            ("puce", |ui| { chip(ui, false, "Blé"); }),
+            ("puce active", |ui| { chip(ui, true, "Blé"); }),
+            ("interrupteur", |ui| { let mut on = true; toggle(ui, &mut on); }),
+        ];
+        for (name, draw) in widgets {
+            for ppp in [1.0f32, 1.25, 1.5, 1.75, 2.0] {
+                let patches = tag_patches(ppp, draw);
+                assert_eq!(patches.len(), 7, "{name} à {ppp} : sept composants attendus");
+                for (i, p) in patches.iter().enumerate() {
+                    let worst = p.iter().zip(&patches[0]).flat_map(|(a, b)| (0..3).map(move |k| (a[k] as i32 - b[k] as i32).abs())).max().unwrap_or(0);
+                    println!("{name} à {ppp} : n° {} écart max {worst}", i + 1);
+                    assert!(p.len() == patches[0].len() && p[0] == patches[0][0] && worst <= 2, "{name} à l'échelle {ppp} : le bord du n° {} diffère du premier (écart max {worst}, hauteur {} px contre {} px)", i + 1, p[0][0], patches[0][0][0]);
+                }
+            }
+        }
+    }
+
+    /// Colonne d'étiquettes dans des lignes de tableau à 125 % d'échelle (le cas qui montrait des bords instables).
+    #[test]
+    fn render_tag_column_at_125() {
+        use crate::theme::*;
+        let frame = render((120.0, 330.0), 3, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); ctx.set_pixels_per_point(1.25); }, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(PANEL).inner_margin(egui::Margin::same(14))).show(ui, |ui| {
+                for i in 0..9 {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(100.0, 30.0), egui::Sense::hover());
+                    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                    match i % 3 {
+                        0 => tag(&mut c, "Disponible", GREEN),
+                        1 => tag(&mut c, "En cours", ACCENT),
+                        _ => tag(&mut c, "Terminé", MUTED),
+                    }
+                }
+            });
+        });
+        frame.save(&out_dir().join("tags_125.png"));
+    }
+
+    /// Un PNG par écran (contenu de la zone centrale, sans barre latérale ni bandeau du haut), avec les données de `ALMANACH_TEST_DATA`
+    /// et un élément sélectionné quand l'écran a une fiche de détail. La carte a ses propres rendus (`render_map_pages`).
+    #[test]
+    fn render_every_page() {
+        use crate::pages::*;
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let g = snap.read().unwrap();
+        let settings = Settings::default();
+        let mut hist = crate::history::HistoryView::default();
+        hist.game_day = 167;
+        let row = |id: i64, kind: &str, obj: &str, subject: &str, value: f64, severity: i64, read: bool| crate::history::AlertRow { id, kind: kind.into(), obj_id: obj.into(), subject: subject.into(), detail: String::new(), value, severity, day: 167, clock: "08:12".into(), resolved: false, read };
+        hist.journal = vec![
+            row(1, "prodin", "BGA:SILAGE", "Usine de biogaz · Ensilage", 12.0, 1, false),
+            row(2, "production", "BGA:silage", "Usine de biogaz · Ensilage", 1.0, 1, false),
+            row(3, "prodout", "BGA:DIGESTATE", "Usine de biogaz · Digestat", 4.0, 2, true),
+            row(4, "fuel", "7", "Tracteur", 12.0, 2, true),
+        ];
+        hist.unread = 2;
+        let first = |section: &str, key: &str| crate::data::list(g.data(section)).first().map(|v| crate::data::s(v, key).to_string());
+        let shot = |name: &str, ui_fn: &mut dyn FnMut(&mut egui::Ui)| {
+            let _ = render((1400.0, 860.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::BG).inner_margin(egui::Margin::symmetric(28, 14))).show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| ui_fn(ui));
+                });
+            })
+            .save(&dir.join(format!("page_{name}.png")));
+        };
+        for lang in [Lang::Fr] {
+            shot("01_ferme", &mut |ui| { let _ = farm::show(ui, &g, lang, &[], &hist, None); });
+            let mut st = todo::TodoState::default();
+            st.selected = Some((todo::Kind::Harvest, first("fields", "id").unwrap_or_else(|| "999".into())));
+            shot("02_a_faire", &mut |ui| { let _ = todo::show(ui, &g, lang, &settings, &hist, &mut st); });
+            let mut st = contracts::ContractsState::default();
+            st.selected = first("contracts", "id");
+            shot("03_contrats", &mut |ui| contracts::show(ui, &g, lang, &mut st));
+            let mut set_a = settings.clone();
+            let mut st = alerts::AlertsState::default();
+            shot("04_alertes", &mut |ui| { let _ = alerts::show(ui, &hist, &mut set_a, &mut st); });
+            let mut st = fields::FieldsState::default();
+            st.selected = first("fields", "id");
+            shot("05_champs", &mut |ui| { let _ = fields::show(ui, &g, lang, &settings, &hist, &mut st); });
+            let mut st = vehicles::VehiclesState::default();
+            st.selected = first("vehicles", "id");
+            shot("06_vehicules", &mut |ui| vehicles::show(ui, &g, lang, &hist, &mut st));
+            let mut st = storage::StorageState::default();
+            st.selected = first("storage", "id");
+            shot("07_stockage", &mut |ui| storage::show(ui, &g, lang, &settings, &hist, &mut st));
+            let mut st = productions::ProductionsState::default();
+            shot("08_productions", &mut |ui| { let _ = productions::show(ui, &g, lang, &settings, &hist, &mut st); });
+            let mut st = animals::AnimalsState::default();
+            st.selected = first("husbandries", "id");
+            shot("09_animaux", &mut |ui| { let _ = animals::show(ui, &g, lang, &settings, &hist, &mut st); });
+            let mut st = market::MarketState::default();
+            st.selected = Some("WHEAT".into());
+            shot("10_marche", &mut |ui| market::show(ui, &g, lang, &settings, &hist, &mut st));
+            let mut st = finances::FinancesState::default();
+            shot("11_finances", &mut |ui| finances::show(ui, &g, lang, &hist, &mut st));
+        }
+    }
+
     /// Écrans × données × langue × taille de fenêtre : aucun ne doit paniquer (le build release est en `panic = "abort"` : une panique
     /// fermerait l'application sans message). Pas d'image écrite, seulement l'exécution.
     #[test]
