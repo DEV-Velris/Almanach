@@ -4,10 +4,10 @@
 
 A local dashboard for your **Farming Simulator 25** farm. A small read-only mod writes your farm's data to JSON files; a native Windows app reads them and shows the whole farm on a second screen, with a history that the game itself does not keep.
 
-- **Everything stays on your PC.** No server, no account, no network access, no web view. The app is a single ~14 MB executable (egui, Rust) and uses about 90 MB of RAM.
+- **Everything stays on your PC.** No server, no account, no network access, no web view. The app is a single ~16 MB executable (egui, Rust) and uses about 90 MB of RAM.
 - **Read-only.** The mod never changes your game. It observes.
 - **French and English** interface, with a settings page (units, language, thresholds, notifications).
-- Developed and tested on the **Le Mechet** map in single player, with Precision Farming, Advanced Damage System, Bank And Credit and a litres-to-tonnes mod. Other maps load, but only the Le Mechet and Deutschland map backgrounds are built in.
+- Developed and tested on the **Le Mechet** map in single player, with Precision Farming, Advanced Damage System, Bank And Credit and a litres-to-tonnes mod, and also tried on **Catuaí** (the Beans & Alpacas DLC map). Every map loads; the map screen shows a background for most of them (see *Map backgrounds* below).
 
 > Not affiliated with GIANTS Software. *Farming Simulator* is a trademark of GIANTS Software.
 
@@ -35,9 +35,18 @@ One list of the work waiting on your fields, ordered by urgency: contracts about
 ![To do](docs/screenshots/02-todo.png)
 
 ### Map
-The in-game map with a zoomable, draggable background and **the real outline of every field**. The side panel works like the game's: crop types (grouped by category), growth, soil composition, points of interest (fields, vehicles, buildings), land ownership, **to-do**, and, with Precision Farming, soil type, pH, nitrogen, yield and seeding rate. Each legend row can be ticked on and off; click an object for its card.
+The in-game map with a zoomable, draggable background and **the real outline of every field**. The side panel works like the game's: crop types (grouped by category), growth, soil composition, points of interest (fields, vehicles, buildings), land ownership, **to-do**, and, with Precision Farming, soil type, pH, nitrogen, yield and seeding rate. Each legend row can be ticked on and off; click an object for its card. Parcels that the game paints from its crop layer without treating them as fields (the **coffee plantations** of Catuaí) are drawn too, with a smoothed outline.
 
 ![Map](docs/screenshots/03-map.png)
+
+#### Map backgrounds
+The app does not ship the game's maps. It reads the picture of the map (the in-game PDA overview) from **your own files** and keeps a cropped copy in `%APPDATA%\Almanach\maps`:
+
+- **base-game maps** (Riverbend Springs, Zielonka, Hutan Pantai): the loose `overview.dds` in the game's `data\maps` folder;
+- **map mods**: the overview image inside the mod's zip, read without unzipping it;
+- **official DLC maps**: the DLC is an encrypted archive that only the game can open, so the picture cannot be read. **Catuaí** has a picture built into the executable (a crop of the preview image GIANTS published for the expansion). For any other DLC map the map screen shows a grid with the outlines and markers, and a message saying why. You can supply your own picture: a square image already cropped to the terrain, saved as `<map id>.custom.png` in `%APPDATA%\Almanach\maps` (in the map id, every character other than letters, digits, `_` and `-` becomes `_`; for Catuaí: `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
+
+Le Mechet and Deutschland are also built in, as a fallback. The terrain size comes from the mod (Almanach mod 1.2 or later). Reading the files was checked on the decoding side (identical to an image library on a base-game `overview.dds`, and read from a zip) but **has not been run in game on base-game or mod maps yet**.
 
 ### Fields
 Crops in progress, harvest-ready fields, pastures (detected near animal buildings, or marked by you), weeds (using the game's weed states, not an average), lime and fertiliser. With **Precision Farming**: nitrogen against the crop's target, pH, soil type, last yield and seeding rate, shown only once a field has been soil-sampled (as in the game).
@@ -105,7 +114,7 @@ Both files are on the [Releases page](https://github.com/DEV-Velris/Almanach/rel
 
 ## Performance
 
-The mod is built so that you never feel it: each section runs on its own interval, a section that takes more than 40 ms has its interval doubled, and the heavy reads (Precision Farming soil sampling) only happen while a menu is open. Measured in game on Le Mechet: 5 to 30 ms per pass for the biggest sections, about 3.7 s of work spread over the "Start" screen when the savegame begins. Per-section timings are in `status.json` and in the app's Diagnostic card.
+The mod is built so that you never feel it: each section runs on its own interval, a section that takes more than 40 ms has its interval doubled, and the heavy reads (Precision Farming soil sampling) only happen while a menu is open. Measured in game on Le Mechet: 5 to 30 ms per pass for the biggest sections, about 3.7 s of work spread over the "Start" screen when the savegame begins. On Catuaí the plantation scan takes about 10 ms per pass. Per-section timings are in `status.json` and in the app's Diagnostic card.
 
 ## Compatibility
 
@@ -117,11 +126,11 @@ The mod is built so that you never feel it: each section runs on its own interva
 | Litres to tonnes mod (`FS25_ChangeLiter2Tonnes`) | Detected; units follow it. |
 | GreatDemandNotification | Not required: great demand is read from the game itself. |
 | Multiplayer | **Experimental and untested.** Each player would run the mod and read their own farm; nothing has been run on a server yet. |
-| Other maps | The data is read on any map. Built-in map backgrounds: Le Mechet and Deutschland. Field outlines and positions of Deutschland were never exported in game. |
+| Other maps | The data is read on any map. Checked in game on **Le Mechet** and **Catuaí** (field outlines, positions, background, coffee plantations). The background of base-game maps and map mods is read from your game files (not run in game yet); DLC maps other than Catuaí have no background (see *Map backgrounds*). Deutschland: its built-in picture was only checked against building positions; its field outlines were never exported in game. |
 
 ## Status
 
-This is a personal project, developed against one savegame (Le Mechet, single player). Expect rough edges, and please [open an issue](https://github.com/DEV-Velris/Almanach/issues) with the Diagnostic text. The thresholds that are guesses (for example the lime level without Precision Farming) are marked as such in the source and can be changed in Settings where they have a setting.
+This is a personal project, developed against one savegame (Le Mechet, single player) and tried on one other (Catuaí). Expect rough edges, and please [open an issue](https://github.com/DEV-Velris/Almanach/issues) with the Diagnostic text. The thresholds that are guesses (for example the lime level without Precision Farming) are marked as such in the source and can be changed in Settings where they have a setting.
 
 ## Repository content
 
@@ -148,7 +157,7 @@ cargo build --release                 # Windows: target\release\almanach.exe
 ALMANACH_TEST_DATA=<folder with exported JSON files> cargo test --release
 ```
 
-The project is cross-compiled from Linux (`app/build.sh`, MinGW) by its author; a native Windows build with the GNU toolchain should work, but it has not been tried. The two map backgrounds are embedded in the executable (`app/assets/*_map.png`).
+The project is cross-compiled from Linux (`app/build.sh`, MinGW) by its author; a native Windows build with the GNU toolchain should work, but it has not been tried. The map backgrounds of Le Mechet, Deutschland and Catuaí are embedded in the executable as a fallback (`app/assets/*_map.png`).
 
 The Lua tests (`tools/test_farmexport.py`, `test_farmexport_mp.py`) need the `lupa` package.
 
@@ -156,7 +165,7 @@ The Lua tests (`tools/test_farmexport.py`, `test_farmexport_mp.py`) need the `lu
 
 - Icons: [Lucide](https://lucide.dev) (ISC licence, `app/assets/LUCIDE-LICENSE.txt`).
 - Interface: [egui / eframe](https://github.com/emilk/egui). Storage: SQLite through `rusqlite`.
-- Map backgrounds: crops of the overview images of the *Le Mechet* and *Deutschland* maps. They belong to their authors.
+- Map backgrounds: crops of the overview images of the *Le Mechet* and *Deutschland* maps, which belong to their authors, and a crop of the preview image of the *Catuaí* map that GIANTS Software published for the Beans & Alpacas expansion, which belongs to GIANTS Software.
 
 ## Licence
 

@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 pub const SECTIONS: &[&str] = &[
     "farm", "finances", "vehicles", "storage", "productions", "husbandries", "fields", "market", "contracts", "farmlands",
-    "placeables", "rules", "catalog", "status", "fieldshapes", "otherfields", "bank",
+    "placeables", "rules", "catalog", "status", "fieldshapes", "otherfields", "bank", "plantations",
 ];
 
 pub struct Section {
@@ -333,7 +333,7 @@ mod tests {
     /// Données réelles d'un test en jeu, si elles sont présentes (variable ALMANACH_TEST_DATA).
     #[test]
     fn real_export_if_available() {
-        let Some(dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
+        let Some(dir) = crate::data::mechet_test_dir() else { return };
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
         assert!(poll_once(&PathBuf::from(dir), &snap));
         let g = snap.read().unwrap();
@@ -351,7 +351,7 @@ mod tests {
     /// Boucle complète (lecture -> alertes -> journal SQLite) sur les JSON réels, base temporaire.
     #[test]
     fn loader_fills_journal_if_available() {
-        let Some(data_dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
+        let Some(data_dir) = crate::data::mechet_test_dir() else { return };
         let tmp = std::env::temp_dir().join(format!("almanach_loader_{}", std::process::id()));
         std::env::set_var("APPDATA", &tmp);
         let dir = Arc::new(RwLock::new(PathBuf::from(data_dir)));
@@ -369,4 +369,14 @@ mod tests {
         assert!(!h.money.is_empty());
         let _ = std::fs::remove_dir_all(tmp);
     }
+}
+
+/// Tests sur données réelles : leurs seuils (30 champs, 7 bâtiments d'animaux…) sont ceux de la sauvegarde Le Mechet de l'auteur.
+/// Avec les JSON d'une autre carte (Catuaí…) ces tests ne s'appliquent pas et sont ignorés ; les tests propres à une carte
+/// (`real_plantations_if_available`) lisent `ALMANACH_TEST_DATA` directement.
+#[cfg(test)]
+pub fn mechet_test_dir() -> Option<std::ffi::OsString> {
+    let dir = std::env::var_os("ALMANACH_TEST_DATA")?;
+    let farm = std::fs::read_to_string(std::path::Path::new(&dir).join("farm.json")).ok()?;
+    farm.contains("FS25_The_Mechet").then_some(dir)
 }

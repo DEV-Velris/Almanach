@@ -4,10 +4,10 @@
 
 Un tableau de bord local pour ta ferme **Farming Simulator 25**. Un petit mod en lecture seule écrit les données de la ferme dans des fichiers JSON ; une application Windows native les lit et affiche toute la ferme sur un second écran, avec un historique que le jeu ne conserve pas.
 
-- **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas d'accès réseau, pas de navigateur intégré. L'application est un seul exécutable d'environ 14 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
+- **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas d'accès réseau, pas de navigateur intégré. L'application est un seul exécutable d'environ 16 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
 - **Lecture seule.** Le mod ne modifie jamais ta partie. Il observe.
 - Interface en **français et en anglais**, avec une page Paramètres (unités, langue, seuils, notifications).
-- Développé et testé sur la carte **Le Mechet** en solo, avec Precision Farming, Advanced Damage System, Bank And Credit et un mod litres → tonnes. Les autres cartes se lisent aussi, mais seuls les fonds de carte de Le Mechet et de Deutschland sont intégrés.
+- Développé et testé sur la carte **Le Mechet** en solo, avec Precision Farming, Advanced Damage System, Bank And Credit et un mod litres → tonnes, et essayé aussi sur **Catuaí** (la carte du DLC Beans & Alpacas). Toutes les cartes se chargent ; l'écran Carte affiche un fond pour la plupart d'entre elles (voir *Fonds de carte* plus bas).
 
 > Sans lien avec GIANTS Software. *Farming Simulator* est une marque de GIANTS Software.
 
@@ -35,9 +35,18 @@ Une seule liste des travaux qui attendent sur tes champs, par ordre d'urgence : 
 ![À faire](docs/screenshots/02-todo.png)
 
 ### Carte
-La carte du jeu avec un fond zoomable et déplaçable et **le vrai contour de chaque champ**. Le panneau latéral fonctionne comme celui du jeu : types de cultures (rangés par catégorie), croissance, composition du sol, points importants (champs, véhicules, bâtiments), terres, **à faire** et, avec Precision Farming, type de sol, pH, azote, rendement et taux de semis. Chaque ligne de légende se coche et se décoche ; un clic sur un objet ouvre sa fiche.
+La carte du jeu avec un fond zoomable et déplaçable et **le vrai contour de chaque champ**. Le panneau latéral fonctionne comme celui du jeu : types de cultures (rangés par catégorie), croissance, composition du sol, points importants (champs, véhicules, bâtiments), terres, **à faire** et, avec Precision Farming, type de sol, pH, azote, rendement et taux de semis. Chaque ligne de légende se coche et se décoche ; un clic sur un objet ouvre sa fiche. Les parcelles que le jeu colore à partir de sa couche de cultures sans les traiter comme des champs (les **plantations de café** de Catuaí) sont dessinées aussi, avec un contour lissé.
 
 ![Carte](docs/screenshots/03-map.png)
+
+#### Fonds de carte
+L'application n'embarque pas les cartes du jeu. Elle lit l'image de la carte (l'aperçu du PDA en jeu) dans **tes propres fichiers** et garde une copie recadrée dans `%APPDATA%\Almanach\maps` :
+
+- **cartes de base du jeu** (Riverbend Springs, Zielonka, Hutan Pantai) : le fichier `overview.dds` en clair dans le dossier `data\maps` du jeu ;
+- **cartes de mods** : l'image d'ensemble dans le zip du mod, lue sans le décompresser ;
+- **cartes de DLC officiels** : le DLC est une archive chiffrée que seul le jeu sait ouvrir, l'image ne peut donc pas être lue. **Catuaí** a une image intégrée à l'exécutable (un recadrage de l'image d'aperçu que GIANTS a publiée pour l'extension). Pour tout autre DLC, l'écran Carte affiche un quadrillage avec les contours et les repères, et un message qui dit pourquoi. Tu peux fournir ta propre image : une image carrée déjà recadrée sur le terrain, enregistrée sous `<identifiant de la carte>.custom.png` dans `%APPDATA%\Almanach\maps` (dans l'identifiant, tout caractère autre qu'une lettre, un chiffre, `_` ou `-` devient `_` ; pour Catuaí : `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
+
+Le Mechet et Deutschland sont aussi intégrées, en secours. La taille du terrain vient du mod (mod Almanach 1.2 ou plus récent). La lecture des fichiers a été vérifiée côté décodage (identique à une bibliothèque d'images sur un `overview.dds` de carte de base, et lue depuis un zip) mais **n'a pas encore tourné en jeu sur une carte de base ou de mod**.
 
 ### Champs
 Cultures en cours, champs prêts à récolter, pâturages (détectés près des bâtiments d'animaux, ou désignés par toi), mauvaises herbes (d'après les états de herbes du jeu, pas une moyenne), chaux et engrais. Avec **Precision Farming** : azote face à la cible de la culture, pH, type de sol, dernier rendement et taux de semis, affichés seulement une fois le champ analysé (comme dans le jeu).
@@ -105,7 +114,7 @@ Les deux fichiers sont sur la page [Releases](https://github.com/DEV-Velris/Alma
 
 ## Performances
 
-Le mod est conçu pour ne jamais se sentir : chaque section a son propre intervalle, une section qui dépasse 40 ms voit son intervalle doublé, et les lectures lourdes (échantillonnage du sol de Precision Farming) n'ont lieu que lorsqu'un menu est ouvert. Mesuré en jeu sur Le Mechet : 5 à 30 ms par passage pour les plus grosses sections, environ 3,7 s de travail concentrées sur l'écran « Démarrer » au début de la sauvegarde. Les temps par section sont dans `status.json` et dans la carte Diagnostic de l'app.
+Le mod est conçu pour ne jamais se sentir : chaque section a son propre intervalle, une section qui dépasse 40 ms voit son intervalle doublé, et les lectures lourdes (échantillonnage du sol de Precision Farming) n'ont lieu que lorsqu'un menu est ouvert. Mesuré en jeu sur Le Mechet : 5 à 30 ms par passage pour les plus grosses sections, environ 3,7 s de travail concentrées sur l'écran « Démarrer » au début de la sauvegarde. Sur Catuaí, le balayage des plantations prend environ 10 ms par passage. Les temps par section sont dans `status.json` et dans la carte Diagnostic de l'app.
 
 ## Compatibilité
 
@@ -117,11 +126,11 @@ Le mod est conçu pour ne jamais se sentir : chaque section a son propre interva
 | Mod litres → tonnes (`FS25_ChangeLiter2Tonnes`) | Détecté ; les unités le suivent. |
 | GreatDemandNotification | Pas nécessaire : la grande demande est lue dans le jeu lui-même. |
 | Multijoueur | **Expérimental et non testé.** Chaque joueur ferait tourner le mod et lirait sa propre ferme ; rien n'a encore tourné sur un serveur. |
-| Autres cartes | Les données se lisent sur toutes les cartes. Fonds de carte intégrés : Le Mechet et Deutschland. Les contours et positions des champs de Deutschland n'ont jamais été exportés en jeu. |
+| Autres cartes | Les données se lisent sur toutes les cartes. Vérifié en jeu sur **Le Mechet** et **Catuaí** (contours des champs, positions, fond, plantations de café). Le fond des cartes de base et des cartes de mods est lu dans tes fichiers du jeu (pas encore essayé en jeu) ; les DLC autres que Catuaí n'ont pas de fond (voir *Fonds de carte*). Deutschland : son image intégrée n'a été vérifiée que sur la position des bâtiments ; les contours de ses champs n'ont jamais été exportés en jeu. |
 
 ## État du projet
 
-Projet personnel, développé face à une seule sauvegarde (Le Mechet, solo). Attends-toi à des aspérités et [ouvre une issue](https://github.com/DEV-Velris/Almanach/issues) avec le texte du Diagnostic. Les seuils qui sont des hypothèses (par exemple le niveau de chaux sans Precision Farming) sont signalés dans le code et se règlent dans Paramètres quand ils ont un réglage.
+Projet personnel, développé face à une seule sauvegarde (Le Mechet, solo) et essayé sur une autre (Catuaí). Attends-toi à des aspérités et [ouvre une issue](https://github.com/DEV-Velris/Almanach/issues) avec le texte du Diagnostic. Les seuils qui sont des hypothèses (par exemple le niveau de chaux sans Precision Farming) sont signalés dans le code et se règlent dans Paramètres quand ils ont un réglage.
 
 ## Contenu du dépôt
 
@@ -148,7 +157,7 @@ cargo build --release                 # Windows : target\release\almanach.exe
 ALMANACH_TEST_DATA=<dossier de JSON exportés> cargo test --release
 ```
 
-Le projet est compilé en croisé depuis Linux (`app/build.sh`, MinGW) par son auteur ; une compilation native sous Windows avec la chaîne GNU devrait fonctionner, mais n'a pas été essayée. Les deux fonds de carte sont intégrés à l'exécutable (`app/assets/*_map.png`).
+Le projet est compilé en croisé depuis Linux (`app/build.sh`, MinGW) par son auteur ; une compilation native sous Windows avec la chaîne GNU devrait fonctionner, mais n'a pas été essayée. Les fonds de carte de Le Mechet, Deutschland et Catuaí sont intégrés à l'exécutable en secours (`app/assets/*_map.png`).
 
 Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le paquet `lupa`.
 
@@ -156,7 +165,7 @@ Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le
 
 - Icônes : [Lucide](https://lucide.dev) (licence ISC, `app/assets/LUCIDE-LICENSE.txt`).
 - Interface : [egui / eframe](https://github.com/emilk/egui). Stockage : SQLite via `rusqlite`.
-- Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*. Ils appartiennent à leurs auteurs.
+- Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*, qui appartiennent à leurs auteurs, et un recadrage de l'image d'aperçu de la carte *Catuaí* publiée par GIANTS Software pour l'extension Beans & Alpacas, qui appartient à GIANTS Software.
 
 ## Licence
 

@@ -159,7 +159,7 @@ g_currentMission = {
                  forecast = { getCurrentWeather=function() return {forecastType=1, temperature=12, windSpeed=3, windDirection=100} end,
                               getHourlyForecast=function(s,i) if i > 23 then return nil end return {forecastType=3, temperature=10+i, windSpeed=2, windDirection=90, time=3600000*(8+i)} end,
                               getDailyForecast=function(s,i) return {forecastType=2, highTemperature=15, lowTemperature=5, windSpeed=4, windDirection=200, day=12+i} end } } },
-  missionInfo = { savegameDirectory="x/savegame5", savegameIndex=5, mapTitle="DEUTSCHLAND", mapId="FS25_Deutschland", timeScale=5, economicDifficulty=2, plowingRequiredEnabled=true, weedsEnabled=true },
+  missionInfo = { savegameDirectory="x/savegame5", savegameIndex=5, mapTitle="DEUTSCHLAND", mapId="FS25_Deutschland", baseDirectory="C:/Users/me/mods/FS25_Deutschland.zip/", mapXMLFilename="maps/config/Deutschland.xml", timeScale=5, economicDifficulty=2, plowingRequiredEnabled=true, weedsEnabled=true },
   vehicleSystem = { vehicles = { v1, v2, v3, pallet, foreign } },
   placeableSystem = { placeables = { silo, ext, bunk, heap, ostore, husb, prod } },
   itemSystem = { itemsToSave = { { item = bale } } },
@@ -204,25 +204,56 @@ local bankRepo = { getByFarm=function(s, id) local r = {} for _, l in ipairs(ban
 local bankAnnual = { data = { [1] = { [1] = { interestPaid=900, principalPaid=8000, loansOpened=2, loansClosed=1 } } } }
 BANK_MANAGER = { rateModel=bankRates, ledger=bankLedger, bankService=bankSvc, creditService=bankCredit, incomeTracker=bankIncome, repository=bankRepo, annualReport=bankAnnual }
 FS25_ChangeLiter2Tonnes = { LiterInTonnenSettings = { pricePerTonne = true } }
-g_modManager = { getMods = function() return { { modName = "FS25_precisionFarming" } } end, getModByName = function(s, n) if n == "FS25_AdvancedDamageSystem" then return { version = "0.12.2.2" } elseif n == "FS25_BankCredit" then return { version = "1.1.0.1" } end end }
+g_modManager = { getMods = function() return { { modName = "FS25_precisionFarming" } } end, getModByName = function(s, n) if n == "FS25_AdvancedDamageSystem" then return { version = "0.12.2.2" } elseif n == "FS25_BankCredit" then return { version = "1.1.0.1" } elseif n == "FS25_Deutschland" then return { modFile = "C:/Users/me/mods/FS25_Deutschland.zip" } end end }
 g_currentMission.bankManager = BANK_MANAGER
 g_currentMission.terrainSize = 2048
+function getAppBasePath() return "C:\\Games\\FS25\\" end
+g_mapManager = { getMapDataByMapId = function(s, id) return { baseDirectory = "C:/Users/me/mods/FS25_Deutschland.zip/", mapXMLFilename = "maps/config/Deutschland.xml", customEnvironment = "FS25_Deutschland" } end }
+function loadXMLFile(name, path) if path == "C:/Users/me/mods/FS25_Deutschland.zip/maps/config/Deutschland.xml" then return 7 end return 0 end
+function getXMLString(h, key) if h == 7 and key == "map#imageFilename" then return "maps/overview.png" end end
+function getXMLInt(h, key) if h == 7 and key == "map#width" then return 2048 end end
+function delete(h) end
 g_currentMission.bankSettings = { initialCapital=500000, leverageRatio=6, dynamicRate=true, baseInterestRate=3.5, earlyRepaymentPenalty=1.5 }
 
 g_fruitTypeManager = {
-  getFruitTypeByIndex = function(s,i) return { name="WHEAT", index=1, fillType={title="Blé"}, numGrowthStates=8, plantsWeed=false, defaultMapColor={0.6172,0.4072,0.0782,1}, minHarvestingGrowthState=7, maxHarvestingGrowthState=8, literPerSqm=0.9,
+  getFruitTypeByIndex = function(s,i) return { name=(i == 26 and "MEADOW" or "WHEAT"), index=1, fillType={title="Blé"}, numGrowthStates=8, plantsWeed=false, defaultMapColor={0.6172,0.4072,0.0782,1}, minHarvestingGrowthState=7, maxHarvestingGrowthState=8, literPerSqm=0.9,
      getIsHarvestReady=function(s,g) return g>=7 end, getIsWithered=function() return false end, getIsCut=function() return false end } end,
   getFruitTypes = function() return { g_fruitTypeManager:getFruitTypeByIndex(1) } end }
 FieldState = {}
 FieldState.__index = FieldState
 function FieldState.new() return setmetatable({ isValid=true, fruitTypeIndex=0, growthState=0, sprayLevel=0, limeLevel=0, plowLevel=0, stubbleShredLevel=0, rollerLevel=0, weedState=0, stoneLevel=0, waterLevel=0, sprayType=0, groundType=0 }, FieldState) end
-function FieldState:update(x, z) self.fruitTypeIndex = 1; self.growthState = 7; self.sprayLevel = 2; self.limeLevel = 3; self.plowLevel = 1; self.groundType = 5; self.weedState = 4 end
+function FieldState:update(x, z)
+  if x >= 700 and x <= 800 and z >= 700 and z <= 760 then
+    -- coffee plantation (farmland 40, no Field object): rows leave gaps, the exact centre of a 16 m cell (x, z = 8 mod 16) is empty
+    self.farmlandId = 40; self.groundType = 15
+    if (x % 16 == 8) and (z % 16 == 8) then self.fruitTypeIndex = 0; self.growthState = 0 else self.fruitTypeIndex = 28; self.growthState = 5 end
+    return
+  end
+  if x >= 600 and x <= 700 and z >= 500 and z <= 560 then self.farmlandId = 43; if x < 604 then self.fruitTypeIndex = 28; self.growthState = 5 else self.fruitTypeIndex = 26; self.growthState = 3 end return end
+  if x >= 500 and x <= 596 and z >= 500 and z <= 560 then self.farmlandId = 44; if x < 548 then self.fruitTypeIndex = 28; self.growthState = 5 else self.fruitTypeIndex = 26; self.growthState = 3 end return end
+  if x >= 300 and x <= 400 and z >= 300 and z <= 360 then self.farmlandId = 42; self.fruitTypeIndex = 26; self.growthState = 3; return end
+  if x >= -300 and x <= -200 and z >= -300 and z <= -200 then self.farmlandId = 41; self.fruitTypeIndex = 0; self.growthState = 0; return end
+  self.farmlandId = 0
+  self.fruitTypeIndex = 1; self.growthState = 7; self.sprayLevel = 2; self.limeLevel = 3; self.plowLevel = 1; self.groundType = 5; self.weedState = 4 end
 local f1 = { areaHa=2.5, getCenterOfFieldWorldPosition=function() return 100.5, 200.5 end,
   densityMapPolygon={ pointsX={0,200,200,0}, pointsZ={0,0,400,400} }, fieldState = FieldState.new() }
 g_farmlandManager = { farmlands = { [1]={id=1, name="10", farmId=1, areaInHa=2.5, field=f1, price=50000, showOnFarmlandsScreen=true}, [2]={id=2, name="2", farmId=0, areaInHa=1, field=f1, price=30000},
    [3]={id=3,name="3",farmId=2,field=f1} }, getPricePerHa=function() return 60000 end }
 
 for i = 10, 21 do g_farmlandManager.farmlands[i] = { id = i, name = tostring(i), farmId = 0, field = f1 } end -- 12 more fields of other owners (> 6 per pass)
+g_farmlandManager.farmlands[40] = { id = 40, name = "40", farmId = 0, areaInHa = 0.6 }  -- plantation: no Field object
+g_farmlandManager.farmlands[43] = { id = 43, name = "43", farmId = 0, areaHa = 1 }    -- yard: a few stray plants in grass
+g_farmlandManager.farmlands[44] = { id = 44, name = "44", farmId = 0, areaHa = 1 }    -- coffee rows (half) + grass between: painted whole by the game
+g_farmlandManager.farmlands[42] = { id = 42, name = "42", farmId = 0, areaHa = 3 }    -- natural meadow: ignored
+g_farmlandManager.farmlands[41] = { id = 41, name = "41", farmId = 0, areaInHa = 5 }    -- forest: no field, no crop
+g_farmlandManager.getFarmlandIdAtWorldPosition = function(self, x, z)
+  if x >= 700 and x <= 800 and z >= 700 and z <= 760 then return 40 end
+  if x >= -300 and x <= -200 and z >= -300 and z <= -200 then return 41 end
+  if x >= 300 and x <= 400 and z >= 300 and z <= 360 then return 42 end
+  if x >= 600 and x <= 700 and z >= 500 and z <= 560 then return 43 end
+  if x >= 500 and x <= 596 and z >= 500 and z <= 560 then return 44 end
+  return 0
+end
 g_gui = { open = true, getIsGuiVisible = function(s) return s.open end }
 dofile(MODPATH)
 function runUpdates(n, dt)
@@ -285,6 +316,25 @@ if not missing:
     check("farm: money after 4700 net bookings", f["money"] == 123456.5 + 4700)
     check("farm: weather current + forecast", f["weather"]["type"] == "SUN" and len(f["weather"]["hourly"]) == 24 and len(f["weather"]["daily"]) == 7)
     check("farm: settings", f["settings"].get("economicDifficulty") == 2)
+    mp = f.get("map") or {}
+    check("farm: map info (terrain size, zip of the map mod, image path read from the map xml)", mp.get("terrainSize") == 2048 and mp.get("modFile") == "C:/Users/me/mods/FS25_Deutschland.zip" and mp.get("imagePath") == "C:/Users/me/mods/FS25_Deutschland.zip/maps/overview.png" and mp.get("imageFilename") == "maps/overview.png" and mp.get("gameDir") == "C:/Games/FS25/" and mp.get("width") == 2048)
+    # plantations: grid scan of the farmlands that have no Field object
+    lua.execute("Almanach.plant = nil; Almanach.pfForceAll = true")
+    lua.execute("for i = 1, 80 do local d = Almanach:collectPlantations(); if d ~= nil then PLANT_D = d end if PLANT_D ~= nil and PLANT_D.scanned then break end end Almanach.pfForceAll = false")
+    plc = lua.eval("PLANT_D ~= nil and #PLANT_D.plantations or -1")
+    check("plantations: parcels found (40 and 44; forest, meadow and the yard left out)", plc == 2)
+    ncells = lua.eval("#PLANT_D.plantations[1].cells // 2")
+    pf_id = lua.eval("PLANT_D.plantations[1].farmlandId")
+    pf_fruit = lua.eval("PLANT_D.plantations[1].fruit")
+    pf_gs = lua.eval("PLANT_D.plantations[1].gs")
+    # the area is 100 x 60 m = about 7 x 4 cells of 16 m (centres 8 mod 16 inside it): all of them hit through an offset point
+    check("plantations: cells of the 100x60 m block found despite the empty cell centres", 20 <= ncells <= 40)
+    p44 = lua.eval("(function() for _, e in ipairs(PLANT_D.plantations) do if e.farmlandId == 44 then return #e.cells // 2 end end return -1 end)()")
+    check("plantations: parcel dominated by the crop is exported WHOLE (coffee half + grass half), got %s cells" % p44, 20 <= p44 <= 30)
+    check("plantations: stray plants in a yard (under 25 % of the parcel) are not exported", lua.eval("(function() for _, e in ipairs(PLANT_D.plantations) do if e.farmlandId == 43 then return true end end return false end)()") is False)
+    check("plantations: farmland id, dominant crop, growth", pf_id == 40 and pf_fruit == 28 and pf_gs == 5)
+    check("plantations: meadow parcel ignored, but counted in `seen`", lua.eval("(function() for _, e in ipairs(PLANT_D.seen) do if e.id == 42 then return e.cells > 5 end end return false end)()") is True)
+    check("plantations: scan flagged as finished", lua.eval("PLANT_D.scanned") is True)
     check("farm: counts", f["counts"]["fieldsOwned"] == 1 and f["counts"]["areaHa"] == 2.5)
     fin = J["finances"]["data"]
     check("finances: income/expense observed", fin["session"]["income"] == 5000 and fin["session"]["expense"] == 300)
@@ -371,7 +421,7 @@ if not missing:
     check("otherfields: soil levels + weed states like owned fields", of[0]["soil"]["plow"] == 1 and of[0]["soil"]["lime"] == 3 and len(of[0]["weedStates"]) == 16 and sum(of[0]["weedStates"]) == of[0]["samples"])
     check("rules: ground type names", [g["name"] for g in J["rules"]["data"]["groundTypes"]] == ["NONE", "STUBBLE_TILLAGE", "PLOWED"])
     fm = J["farmlands"]["data"]
-    check("farmlands: owned + for sale", len(fm["farmlands"]) == 15 and [x for x in fm["farmlands"] if x["id"] == 2][0]["forSale"])
+    check("farmlands: owned + for sale", len(fm["farmlands"]) == 20 and [x for x in fm["farmlands"] if x["id"] == 2][0]["forSale"])
     pl = J["placeables"]["data"]
     check("placeables: totals", pl["totalDailyUpkeep"] == 70 and len(pl["placeables"]) == 7)
     cat = J["catalog"]["data"]

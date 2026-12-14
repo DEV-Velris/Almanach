@@ -11,6 +11,7 @@ mod history;
 mod icons;
 mod notify;
 mod i18n;
+mod mapimg;
 mod pages;
 mod search;
 #[cfg(test)]

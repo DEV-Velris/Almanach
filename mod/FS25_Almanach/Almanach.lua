@@ -12,7 +12,7 @@
 local modName = g_currentModName or "FS25_Almanach"
 
 Almanach = {}
-Almanach.VERSION  = "1.1.0.0"
+Almanach.VERSION  = "1.3.2.0"
 Almanach.SCHEMA   = 2
 Almanach.dir      = nil
 Almanach.seq      = 0
@@ -41,6 +41,9 @@ Almanach.sections = {
     -- fields the player does not own (6 fields per pass, ~2 ms) for the map screen
     { name = "fieldshapes", every = 30000, fn = "collectFieldShapes" },
     { name = "otherfields", every = 4000,  fn = "collectOtherFields" },
+    -- farmlands WITHOUT a Field object (coffee / banana plantations of the Beans & Alpacas map...): the game still paints them from the fruit
+    -- density map, so they are read on a coarse grid, a few ms per pass (writes a file only when something changed, at most every 8 s)
+    { name = "plantations", every = 2500,  fn = "collectPlantations" },
     { name = "placeables",  every = 60000, fn = "collectPlaceables" },
     { name = "rules",       every = 60000, fn = "collectRules", anyFarm = true },
     -- multiplayer diagnostic: what THIS game (client or host) can actually read. Nothing is written in single player or on a dedicated server.
@@ -677,6 +680,60 @@ local SETTING_KEYS = {
     "isSnowEnabled", "automaticMotorStartEnabled", "stopAndGoBraking",
 }
 
+-- Where the map's overview (PDA) image lives, so the app can read it itself from the player's own files: base-game maps
+-- (loose data/maps/<map>/textures/ui/overview.dds) and map mods (an entry of the mod's zip). Official DLC maps sit in an
+-- encrypted archive that only the game can open, so for those the app gets the size of the terrain but no picture.
+-- The map's XML declares the image (<map width=".." imageFilename="..">); the game draws that image over TWICE the terrain
+-- (the map is the central half, checked on 5 maps against their height maps). Everything is guarded; missing fields stay nil.
+local function joinPath(base, rel)
+    if rel == nil then return nil end
+    local gameDir = safe(getAppBasePath)
+    if type(gameDir) == "string" and rel:sub(1, 6) == "$data/" then
+        return (gameDir:gsub("\\", "/")) .. "data/" .. rel:sub(7)
+    end
+    if rel:match("^%a:[/\\]") or rel:sub(1, 1) == "/" then return rel end
+    if base == nil then return nil end
+    base = base:gsub("\\", "/")
+    if base:sub(-1) ~= "/" then base = base .. "/" end
+    return base .. rel
+end
+
+function Almanach.collectMapInfo()
+    if Almanach.mapInfoCache ~= nil then return Almanach.mapInfoCache end
+    local mission = g_currentMission
+    local mi = mission and mission.missionInfo
+    local info = { terrainSize = num(mission and mission.terrainSize) }
+    local ok = pcall(function()
+        local gameDir = safe(getAppBasePath)
+        info.gameDir = type(gameDir) == "string" and (gameDir:gsub("\\", "/")) or nil
+        info.baseDirectory = mi and str(mi.baseDirectory) or nil
+        info.mapXMLFilename = mi and str(mi.mapXMLFilename) or nil
+        local md = g_mapManager and mi and call(g_mapManager, "getMapDataByMapId", mi.mapId)
+        local customEnv
+        if type(md) == "table" then
+            info.dataBaseDirectory = str(md.baseDirectory)
+            info.dataMapXMLFilename = str(md.mapXMLFilename)
+            customEnv = str(md.customEnvironment)
+        end
+        local modInfo = customEnv and g_modManager and call(g_modManager, "getModByName", customEnv)
+        info.modFile = modInfo and str(modInfo.modFile) or nil
+        local xmlPath = joinPath(info.dataBaseDirectory or info.baseDirectory, info.dataMapXMLFilename or info.mapXMLFilename)
+        if xmlPath == nil then return end
+        info.mapXMLPath = xmlPath
+        local h = safe(loadXMLFile, "almanachMapInfo", xmlPath)
+        if type(h) == "number" and h > 0 then
+            info.imageFilename = str(safe(getXMLString, h, "map#imageFilename"))
+            info.width = num(safe(getXMLInt, h, "map#width"))
+            safe(delete, h)
+            info.imagePath = joinPath(info.dataBaseDirectory or info.baseDirectory, info.imageFilename)
+        end
+    end)
+    if not ok then info.error = true end
+    -- only cache once the mission knows its terrain (the first call can come before the map is fully loaded)
+    if info.terrainSize ~= nil then Almanach.mapInfoCache = info end
+    return info
+end
+
 function Almanach:collectFarm()
     local mission = g_currentMission
     local mi      = mission.missionInfo
@@ -698,6 +755,7 @@ function Almanach:collectFarm()
             playTime  = mi and num(mi.playTime) or nil,
             saveDate  = mi and str(mi.saveDate) or nil,
         },
+        map = Almanach.collectMapInfo(),
         sessionTimeMs = num(mission.time),
     }
     -- multiplayer info for the app: a client that just joined still receives the world (field maps stream in over several minutes)
@@ -2079,6 +2137,205 @@ function Almanach:collectOtherFields()
     end
     table.sort(out, function(a, b) return a.farmlandId < b.farmlandId end)
     return out
+end
+
+-- Farmlands without a Field object (plantations). The map screen of the game colours them by crop and growth although they are not
+-- "fields" for the engine, so neither `fieldshapes` nor `fields` knows them. Read: a grid of PLANT_STEP metres over the terrain; only the
+-- points whose farmland has no field are sampled (FieldState, up to 5 points per cell because plantation rows leave gaps). Every pass is
+-- time-boxed (8 ms in play, 150 ms during the Start prefill). When the grid is done only the known cells are re-read, and the grid is
+-- walked again every 10 minutes to find new plantings.
+Almanach.PLANT_STEP = 16
+local PLANT_OFFSETS = { { 0, 0 }, { -4, -4 }, { 4, 4 }, { -4, 4 }, { 4, -4 } }
+local PLANT_MAX_CELLS = 12000
+
+-- `fid`: a sample point that falls on ANOTHER farmland (a neighbouring field 4 m away) must not count
+local function plantRead(P, x, z, fid)
+    local ok = pcall(function() P.fs:update(x, z) end)
+    if not ok or P.fs.isValid == false then return nil end
+    local at = num(P.fs.farmlandId)
+    if fid ~= nil and at ~= nil and at ~= fid then return 0, 0 end
+    local fr = num(P.fs.fruitTypeIndex)
+    if fr ~= nil and fr > 0 then return fr, num(P.fs.growthState) or 0 end
+    return 0, 0
+end
+
+-- natural grass / meadow covers most farmlands without a field: it is not a plantation and is not worth drawing (nor re-reading)
+local PLANT_IGNORED = { GRASS = true, MEADOW = true }
+local function plantIgnored(P, fr)
+    local v = P.ignored[fr]
+    if v == nil then
+        local ft = g_fruitTypeManager and call(g_fruitTypeManager, "getFruitTypeByIndex", fr)
+        v = type(ft) == "table" and PLANT_IGNORED[ft.name] == true
+        P.ignored[fr] = v
+    end
+    return v
+end
+
+-- first of the offsets that hits a plant; also returns the point that hit
+local function plantSample(P, x, z, fid)
+    for _, o in ipairs(PLANT_OFFSETS) do
+        local fr, gs = plantRead(P, x + o[1], z + o[2], fid)
+        if fr ~= nil and fr > 0 then return fr, gs, x + o[1], z + o[2] end
+    end
+    return 0, 0, x, z
+end
+
+local function plantFarmlandAt(P, x, z)
+    local id = num(call(g_farmlandManager, "getFarmlandIdAtWorldPosition", x, z))
+    if id ~= nil then return id end
+    -- no direct lookup in this game version: the field state carries the farmland id
+    local ok = pcall(function() P.fs:update(x, z) end)
+    if ok and P.fs.isValid ~= false then return num(P.fs.farmlandId) end
+    return nil
+end
+
+function Almanach:collectPlantations()
+    if g_farmlandManager == nil or FieldState == nil then return nil end
+    local P = Almanach.plant
+    if P == nil then
+        local T = num(g_currentMission and g_currentMission.terrainSize)
+        if T == nil then return nil end
+        local targets, nTarget, nAll = {}, 0, 0
+        for _, fl in pairs(g_farmlandManager.farmlands or {}) do
+            nAll = nAll + 1
+            local field = fl.field
+            if field == nil and g_fieldManager ~= nil and g_fieldManager.farmlandIdFieldMapping ~= nil then
+                field = g_fieldManager.farmlandIdFieldMapping[fl.id]
+            end
+            if field == nil then targets[fl.id] = fl; nTarget = nTarget + 1 end
+        end
+        if nAll == 0 then return nil end -- farmlands not ready yet: retried on the next pass
+        if nTarget == 0 then Almanach.plant = { none = true }; return nil end
+        local n = math.floor(T / Almanach.PLANT_STEP)
+        P = { T = T, n = n, idx = 0, targets = targets, cells = {}, list = {}, cursor = 0, fs = FieldState.new(),
+              phase = "grid", dirty = true, lastWrite = -1000, rescanAt = nil, ignored = {}, seen = {}, idle = {} }
+        Almanach.plant = P
+    end
+    if P.none then return nil end
+    local step = Almanach.PLANT_STEP
+    local t0 = Almanach.now() or 0
+    local budget = Almanach.pfForceAll and 0.15 or 0.008
+    local function timeUp() local t = Almanach.now(); return t ~= nil and (t - t0) > budget end
+    local total = P.n * P.n
+    local guard = 0
+    if P.phase == "grid" then
+        while P.idx < total do
+            local i = P.idx
+            local x = -P.T / 2 + ((i % P.n) + 0.5) * step
+            local z = -P.T / 2 + (math.floor(i / P.n) + 0.5) * step
+            local id = plantFarmlandAt(P, x, z)
+            if id ~= nil and P.targets[id] ~= nil and P.cells[i] == nil then
+                local fr, gs, hx, hz = plantSample(P, x, z, id)
+                local sn = P.seen[id]
+                if sn == nil then sn = { cells = 0, fruit = {} }; P.seen[id] = sn end
+                sn.cells = sn.cells + 1
+                if fr > 0 then sn.fruit[fr] = (sn.fruit[fr] or 0) + 1 end
+                if fr > 0 and plantIgnored(P, fr) then
+                    P.cells[i] = true -- seen, never read again; kept only as a position (the game paints the WHOLE parcel by its dominant crop)
+                    local idl = P.idle[id]
+                    if idl == nil then idl = {}; P.idle[id] = idl end
+                    idl[#idl + 1] = { x, z }
+                else
+                    local c = { x = x, z = z, fid = id, fruit = fr, gs = gs, hx = hx, hz = hz }
+                    P.cells[i] = c
+                    P.list[#P.list + 1] = c
+                    if fr > 0 then P.dirty = true end
+                end
+            end
+            P.idx = i + 1
+            guard = guard + 1
+            if guard % 16 == 0 and timeUp() then break end
+        end
+        if P.idx >= total then
+            P.phase = "refresh"; P.cursor = 0; P.rescanAt = t0 + 600; P.dirty = true
+        end
+    else
+        -- known cells: one read each (at the point that hit last time), a full resample if the plant is gone
+        local nList = #P.list
+        local guard2 = 0
+        while P.cursor < nList and nList > 0 do
+            P.cursor = P.cursor + 1
+            local c = P.list[P.cursor]
+            local fr, gs = plantRead(P, c.hx, c.hz, c.fid)
+            if fr == nil or fr == 0 then
+                local f2, g2, hx, hz = plantSample(P, c.x, c.z, c.fid)
+                fr, gs, c.hx, c.hz = f2, g2, hx, hz
+            end
+            if fr ~= c.fruit or gs ~= c.gs then c.fruit = fr; c.gs = gs; P.dirty = true end
+            guard2 = guard2 + 1
+            if guard2 % 16 == 0 and timeUp() then break end
+        end
+        if P.cursor >= nList then
+            P.cursor = 0
+            if P.rescanAt ~= nil and t0 >= P.rescanAt then P.phase = "grid"; P.idx = 0 end
+        end
+    end
+    if not P.dirty then return nil end
+    local now = Almanach.now() or 0
+    local finished = P.phase == "refresh" and not P.doneWritten
+    if not finished and (now - P.lastWrite) < 8 then return nil end
+    P.lastWrite = now
+    if P.phase == "refresh" then P.doneWritten = true end
+    P.dirty = false
+    -- export: per farmland the cells that carry a plant; the dominant crop and growth state stand for the whole parcel
+    local byFarm, order = {}, {}
+    for _, c in ipairs(P.list) do
+        if c.fruit > 0 then
+            local g = byFarm[c.fid]
+            if g == nil then g = { cells = {}, fruit = {}, gs = {} }; byFarm[c.fid] = g; order[#order + 1] = c.fid end
+            g.cells[#g.cells + 1] = c
+            g.fruit[c.fruit] = (g.fruit[c.fruit] or 0) + 1
+        end
+    end
+    table.sort(order)
+    local out, kept = arr(), 0
+    for _, fid in ipairs(order) do
+        local g = byFarm[fid]
+        local fruit = modeOf(g.fruit)
+        local gsCounts = {}
+        for _, c in ipairs(g.cells) do
+            if c.fruit == fruit then gsCounts[c.gs] = (gsCounts[c.gs] or 0) + 1 end
+        end
+        -- The game's map paints a whole farmland with its dominant crop, but the density map only shows the crop on part of it (coffee rows
+        -- 62-71 % of the cells, grass between). When the crop covers at least 40 % of the parcel, every cell of the parcel is exported;
+        -- below 25 % (a few stray plants in a yard) or under 8 cells the parcel is left out; in between only the crop cells.
+        local seenN = (P.seen[fid] and P.seen[fid].cells) or #g.cells
+        local share = #g.cells / math.max(seenN, 1)
+        local flat = arr()
+        local function put(x, z)
+            if kept < PLANT_MAX_CELLS then
+                flat[#flat + 1] = round(x, 0)
+                flat[#flat + 1] = round(z, 0)
+                kept = kept + 1
+            end
+        end
+        if #g.cells >= 8 and share >= 0.25 then
+            for _, c in ipairs(g.cells) do put(c.x, c.z) end
+            if share >= 0.4 then
+                for _, c in ipairs(P.list) do
+                    if c.fid == fid and c.fruit == 0 then put(c.x, c.z) end -- gaps inside the parcel
+                end
+                for _, xz in ipairs(P.idle[fid] or {}) do put(xz[1], xz[2]) end
+            end
+        end
+        local fl = P.targets[fid]
+        if #flat > 0 then
+        out[#out + 1] = { farmlandId = fid, id = fl and (fl.name or tostring(fid)) or tostring(fid), areaHa = fl and round(fl.areaInHa or 0, 2) or nil,
+                          fruit = fruit, gs = modeOf(gsCounts), step = step, cells = flat }
+        end
+    end
+    local mi = g_currentMission and g_currentMission.missionInfo
+    -- per farmland without field: grid cells seen and crops found there (diagnostic: why is a parcel missing?)
+    local seen = arr()
+    local seenIds = {}
+    for id in pairs(P.seen) do seenIds[#seenIds + 1] = id end
+    table.sort(seenIds)
+    for _, id in ipairs(seenIds) do
+        local sn, fc = P.seen[id], {}
+        for fr, n in pairs(sn.fruit) do fc[tostring(fr)] = n end
+        seen[#seen + 1] = { id = id, cells = sn.cells, fruit = fc }
+    end
+    return { mapId = mi and mi.mapId or nil, step = step, scanned = P.phase == "refresh" or P.doneWritten == true, cellsRead = #P.list, seen = seen, farmlandsWithoutField = (function() local n = 0 for _ in pairs(P.targets) do n = n + 1 end return n end)(), plantations = out }
 end
 
 function Almanach:collectFarmlands()

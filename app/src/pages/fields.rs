@@ -622,7 +622,7 @@ mod tests {
 
     #[test]
     fn real_fields_if_available() {
-        let Some(dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
+        let Some(dir) = crate::data::mechet_test_dir() else { return };
         let snap: Shared = std::sync::Arc::new(std::sync::RwLock::new(Snapshot::default()));
         crate::data::poll_once(&std::path::PathBuf::from(dir), &snap);
         let g = snap.read().unwrap();

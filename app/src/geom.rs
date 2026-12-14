@@ -154,7 +154,10 @@ pub fn split_rings(points: &[P]) -> Vec<Vec<P>> {
 
 /// Regroupe les anneaux : les plus grands sont des contours extérieurs, un anneau situé dans un autre est un trou de celui-ci.
 pub fn pieces(points: &[P]) -> Vec<Piece> {
-    let mut rings = split_rings(points);
+    group_rings(split_rings(points))
+}
+
+fn group_rings(mut rings: Vec<Vec<P>>) -> Vec<Piece> {
     rings.sort_by(|a, b| area(b).partial_cmp(&area(a)).unwrap_or(std::cmp::Ordering::Equal));
     let mut out: Vec<Piece> = Vec::new();
     'ring: for r in rings {
@@ -168,6 +171,150 @@ pub fn pieces(points: &[P]) -> Vec<Piece> {
         out.push(Piece { outer: r, holes: Vec::new() });
     }
     out
+}
+
+/// Chaikin : chaque coin est remplacé par deux points au quart et aux trois quarts des côtés voisins (arrondit sans trop rétrécir).
+pub fn chaikin(ring: &[P], rounds: usize) -> Vec<P> {
+    let mut cur = ring.to_vec();
+    for _ in 0..rounds {
+        if cur.len() < 3 {
+            break;
+        }
+        let n = cur.len();
+        let mut next = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let (a, b) = (cur[i], cur[(i + 1) % n]);
+            next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
+            next.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+        }
+        cur = next;
+    }
+    cur
+}
+
+/// Contour lisse d'une plantation lue sur une grille de `step` mètres : `cells` = centres des cellules occupées.
+/// Les cellules forment un champ 0/1, flouté d'une passe (1-2-1 dans chaque sens) pour effacer les marches d'escalier et les grains isolés ;
+/// on trace l'isoligne à 0,4 (marching squares, interpolation linéaire entre les centres) puis on arrondit les angles (Chaikin).
+/// Seuil à 0,4 et non 0,5 : une bande large d'une seule cellule (0,5 après flou) doit rester. Renvoie des morceaux avec trous ;
+/// vide si rien ne dépasse le seuil (une cellule seule) : l'appelant retombe alors sur les carrés.
+pub fn smooth_cells(cells: &[P], step: f32) -> Vec<Piece> {
+    if cells.is_empty() || step <= 0.0 {
+        return Vec::new();
+    }
+    let (lo, hi) = bbox(cells);
+    let pad = 2usize;
+    let w = ((hi[0] - lo[0]) / step).round() as usize + 1 + 2 * pad;
+    let h = ((hi[1] - lo[1]) / step).round() as usize + 1 + 2 * pad;
+    if w * h > 4_000_000 {
+        return Vec::new();
+    }
+    let mut v = vec![0f32; w * h];
+    for c in cells {
+        let ix = ((c[0] - lo[0]) / step).round() as usize + pad;
+        let iy = ((c[1] - lo[1]) / step).round() as usize + pad;
+        v[iy * w + ix] = 1.0;
+    }
+    // un flou 1-2-1 horizontal puis vertical
+    let mut t = vec![0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let l = if x > 0 { v[y * w + x - 1] } else { 0.0 };
+            let r = if x + 1 < w { v[y * w + x + 1] } else { 0.0 };
+            t[y * w + x] = 0.25 * l + 0.5 * v[y * w + x] + 0.25 * r;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let u = if y > 0 { t[(y - 1) * w + x] } else { 0.0 };
+            let d = if y + 1 < h { t[(y + 1) * w + x] } else { 0.0 };
+            v[y * w + x] = 0.25 * u + 0.5 * t[y * w + x] + 0.25 * d;
+        }
+    }
+    const LEVEL: f32 = 0.4;
+    // point d'une arête : (ix, iy, 0) = arête horizontale (ix,iy)-(ix+1,iy), (ix, iy, 1) = verticale (ix,iy)-(ix,iy+1)
+    let at = |x: usize, y: usize| v[y * w + x];
+    let world = |ix: f32, iy: f32| -> P { [lo[0] + (ix - pad as f32) * step, lo[1] + (iy - pad as f32) * step] };
+    let edge_pt = |e: (usize, usize, u8)| -> P {
+        let (x, y, k) = e;
+        let (a, b) = if k == 0 { (at(x, y), at(x + 1, y)) } else { (at(x, y), at(x, y + 1)) };
+        let t = if (b - a).abs() < 1e-6 { 0.5 } else { ((LEVEL - a) / (b - a)).clamp(0.0, 1.0) };
+        if k == 0 {
+            world(x as f32 + t, y as f32)
+        } else {
+            world(x as f32, y as f32 + t)
+        }
+    };
+    type E = (usize, usize, u8);
+    let mut segs: Vec<(E, E)> = Vec::new();
+    for y in 0..h - 1 {
+        for x in 0..w - 1 {
+            let (a, b, c, d) = (at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1));
+            let case = (a >= LEVEL) as u8 | (((b >= LEVEL) as u8) << 1) | (((c >= LEVEL) as u8) << 2) | (((d >= LEVEL) as u8) << 3);
+            let top: E = (x, y, 0);
+            let bottom: E = (x, y + 1, 0);
+            let left: E = (x, y, 1);
+            let right: E = (x + 1, y, 1);
+            let center = (a + b + c + d) / 4.0 >= LEVEL;
+            match case {
+                1 | 14 => segs.push((left, top)),
+                2 | 13 => segs.push((top, right)),
+                3 | 12 => segs.push((left, right)),
+                4 | 11 => segs.push((right, bottom)),
+                6 | 9 => segs.push((top, bottom)),
+                7 | 8 => segs.push((left, bottom)),
+                5 => {
+                    if center {
+                        segs.push((top, right));
+                        segs.push((bottom, left));
+                    } else {
+                        segs.push((left, top));
+                        segs.push((right, bottom));
+                    }
+                }
+                10 => {
+                    if center {
+                        segs.push((left, top));
+                        segs.push((right, bottom));
+                    } else {
+                        segs.push((top, right));
+                        segs.push((bottom, left));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // chaînage : chaque arête traversée est l'extrémité de deux segments exactement
+    let mut adj: std::collections::HashMap<E, Vec<usize>> = std::collections::HashMap::new();
+    for (i, (p, q)) in segs.iter().enumerate() {
+        adj.entry(*p).or_default().push(i);
+        adj.entry(*q).or_default().push(i);
+    }
+    let mut used = vec![false; segs.len()];
+    let mut rings: Vec<Vec<P>> = Vec::new();
+    for start in 0..segs.len() {
+        if used[start] {
+            continue;
+        }
+        used[start] = true;
+        let first = segs[start].0;
+        let mut cur = segs[start].1;
+        let mut ring = vec![edge_pt(first)];
+        let mut guard = 0;
+        while cur != first && guard < 200_000 {
+            guard += 1;
+            ring.push(edge_pt(cur));
+            let next = adj.get(&cur).and_then(|l| l.iter().copied().find(|i| !used[*i]));
+            let Some(i) = next else { break };
+            used[i] = true;
+            cur = if segs[i].0 == cur { segs[i].1 } else { segs[i].0 };
+        }
+        if cur == first && ring.len() >= 3 {
+            rings.push(ring);
+        }
+    }
+    let rings: Vec<Vec<P>> = rings.into_iter().map(|r| chaikin(&r, 2)).filter(|r| r.len() >= 3 && area(r) > 1.0).collect();
+    group_rings(rings)
 }
 
 /// Sommets de tous les morceaux (extérieur puis trous, morceau après morceau) et triangles (indices dans ces sommets) qui remplissent
@@ -207,6 +354,56 @@ mod tests {
 
     fn tri_area(poly: &[P], tris: &[[u32; 3]]) -> f32 {
         tris.iter().map(|t| area(&[poly[t[0] as usize], poly[t[1] as usize], poly[t[2] as usize]])).sum()
+    }
+
+    fn blob(w: i32, h: i32, f: impl Fn(i32, i32) -> bool) -> Vec<P> {
+        let mut v = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if f(x, y) {
+                    v.push([x as f32 * 16.0 + 8.0, y as f32 * 16.0 + 8.0]);
+                }
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn smooth_disc_keeps_area_and_has_no_stairs() {
+        // disque de 20 cellules de diamètre (320 m) : aire vraie π·160² ≈ 80 425 m²
+        let cells = blob(24, 24, |x, y| ((x - 11) * (x - 11) + (y - 11) * (y - 11)) as f32 <= 100.0);
+        let pieces = smooth_cells(&cells, 16.0);
+        assert_eq!(pieces.len(), 1);
+        assert!(pieces[0].holes.is_empty());
+        let a = area(&pieces[0].outer);
+        let raster = cells.len() as f32 * 256.0;
+        assert!((a - raster).abs() < raster * 0.06, "aire lissée {a} vs cellules {raster}");
+        // lisse : les sommets du contour sont tous près d'un cercle (écart < 5 m), alors que les marches d'escalier de 16 m en feraient 8
+        let c = pieces[0].outer.iter().fold([0.0, 0.0], |s, p| [s[0] + p[0] / pieces[0].outer.len() as f32, s[1] + p[1] / pieces[0].outer.len() as f32]);
+        let rs: Vec<f32> = pieces[0].outer.iter().map(|p| ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt()).collect();
+        let (mn, mx) = (rs.iter().cloned().fold(f32::MAX, f32::min), rs.iter().cloned().fold(f32::MIN, f32::max));
+        assert!(mx - mn < 11.0, "écart de rayon {mn}..{mx}");
+    }
+
+    #[test]
+    fn smooth_keeps_thin_strips_fills_single_gaps_and_drops_lone_cells() {
+        // bande large d'une cellule : elle doit rester
+        let strip = blob(12, 5, |_, y| y == 2);
+        assert_eq!(smooth_cells(&strip, 16.0).len(), 1);
+        // une cellule manquante au milieu d'un bloc : pas de trou
+        let block = blob(10, 10, |x, y| !(x == 5 && y == 5));
+        let p = smooth_cells(&block, 16.0);
+        assert_eq!(p.len(), 1);
+        assert!(p[0].holes.is_empty(), "le trou d'une cellule est comblé par le flou");
+        // une cellule seule disparaît (l'appelant retombe sur un carré)
+        assert!(smooth_cells(&[[8.0, 8.0]], 16.0).is_empty());
+        // un grand trou (3×3 cellules) reste un trou
+        let ring = blob(14, 14, |x, y| !((5..8).contains(&x) && (5..8).contains(&y)));
+        let p = smooth_cells(&ring, 16.0);
+        assert_eq!((p.len(), p[0].holes.len()), (1, 1));
+        // deux blocs séparés restent deux morceaux
+        let two = blob(20, 6, |x, _| x < 6 || x >= 13);
+        assert_eq!(smooth_cells(&two, 16.0).len(), 2);
     }
 
     #[test]

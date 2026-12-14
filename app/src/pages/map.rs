@@ -10,6 +10,7 @@ use crate::alerts::{merged_silos, silo_pct};
 use crate::data::*;
 use crate::geom;
 use crate::i18n::{fmt_dec, fmt_int};
+use crate::mapimg;
 use crate::pages::map_layers;
 use crate::pages::{fields, productions, vehicles};
 use crate::settings::{Lang, Settings};
@@ -31,6 +32,10 @@ const ARTS: &[MapArt] = &[
     // `maps/overview.dds` de FS25_Deutschland.zip (4096², même décor que le Mechet : la carte occupe exactement (1024..3072)²) ;
     // calage vérifié en posant les 85 bâtiments de savegame5 : ils tombent sur les fermes A-D et les sites de la carte. 256 couleurs (1,8 Mo).
     MapArt { id: "FS25_Deutschland.SampleModMap", png: include_bytes!("../../assets/deutschland_map.png"), extent: 2048.0 },
+    // Catuaí (DLC Beans & Alpacas) : l'archive du DLC est chiffrée, donc pas d'`overview.dds` lisible. Image d'aperçu publiée par
+    // l'éditeur (actualité « Ready for Catuaí? »), recadrée sur le terrain de 2 048 m (1 340 px, 0,654 px/m, centre du monde en (1280, 720) de l'image source) : l'échelle et le centre
+    // viennent d'un ajustement sur les contours des 49 champs exportés par le mod (ils tombent sur les parcelles aux 4 coins). 256 couleurs.
+    MapArt { id: "pdlc_beansAndAlpacasPack.beansAndAlpacasMap", png: include_bytes!("../../assets/catuai_map.png"), extent: 2048.0 },
 ];
 
 fn map_art(map_id: &str) -> Option<&'static MapArt> {
@@ -124,9 +129,28 @@ pub struct FieldShape {
     pub tris: Vec<[u32; 3]>,
     pub bb: ([f32; 2], [f32; 2]),
     pub area_ha: f32,
+    /// plantation (parcelle sans objet champ pour le moteur, lue sur une grille par le mod) : contour lissé à partir des cellules
+    pub plantation: bool,
 }
 
 impl FieldShape {
+    /// Plantation lue sur une grille de `step` mètres (centres des cellules occupées) : contour lissé (voir `geom::smooth_cells`) ;
+    /// une plantation trop petite pour être lissée (une cellule) garde ses carrés.
+    pub fn from_cells(farmland: i64, id: &str, area_ha: f32, cells: &[geom::P], step: f32) -> Option<Self> {
+        if cells.is_empty() || step <= 0.0 {
+            return None;
+        }
+        let mut pieces = geom::smooth_cells(cells, step);
+        if pieces.is_empty() {
+            let h = step / 2.0;
+            pieces = cells.iter().map(|c| geom::Piece { outer: vec![[c[0] - h, c[1] - h], [c[0] + h, c[1] - h], [c[0] + h, c[1] + h], [c[0] - h, c[1] + h]], holes: Vec::new() }).collect();
+        }
+        let (verts, tris) = geom::triangulate_pieces(&pieces);
+        let all: Vec<geom::P> = pieces.iter().flat_map(|p| p.outer.iter().copied()).collect();
+        let bb = geom::bbox(&all);
+        Some(Self { farmland, id: id.to_string(), pieces, verts, tris, bb, area_ha, plantation: true })
+    }
+
     /// Construit un champ depuis le contour brut du jeu ; None si ce n'est pas une surface.
     pub fn build(farmland: i64, id: &str, area_ha: f32, points: &[geom::P]) -> Option<Self> {
         let pieces = geom::pieces(points);
@@ -136,12 +160,15 @@ impl FieldShape {
         let (verts, tris) = geom::triangulate_pieces(&pieces);
         let all: Vec<geom::P> = pieces.iter().flat_map(|p| p.outer.iter().copied()).collect();
         let bb = geom::bbox(&all);
-        Some(Self { farmland, id: id.to_string(), pieces, verts, tris, bb, area_ha })
+        Some(Self { farmland, id: id.to_string(), pieces, verts, tris, bb, area_ha, plantation: false })
     }
 
     /// Le point est dans le champ (un trou compte comme dans le champ : on clique le poteau comme le champ qui l'entoure).
     pub fn contains(&self, w: geom::P) -> bool {
-        w[0] >= self.bb.0[0] && w[0] <= self.bb.1[0] && w[1] >= self.bb.0[1] && w[1] <= self.bb.1[1] && self.pieces.iter().any(|p| geom::point_in_polygon(w, &p.outer))
+        if !(w[0] >= self.bb.0[0] && w[0] <= self.bb.1[0] && w[1] >= self.bb.0[1] && w[1] <= self.bb.1[1]) {
+            return false;
+        }
+        self.pieces.iter().any(|p| geom::point_in_polygon(w, &p.outer))
     }
 }
 
@@ -162,11 +189,17 @@ pub struct MapState {
     pub pf_sub: usize,
     pub selected: Option<(Kind, String)>,
     shapes: Vec<FieldShape>,
-    shapes_key: Option<(u64, String)>,
+    shapes_key: Option<(u64, u64, String)>,
     tex: Option<egui::TextureHandle>,
     tex_failed: bool,
     /// carte à laquelle appartient `tex` (l'application reste ouverte d'une sauvegarde à l'autre)
     tex_map: String,
+    /// fond en cours de lecture dans un thread (fichier du jeu ou zip du mod : voir `mapimg`)
+    loading: Option<std::sync::mpsc::Receiver<Result<mapimg::Loaded, mapimg::Missing>>>,
+    /// côté en mètres du fond effectivement chargé
+    art_extent: Option<f32>,
+    /// pourquoi il n'y a pas de fond (affiché sur le quadrillage)
+    art_missing: Option<mapimg::Missing>,
 }
 
 impl MapState {
@@ -175,12 +208,14 @@ impl MapState {
     pub fn release_texture(&mut self) {
         self.tex = None;
         self.tex_failed = false;
+        self.loading = None;
+        self.art_missing = None;
     }
 }
 
 impl Default for MapState {
     fn default() -> Self {
-        Self { center: Vec2::ZERO, zoom: 0.4, min_zoom: 0.2, fit: true, layers: Layers::default(), mode: Mode::Crops, page: 0, hidden: vec![HashSet::new(); MODES.len()], pf_sub: 0, selected: None, shapes: Vec::new(), shapes_key: None, tex: None, tex_failed: false, tex_map: String::new() }
+        Self { center: Vec2::ZERO, zoom: 0.4, min_zoom: 0.2, fit: true, layers: Layers::default(), mode: Mode::Crops, page: 0, hidden: vec![HashSet::new(); MODES.len()], pf_sub: 0, selected: None, shapes: Vec::new(), shapes_key: None, tex: None, tex_failed: false, tex_map: String::new(), loading: None, art_extent: None, art_missing: None }
     }
 }
 
@@ -206,6 +241,30 @@ pub fn parse_shapes(data: &Value, map_id: &str) -> Vec<FieldShape> {
             let flat: Vec<f32> = v.get("poly")?.as_array()?.iter().filter_map(|n| n.as_f64().map(|x| x as f32)).collect();
             let pts: Vec<geom::P> = flat.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
             FieldShape::build(f(v, "farmlandId") as i64, s(v, "id"), f(v, "areaHa") as f32, &pts)
+        })
+        .collect()
+}
+
+/// Index de culture à ne pas dessiner : l'herbe naturelle couvre la plupart des parcelles sans champ, ce n'est pas une plantation.
+/// (Le mod ≥ 1.3.1 ne l'exporte plus ; ce filtre sert aux exports plus anciens.)
+fn ignored_fruits(catalog: &Value) -> HashSet<i64> {
+    arr(catalog, "fruitTypes").iter().filter(|ft| matches!(s(ft, "name"), "GRASS" | "MEADOW")).map(|ft| f(ft, "index") as i64).collect()
+}
+
+/// Plantations de la section `plantations` (mod ≥ 1.3) : parcelles sans objet champ (caféiers, bananiers…) que le jeu colore quand même.
+pub fn parse_plantations(data: &Value, catalog: &Value, map_id: &str) -> Vec<FieldShape> {
+    let file_map = s(data, "mapId");
+    if !file_map.is_empty() && !map_id.is_empty() && file_map != map_id {
+        return Vec::new();
+    }
+    let skip = ignored_fruits(catalog);
+    arr(data, "plantations")
+        .iter()
+        .filter(|v| !skip.contains(&(f(v, "fruit") as i64)))
+        .filter_map(|v| {
+            let flat: Vec<f32> = v.get("cells")?.as_array()?.iter().filter_map(|n| n.as_f64().map(|x| x as f32)).collect();
+            let cells: Vec<geom::P> = flat.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+            FieldShape::from_cells(f(v, "farmlandId") as i64, s(v, "id"), f(v, "areaHa") as f32, &cells, f(v, "step") as f32)
         })
         .collect()
 }
@@ -307,6 +366,26 @@ pub fn field_infos(snap: &Snapshot) -> HashMap<i64, FieldInfo> {
     }
     for v in list(snap.data("fields")) {
         m.insert(f(v, "farmlandId") as i64, info_from(v, true, &engine));
+    }
+    // plantations : culture dominante et stade lus par le mod, convertis avec les réglages de la culture (catalogue)
+    let skip = ignored_fruits(snap.data("catalog"));
+    let plants: Vec<&Value> = arr(snap.data("plantations"), "plantations").iter().filter(|p| !skip.contains(&(f(p, "fruit") as i64))).collect();
+    if !plants.is_empty() {
+        let fruits: HashMap<i64, &Value> = arr(snap.data("catalog"), "fruitTypes").iter().map(|ft| (f(ft, "index") as i64, ft)).collect();
+        let owned: HashSet<i64> = arr(snap.data("farmlands"), "farmlands").iter().filter(|fl| b(fl, "owned")).map(|fl| f(fl, "id") as i64).collect();
+        for p in plants {
+            let id = f(p, "farmlandId") as i64;
+            let gs = f(p, "gs");
+            let ft = fruits.get(&(f(p, "fruit") as i64));
+            let (name, title, gmax, ready, withered, cut) = match ft {
+                Some(ft) => {
+                    let (lo, hi) = (f(ft, "minHarvestState"), f(ft, "maxHarvestState"));
+                    (s(ft, "name").to_string(), s(ft, "title").to_string(), hi.max(1.0), gs >= lo && gs <= hi, f(ft, "witheredState") > 0.0 && gs == f(ft, "witheredState"), f(ft, "cutState") > 0.0 && gs == f(ft, "cutState"))
+                }
+                None => (String::new(), String::new(), 1.0, false, false, false),
+            };
+            m.insert(id, FieldInfo { owned: owned.contains(&id), known: true, engine_color: engine.get(&name).copied(), crop: name, crop_title: title, gs, gmax, ready, withered, cut, ..Default::default() });
+        }
     }
     m
 }
@@ -876,6 +955,45 @@ fn world_bounds(extent: Option<f32>, markers: &[Marker], shapes: &[FieldShape]) 
     Rect::from_min_max(Pos2::new(x0 - 150.0, z0 - 150.0), Pos2::new(x1 + 150.0, z1 + 150.0))
 }
 
+/// Ce que le mod sait de la carte (`farm.json` → `map`) + les dossiers de l'utilisateur.
+fn map_hints(snap: &Snapshot, settings: &Settings) -> mapimg::Hints {
+    let farm = snap.data("farm");
+    let id = farm.get("savegame").map(|g| s(g, "mapId")).unwrap_or("").to_string();
+    let m = farm.get("map");
+    let text = |k: &str| m.map(|m| s(m, k)).filter(|v| !v.is_empty()).map(str::to_string);
+    let dd = settings.resolved_data_dir();
+    // …/FarmingSimulator2025/modSettings/FS25_Almanach → …/FarmingSimulator2025
+    let docs_root = dd.parent().filter(|p| p.file_name().map(|n| n == "modSettings").unwrap_or(false)).and_then(|p| p.parent()).map(|p| p.to_path_buf());
+    mapimg::Hints {
+        map_id: id,
+        terrain: m.map(|m| f(m, "terrainSize") as f32).filter(|v| *v > 0.0),
+        image_path: text("imagePath"),
+        mod_file: text("modFile"),
+        game_dir: text("gameDir"),
+        docs_root,
+        cache_dir: crate::history::base_dir().join("maps"),
+    }
+}
+
+fn no_background_message(loading: bool, why: Option<&mapimg::Missing>, fr: bool) -> String {
+    use mapimg::Missing::*;
+    if loading {
+        return if fr { "Chargement du fond de carte…".into() } else { "Loading the map background…".into() };
+    }
+    match (why, fr) {
+        (Some(Dlc), true) => "Pas de fond pour cette carte : c'est un DLC officiel, son archive est chiffrée (seul le jeu peut la lire).".into(),
+        (Some(Dlc), false) => "No background for this map: it is an official DLC and its archive is encrypted (only the game can read it).".into(),
+        (Some(NoTerrain), true) => "Pas de fond : mets à jour le mod Almanach (≥ 1.2.0.0) et relance la partie pour connaître la taille de la carte.".into(),
+        (Some(NoTerrain), false) => "No background: update the Almanach mod (≥ 1.2.0.0) and restart the game so the map size is known.".into(),
+        (Some(Unreadable(e)), true) => format!("Image de la carte illisible : {e}"),
+        (Some(Unreadable(e)), false) => format!("Map image unreadable: {e}"),
+        (Some(NotFound), true) => "Image de la carte introuvable sur ce PC.".into(),
+        (Some(NotFound), false) => "Map image not found on this PC.".into(),
+        (None, true) => "Pas de fond de carte pour cette carte.".into(),
+        (None, false) => "No background for this map.".into(),
+    }
+}
+
 fn load_art(ctx: &egui::Context, art: &MapArt) -> Option<egui::TextureHandle> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(art.png));
     decoder.set_transformations(png::Transformations::EXPAND); // images à palette -> RVB
@@ -1118,23 +1236,59 @@ fn swatch(ui: &mut egui::Ui, color: Color32, stops: &[Color32]) {
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[String], st: &mut MapState) -> MapAction {
     let fr = lang == Lang::Fr;
     let mut act = MapAction::default();
-    let map_id = snap.data("farm").get("savegame").map(|g| s(g, "mapId")).unwrap_or("");
-    let art = map_art(map_id);
+    let hints = map_hints(snap, settings);
+    let map_id = hints.map_id.as_str();
     if st.tex_map != map_id {
         // autre sauvegarde ouverte entre-temps : on ne garde pas le fond de la carte précédente
         st.tex = None;
         st.tex_failed = false;
+        st.loading = None;
+        st.art_extent = None;
+        st.art_missing = None;
         st.tex_map = map_id.to_string();
         st.fit = true;
     }
-    if let (Some(a), None, false) = (art, &st.tex, st.tex_failed) {
-        st.tex = load_art(ui.ctx(), a);
-        st.tex_failed = st.tex.is_none();
+    if st.tex.is_none() && st.loading.is_none() && !st.tex_failed && !map_id.is_empty() {
+        st.loading = Some(mapimg::spawn(hints.clone()));
     }
+    if let Some(rx) = &st.loading {
+        use std::sync::mpsc::TryRecvError;
+        match rx.try_recv() {
+            Ok(Ok(l)) => {
+                let img = egui::ColorImage::from_rgb(l.size, &l.rgb);
+                let opts = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+                st.tex = Some(ui.ctx().load_texture(format!("map_{map_id}"), img, opts));
+                st.art_extent = Some(l.extent);
+                st.loading = None;
+            }
+            Ok(Err(why)) => {
+                // lecture impossible : image intégrée à l'exe pour les deux cartes connues, sinon quadrillage
+                st.loading = None;
+                st.tex_failed = true;
+                if let Some(a) = map_art(map_id) {
+                    st.tex = load_art(ui.ctx(), a);
+                    st.art_extent = st.tex.as_ref().map(|_| a.extent);
+                }
+                if st.tex.is_none() {
+                    st.art_missing = Some(why);
+                }
+            }
+            Err(TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(120)),
+            Err(TryRecvError::Disconnected) => {
+                st.loading = None;
+                st.tex_failed = true;
+            }
+        }
+    }
+    // l'étendue du fond réellement affiché prime (une image intégrée a la sienne) ; sans fond : la taille exportée par le mod
+    let art_extent = st.art_extent.or(hints.terrain).or_else(|| mapimg::known_extent(map_id));
     // contours : relus seulement quand le fichier change
-    let key = snap.sections.get("fieldshapes").map(|sec| (sec.seq, map_id.to_string()));
+    let key = snap.sections.get("fieldshapes").map(|sec| (sec.seq, snap.sections.get("plantations").map(|p| p.seq).unwrap_or(0), map_id.to_string()));
     if key != st.shapes_key {
         st.shapes = if key.is_some() { parse_shapes(snap.data("fieldshapes"), map_id) } else { Vec::new() };
+        if key.is_some() {
+            st.shapes.extend(parse_plantations(snap.data("plantations"), snap.data("catalog"), map_id));
+        }
         st.shapes_key = key;
     }
     let infos = field_infos(snap);
@@ -1161,7 +1315,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let catalog = catalog_crops(snap);
     let has_shapes = !st.shapes.is_empty();
     let all = markers(snap, lang, settings, ignored, &st.layers, st.mode, &infos, !has_shapes);
-    let bounds = world_bounds(art.map(|a| a.extent), &all, &st.shapes);
+    let bounds = world_bounds(art_extent, &all, &st.shapes);
     let contract_fields: HashSet<i64> = list(snap.data("contracts")).iter().filter(|c| b(c, "mine") && !b(c, "finished")).map(|c| f(c, "field") as i64).collect();
     let mode = st.mode;
 
@@ -1220,7 +1374,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         painter.line_segment([to_screen(bounds.min.x, z), to_screen(bounds.max.x, z)], grid);
                         z += 250.0;
                     }
-                    painter.text(rect.left_top() + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, if fr { "Pas de fond de carte pour cette carte." } else { "No background for this map." }, egui::FontId::proportional(11.0), MUTED);
+                    let msg = no_background_message(st.loading.is_some(), st.art_missing.as_ref(), fr);
+                    painter.text(rect.left_top() + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, msg, egui::FontId::proportional(11.0), MUTED);
                 }
             }
 
@@ -1346,7 +1501,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     Mode::Growth => growth_label(lang, growth_class(&info)).to_lowercase(),
                     _ => map_layers::summary(lang, mode, &info),
                 };
-                pill(&painter, pp + Vec2::new(14.0, 18.0), &format!("{} {} · {} · {} ha", if fr { "Champ" } else { "Field" }, sh.id, what, fmt_dec(lang, sh.area_ha as f64, 1)), 11.0, Color32::WHITE);
+                pill(&painter, pp + Vec2::new(14.0, 18.0), &format!("{} {} · {} · {} ha", if sh.plantation { "Plantation" } else if fr { "Champ" } else { "Field" }, sh.id, what, fmt_dec(lang, sh.area_ha as f64, 1)), 11.0, Color32::WHITE);
             }
             if hover_idx.is_some() || hover_field.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1494,7 +1649,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let sel_shape = st.selected.as_ref().and_then(|(k, id)| if *k == Kind::Field { st.shapes.iter().find(|sh| sh.id == *id) } else { None });
                     if let Some(sh) = sel_shape.filter(|_| sel_marker.is_none()) {
                         let info = infos.get(&sh.farmland).cloned().unwrap_or_default();
-                        ui.label(RichText::new(format!("{} {}", if fr { "Champ" } else { "Field" }, sh.id)).strong());
+                        ui.label(RichText::new(format!("{} {}", if sh.plantation { "Plantation" } else if fr { "Champ" } else { "Field" }, sh.id)).strong());
                         ui.label(muted(if info.owned { if fr { "à toi" } else { "yours" } } else if fr { "pas à toi" } else { "not yours" }));
                         kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha", fmt_dec(lang, sh.area_ha as f64, 2)), TEXT);
                         if info.known {
@@ -1507,7 +1662,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         } else {
                             ui.label(muted(if fr { "État pas encore lu par le mod." } else { "State not read by the mod yet." }));
                         }
-                        if info.owned && ui.button(if fr { "Ouvrir dans Champs" } else { "Open in Fields" }).clicked() {
+                        if info.owned && !sh.plantation && ui.button(if fr { "Ouvrir dans Champs" } else { "Open in Fields" }).clicked() {
                             act.go = Some(("fields", sh.id.clone()));
                         }
                     } else {
@@ -1581,7 +1736,7 @@ mod tests {
 
     #[test]
     fn real_markers_if_available() {
-        let Some(dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
+        let Some(dir) = crate::data::mechet_test_dir() else { return };
         let snap = snap_from(&dir);
         let g = snap.read().unwrap();
         let infos = field_infos(&g);
@@ -1605,7 +1760,7 @@ mod tests {
 
     #[test]
     fn real_field_states_and_legends_if_available() {
-        let Some(dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
+        let Some(dir) = crate::data::mechet_test_dir() else { return };
         let snap = snap_from(&dir);
         let g = snap.read().unwrap();
         let infos = field_infos(&g);
@@ -1633,7 +1788,7 @@ mod tests {
 
     #[test]
     fn real_shapes_if_available() {
-        let Some(dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
+        let Some(dir) = crate::data::mechet_test_dir() else { return };
         let snap = snap_from(&dir);
         let g = snap.read().unwrap();
         if !g.sections.contains_key("fieldshapes") {
@@ -1781,6 +1936,61 @@ mod tests {
     }
 
     #[test]
+    fn plantations_become_cell_shapes_with_infos() {
+        // un bloc de 6×6 cellules de 16 m ; culture 28 (cerises de café) au stade 10 (récolte entre 9 et 10)
+        let mut snap = Snapshot::default();
+        let put = |snap: &mut Snapshot, name: &str, data: Value| {
+            snap.sections.insert(name.to_string(), std::sync::Arc::new(crate::data::Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: Value::Null, data, mod_version: String::new(), role: String::new() }));
+        };
+        let cells: Vec<f64> = (0..6).flat_map(|y| (0..6).flat_map(move |x| [x as f64 * 16.0 + 8.0, y as f64 * 16.0 + 8.0])).collect();
+        put(&mut snap, "plantations", json!({"mapId": "M.X", "plantations": [{"farmlandId": 88, "id": "88", "areaHa": 0.05, "fruit": 28, "gs": 10, "step": 16, "cells": cells}, {"farmlandId": 52, "id": "52", "areaHa": 3.0, "fruit": 26, "gs": 3, "step": 16, "cells": [8, 8, 24, 8]}]}));
+        put(&mut snap, "catalog", json!({"fruitTypes": [{"index": 26, "name": "MEADOW", "title": "Herbe", "minHarvestState": 3, "maxHarvestState": 4}, {"index": 28, "name": "COFFEECHERRIES", "title": "Cerises de café", "minHarvestState": 9, "maxHarvestState": 10, "witheredState": 13, "cutState": 12}]}));
+        put(&mut snap, "farmlands", json!({"farmlands": [{"id": 88, "owned": true}]}));
+        let shapes = parse_plantations(snap.data("plantations"), snap.data("catalog"), "M.X");
+        assert_eq!(shapes.len(), 1, "l'herbe (culture 26) n'est pas une plantation");
+        let sh = &shapes[0];
+        assert!(sh.plantation && sh.pieces.len() == 1 && sh.pieces[0].holes.is_empty());
+        // contour lissé : à l'intérieur du bloc (0..96 m) et pas plus loin qu'une demi-cellule autour
+        assert!(sh.bb.0[0] > -8.0 && sh.bb.0[1] > -8.0 && sh.bb.1[0] < 104.0 && sh.bb.1[1] < 104.0 && sh.bb.1[0] > 88.0);
+        assert!(sh.contains([48.0, 48.0]) && !sh.contains([120.0, 48.0]) && !sh.contains([48.0, -20.0]));
+        assert!(parse_plantations(snap.data("plantations"), snap.data("catalog"), "AUTRE.CARTE").is_empty(), "fichier d'une autre carte");
+        let infos = field_infos(&snap);
+        let i = &infos[&88];
+        assert!(!infos.contains_key(&52), "pas d'état pour l'herbe");
+        assert!(i.known && i.owned && i.ready && !i.withered && i.crop == "COFFEECHERRIES" && i.crop_title == "Cerises de café" && i.gmax == 10.0);
+        assert_eq!(growth_class(i), Growth::Ready);
+        // sans catalogue : parcelle connue mais culture inconnue, rien ne plante
+        snap.sections.remove("catalog");
+        assert!(field_infos(&snap)[&88].crop.is_empty());
+    }
+
+    /// Vraies plantations (jeu de données avec `plantations.json`) : le lissage garde la surface, un seul morceau par parcelle.
+    #[test]
+    fn real_plantations_if_available() {
+        let Some(dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
+        let snap = snap_from(&dir);
+        let g = snap.read().unwrap();
+        if !g.sections.contains_key("plantations") {
+            return;
+        }
+        let map_id = g.data("farm").get("savegame").map(|x| s(x, "mapId")).unwrap_or("");
+        let shapes = parse_plantations(g.data("plantations"), g.data("catalog"), map_id);
+        for p in arr(g.data("plantations"), "plantations") {
+            let Some(sh) = shapes.iter().find(|sh| sh.id == s(p, "id")) else { continue };
+            let n = p.get("cells").and_then(Value::as_array).map(|c| c.len() / 2).unwrap_or(0);
+            let raster = n as f32 * 256.0;
+            let a: f32 = sh.pieces.iter().map(|q| geom::area(&q.outer) - q.holes.iter().map(|h| geom::area(h)).sum::<f32>()).sum();
+            let pts: usize = sh.pieces.iter().map(|q| q.outer.len()).sum();
+            println!("plantation {} : {} cellules {:.0} m² -> contour {:.0} m² ({} morceau(x), {} trou(s), {} points)", sh.id, n, raster, a, sh.pieces.len(), sh.pieces.iter().map(|q| q.holes.len()).sum::<usize>(), pts);
+            // les petits lots épars (< 8 cellules, que le mod ≥ 1.3.2 n'exporte plus) s'amincissent au flou : seul le contrôle des vraies parcelles compte
+            if n < 8 {
+                continue;
+            }
+            assert!((a - raster).abs() <= raster * 0.12 + 300.0, "plantation {} : surface lissée {a} loin de {raster}", sh.id);
+        }
+    }
+
+    #[test]
     fn bounds_and_priorities() {
         let b = world_bounds(Some(2048.0), &[], &[]);
         assert_eq!(b.width(), 2048.0);
@@ -1792,12 +2002,14 @@ mod tests {
 
     #[test]
     fn embedded_maps_decode() {
-        assert!(map_art("FS25_Deutschland.SampleModMap").is_some() && map_art("FS25_The_Mechet.FS25_Le_Mechet").is_some() && map_art("autre").is_none());
+        assert!(map_art("FS25_Deutschland.SampleModMap").is_some() && map_art("FS25_The_Mechet.FS25_Le_Mechet").is_some() && map_art("pdlc_beansAndAlpacasPack.beansAndAlpacasMap").is_some() && map_art("autre").is_none());
         for art in ARTS {
             let mut dec = png::Decoder::new(std::io::Cursor::new(art.png));
             dec.set_transformations(png::Transformations::EXPAND);
             let mut r = dec.read_info().unwrap();
-            assert_eq!((r.info().width as f32, r.info().height as f32), (art.extent, art.extent), "{}", art.id);
+            // image carrée ; sa résolution n'est pas forcément 1 px/m (Catuaí : 0,654 px/m, la seule image disponible)
+            assert_eq!(r.info().width, r.info().height, "{}", art.id);
+            assert!(r.info().width >= 1024, "{}", art.id);
             let mut buf = vec![0u8; r.output_buffer_size().unwrap()];
             let info = r.next_frame(&mut buf).unwrap();
             assert!(matches!(info.color_type, png::ColorType::Rgb | png::ColorType::Rgba), "{} : palette non développée", art.id);
