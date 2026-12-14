@@ -55,6 +55,8 @@ pub struct HistoryView {
     pub dirty: bool,
     /// champs que l'utilisateur traite comme pâturages (exclus des alertes « prêt à récolter », etc.)
     pub ignored: Vec<String>,
+    /// seuils d'alerte personnalisés des usines (voir `pages::productions::threshold_key`) : clé -> pourcentage
+    pub prod_thr: std::collections::HashMap<String, f64>,
 }
 
 pub struct History {
@@ -90,6 +92,7 @@ impl History {
              CREATE TABLE IF NOT EXISTS stock (hour INTEGER NOT NULL, fill TEXT NOT NULL, liters REAL NOT NULL, PRIMARY KEY (hour, fill));
              CREATE TABLE IF NOT EXISTS fuel (id TEXT PRIMARY KEY, sum REAL NOT NULL, n INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS ignored_fields (id TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS prod_thresholds (key TEXT PRIMARY KEY, pct REAL NOT NULL);
              CREATE TABLE IF NOT EXISTS prices (hour INTEGER NOT NULL, fill TEXT NOT NULL, price REAL NOT NULL, PRIMARY KEY (hour, fill));
              CREATE TABLE IF NOT EXISTS levels (key TEXT NOT NULL, hour INTEGER NOT NULL, level REAL NOT NULL, PRIMARY KEY (key, hour));
              CREATE TABLE IF NOT EXISTS snoozed (key TEXT PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL, value REAL NOT NULL, until_day INTEGER NOT NULL);",
@@ -163,6 +166,22 @@ impl History {
         } else {
             self.conn.execute("DELETE FROM ignored_fields WHERE id = ?1", params![field])?;
         }
+        Ok(())
+    }
+
+    /// Seuils d'alerte personnalisés des usines : clé -> pourcentage. Une clé absente hérite du niveau au-dessus (usine, puis réglage global).
+    pub fn prod_thresholds(&self) -> rusqlite::Result<std::collections::HashMap<String, f64>> {
+        let mut st = self.conn.prepare("SELECT key, pct FROM prod_thresholds")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?;
+        rows.collect()
+    }
+
+    /// `Some(pct)` fixe le seuil de `key` ; `None` le retire (retour à l'héritage).
+    pub fn set_prod_threshold(&self, key: &str, pct: Option<f64>) -> rusqlite::Result<()> {
+        match pct {
+            Some(p) => self.conn.execute("INSERT OR REPLACE INTO prod_thresholds(key, pct) VALUES (?1, ?2)", params![key, p])?,
+            None => self.conn.execute("DELETE FROM prod_thresholds WHERE key = ?1", params![key])?,
+        };
         Ok(())
     }
 
@@ -290,6 +309,27 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_thresholds_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("almanach_thr_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let h = History::open_at(&dir.join("t.sqlite")).unwrap();
+        assert!(h.prod_thresholds().unwrap().is_empty());
+        h.set_prod_threshold("site:A:in", Some(8.0)).unwrap();
+        h.set_prod_threshold("in:A:MILK", Some(25.0)).unwrap();
+        h.set_prod_threshold("in:A:MILK", Some(30.0)).unwrap();
+        let m = h.prod_thresholds().unwrap();
+        assert_eq!((m.len(), m["site:A:in"], m["in:A:MILK"]), (2, 8.0, 30.0));
+        // l'héritage = la ligne disparaît ; retirer ce qui n'existe pas ne fait rien
+        h.set_prod_threshold("in:A:MILK", None).unwrap();
+        h.set_prod_threshold("in:A:MILK", None).unwrap();
+        assert_eq!(h.prod_thresholds().unwrap().keys().collect::<Vec<_>>(), vec!["site:A:in"]);
+        // la base se rouvre avec les seuils (une base par sauvegarde)
+        drop(h);
+        assert_eq!(History::open_at(&dir.join("t.sqlite")).unwrap().prod_thresholds().unwrap()["site:A:in"], 8.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn money_roundtrip_and_replace() {

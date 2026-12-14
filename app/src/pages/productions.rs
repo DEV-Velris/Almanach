@@ -3,7 +3,7 @@ use crate::autonomy;
 use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{fmt_dec, fmt_int};
-use crate::settings::{Lang, Settings};
+use crate::settings::{Lang, Rules, Settings};
 use crate::theme::*;
 use crate::units::Units;
 use eframe::egui::{self, Color32, RichText};
@@ -226,14 +226,135 @@ pub fn is_muted(ignored: &[String], site_id: &str) -> bool {
     ignored.iter().any(|i| i.strip_prefix("prod:") == Some(site_id))
 }
 
+/// Sens d'un seuil d'usine : stock d'une matière d'entrée (sous X % de la capacité) ou place restante d'une sortie (sous X %).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    In,
+    Out,
+}
+
+/// D'où vient le seuil appliqué : la matière elle-même, l'usine, ou le réglage global de l'écran Alertes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Item,
+    Site,
+    Global,
+}
+
+/// Clé d'un seuil personnalisé dans la sauvegarde : `fill` = None pour l'usine entière (`site:<id>:in`), Some pour une matière (`in:<id>:<produit>`).
+pub fn threshold_key(site_id: &str, dir: Dir, fill: Option<&str>) -> String {
+    let d = if dir == Dir::In { "in" } else { "out" };
+    match fill {
+        Some(f) => format!("{d}:{site_id}:{f}"),
+        None => format!("site:{site_id}:{d}"),
+    }
+}
+
+/// Seuil appliqué à une matière : celui de la matière s'il existe, sinon celui de l'usine, sinon `global`.
+pub fn effective_threshold(custom: &HashMap<String, f64>, global: f64, site_id: &str, dir: Dir, fill: &str) -> (f64, Source) {
+    if let Some(v) = custom.get(&threshold_key(site_id, dir, Some(fill))) {
+        return (*v, Source::Item);
+    }
+    if let Some(v) = custom.get(&threshold_key(site_id, dir, None)) {
+        return (*v, Source::Site);
+    }
+    (global, Source::Global)
+}
+
+/// Seuil de l'usine entière (celui que les matières sans seuil propre héritent).
+pub fn site_threshold(custom: &HashMap<String, f64>, global: f64, site_id: &str, dir: Dir) -> (f64, Source) {
+    match custom.get(&threshold_key(site_id, dir, None)) {
+        Some(v) => (*v, Source::Site),
+        None => (global, Source::Global),
+    }
+}
+
 /// Chaîne activée par le joueur (qu'elle tourne ou non). Export 0.7.0 sans `enabled` : tout état autre que « inactive ».
 fn is_enabled(c: &Value) -> bool {
     c.get("enabled").and_then(Value::as_bool).unwrap_or_else(|| b(c, "active") || s(c, "status") != "inactive")
 }
 
-/// Dessine le bloc d'un site ; renvoie `Some(on)` si le joueur a cliqué sur « ne plus surveiller » (on) / « surveiller à nouveau » (off).
-fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_now: bool, hist: &HistoryView, prices: &HashMap<String, f64>) -> Option<bool> {
+/// Ce que l'écran demande à l'application d'enregistrer.
+#[derive(Default)]
+pub struct ProductionsAction {
+    /// (clé du site, ne plus surveiller)
+    pub mute: Option<(String, bool)>,
+    /// (clé de seuil, `Some(pct)` = fixer, `None` = revenir à l'héritage)
+    pub threshold: Option<(String, Option<f64>)>,
+}
+
+/// Une ligne de seuil : étiquette, valeur modifiable (en accent quand elle est propre à cette ligne), origine de la valeur héritée sinon,
+/// bouton pour revenir à l'héritage. `own` = niveau de la ligne (Item ou Site). Renvoie `Some(Some(v))` si la valeur change, `Some(None)` pour l'héritage.
+fn thr_row(ui: &mut egui::Ui, fr: bool, indent: bool, label: &str, value: f64, source: Source, own: Source, off: bool) -> Option<Option<f64>> {
+    let mut out = None;
+    let custom = source == own;
+    ui.horizontal(|ui| {
+        if indent {
+            ui.add_space(12.0);
+        }
+        ui.add(egui::Label::new(RichText::new(label).size(12.0).color(if off { FAINT } else { TEXT })).truncate());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if custom && ui.small_button(if fr { "Réinitialiser" } else { "Reset" }).clicked() {
+                out = Some(None);
+            }
+            let mut v = value;
+            let r = ui.scope(|ui| {
+                if custom {
+                    ui.visuals_mut().override_text_color = Some(ACCENT);
+                }
+                ui.add(egui::DragValue::new(&mut v).range(2.0..=80.0).speed(0.1).suffix(" %"))
+            });
+            if r.inner.changed() {
+                out = Some(Some(v));
+            }
+            if !custom {
+                let from = match source {
+                    Source::Site => if fr { "usine" } else { "site" },
+                    _ => if fr { "global" } else { "global" },
+                };
+                ui.label(RichText::new(from).size(10.5).color(FAINT));
+            }
+        });
+    });
+    out
+}
+
+/// Contenu de la section « Seuils d'alerte » d'un site : une ligne pour l'usine entière (entrées, sorties), puis une par matière suivie
+/// (celles qu'une chaîne activée consomme ou produit). Renvoie (clé de seuil, nouvelle valeur ou `None` pour l'héritage) quand le joueur agit.
+pub fn thresholds_ui(ui: &mut egui::Ui, fr: bool, site: &Value, hist: &HistoryView, rules: &Rules) -> Option<(String, Option<f64>)> {
+    let site_id = s(site, "id");
+    let mut changed = None;
+    let watched = |items: &'static str| -> Vec<&Value> { arr(site, items).iter().filter(|i| b(i, "needed") && f(i, "capacity") > 0.0).collect() };
+    let (w_in, w_out) = (watched("inputs"), watched("outputs"));
+    ui.label(RichText::new(if fr { "Par défaut, tout suit le réglage de l'écran Alertes. Une valeur sur l'usine s'applique à toutes ses matières, une valeur sur une matière l'emporte." } else { "By default everything follows the Alerts screen setting. A value on the site applies to all its materials; a value on one material wins." }).size(11.0).color(MUTED));
+    ui.add_space(4.0);
+    for (dir, label_site, label_item, global, on, items) in [
+        (Dir::In, if fr { "Entrées : alerte sous" } else { "Inputs: alert below" }, if fr { "stock sous" } else { "stock below" }, rules.prod_in_min, rules.prod_in, &w_in),
+        (Dir::Out, if fr { "Sorties : place restante sous" } else { "Outputs: room left below" }, if fr { "place restante sous" } else { "room left below" }, rules.prod_out_free, rules.prod_out, &w_out),
+    ] {
+        let (v, src) = site_threshold(&hist.prod_thr, global, site_id, dir);
+        if let Some(ch) = thr_row(ui, fr, false, label_site, v, src, Source::Site, !on) {
+            changed = Some((threshold_key(site_id, dir, None), ch));
+        }
+        for it in items {
+            let fill = s(it, "fillType");
+            let (v, src) = effective_threshold(&hist.prod_thr, global, site_id, dir, fill);
+            if let Some(ch) = thr_row(ui, fr, true, &format!("{} · {label_item}", s(it, "title")), v, src, Source::Item, !on) {
+                changed = Some((threshold_key(site_id, dir, Some(fill)), ch));
+            }
+        }
+        if !on {
+            ui.label(RichText::new(if fr { "Règle désactivée dans l'écran Alertes : ces seuils ne servent pas." } else { "Rule switched off in the Alerts screen: these thresholds are not used." }).size(10.5).color(FAINT));
+        }
+    }
+    changed
+}
+
+/// Dessine le bloc d'un site ; renvoie ce que le joueur a demandé : « ne plus surveiller » / « surveiller à nouveau », ou un seuil d'alerte modifié.
+fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_now: bool, hist: &HistoryView, prices: &HashMap<String, f64>, rules: &Rules) -> ProductionsAction {
     let mut toggle: Option<bool> = None;
+    let mut threshold: Option<(String, Option<f64>)> = None;
+    let site_id = s(site, "id");
     let fr = lang == Lang::Fr;
     let chains = arr(site, "chains");
     let states: Vec<Chain> = chains.iter().map(|c| chain_state(site, c)).collect();
@@ -375,7 +496,8 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
                 } else {
                     None
                 };
-                level_row(ui, units, lang, i, if frac < 0.15 { ORANGE } else { BLUE }, None, remaining);
+                let min = effective_threshold(&hist.prod_thr, rules.prod_in_min, site_id, Dir::In, s(i, "fillType")).0;
+                level_row(ui, units, lang, i, if frac * 100.0 < min { ORANGE } else { BLUE }, None, remaining);
             }
         }
         if !outputs.is_empty() {
@@ -383,17 +505,26 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
             ui.label(RichText::new(if fr { "SORTIES" } else { "OUTPUTS" }).size(10.0).color(FAINT).strong());
             for o in outputs {
                 let frac = f(o, "level") / f(o, "capacity").max(1.0);
-                level_row(ui, units, lang, o, if frac > 0.9 { ORANGE } else { GREEN }, Some(s(o, "mode")), None);
+                let min = effective_threshold(&hist.prod_thr, rules.prod_out_free, site_id, Dir::Out, s(o, "fillType")).0;
+                level_row(ui, units, lang, o, if (1.0 - frac) * 100.0 < min { ORANGE } else { GREEN }, Some(s(o, "mode")), None);
             }
         }
+
+        // seuils d'alerte : usine entière, puis chaque matière suivie
+        let n_custom = hist.prod_thr.keys().filter(|k| k.split(':').nth(1) == Some(site_id)).count();
+        ui.add_space(6.0);
+        let head = format!("{}{}", if fr { "Seuils d'alerte" } else { "Alert thresholds" }, if n_custom > 0 { format!(" · {n_custom} {}", if fr { "personnalisé(s)" } else { "custom" }) } else { String::new() });
+        egui::CollapsingHeader::new(RichText::new(head).size(11.0).color(if n_custom > 0 { ACCENT } else { MUTED })).id_salt(("thr", site_id)).show(ui, |ui| {
+            threshold = thresholds_ui(ui, fr, site, hist, rules);
+        });
     });
-    toggle
+    ProductionsAction { mute: toggle.map(|on| (mute_key(site_id), on)), threshold }
 }
 
-/// Renvoie (clé du site, ne plus surveiller) quand le joueur bascule la surveillance d'un site.
-pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut ProductionsState) -> Option<(String, bool)> {
+/// Renvoie ce que le joueur a changé : surveillance d'un site, ou seuil d'alerte d'une usine / d'une matière.
+pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut ProductionsState) -> ProductionsAction {
     let fr = lang == Lang::Fr;
-    let mut mute: Option<(String, bool)> = None;
+    let mut action = ProductionsAction::default();
     let units = Units::new(snap, settings);
     let sites: Vec<&Value> = list(snap.data("productions")).iter().collect();
     let total_chains: usize = sites.iter().map(|p| arr(p, "chains").len()).sum();
@@ -449,9 +580,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
         let ratios = vec![1.0f32; per_row];
         split(ui, &ratios, 16.0, |i, ui| {
             if let Some(site) = row.get(i) {
-                if let Some(on) = site_card(ui, lang, &units, site, is_muted(&hist.ignored, s(site, "id")), hist, &prices) {
-                    mute = Some((mute_key(s(site, "id")), on));
-                }
+                let a = site_card(ui, lang, &units, site, is_muted(&hist.ignored, s(site, "id")), hist, &prices, &settings.rules);
+                action.mute = action.mute.take().or(a.mute);
+                action.threshold = action.threshold.take().or(a.threshold);
             }
         });
         ui.add_space(16.0);
@@ -459,7 +590,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     if shown.is_empty() {
         ui.label(muted(if fr { "Aucun site dans ce filtre." } else { "No site in this filter." }));
     }
-    mute
+    action
 }
 
 #[cfg(test)]
@@ -483,6 +614,20 @@ mod tests {
         assert_eq!(chain_state(&site, &json!({"status": "inactive", "enabled": false, "active": false})), Chain::Off);
         // export 0.7.0 (sans `enabled`, `active` = en marche) : une chaîne « stopped » est bien activée
         assert_eq!(chain_state(&site, &json!({"status": "stopped", "active": false})), Chain::Blocked(Why::Unknown));
+    }
+
+    #[test]
+    fn threshold_resolution_item_then_site_then_global() {
+        let custom: HashMap<String, f64> = [(threshold_key("A", Dir::In, None), 8.0), (threshold_key("A", Dir::In, Some("MILK")), 25.0)].into_iter().collect();
+        assert_eq!(effective_threshold(&custom, 15.0, "A", Dir::In, "MILK"), (25.0, Source::Item));
+        assert_eq!(effective_threshold(&custom, 15.0, "A", Dir::In, "EGG"), (8.0, Source::Site));
+        // les sorties ne lisent pas les seuils des entrées, ni une autre usine ceux de A
+        assert_eq!(effective_threshold(&custom, 10.0, "A", Dir::Out, "MILK"), (10.0, Source::Global));
+        assert_eq!(effective_threshold(&custom, 15.0, "B", Dir::In, "MILK"), (15.0, Source::Global));
+        assert_eq!(site_threshold(&custom, 15.0, "A", Dir::In), (8.0, Source::Site));
+        assert_eq!(site_threshold(&custom, 15.0, "B", Dir::In), (15.0, Source::Global));
+        // le réglage global suit : sans seuil personnalisé, changer le global change tout
+        assert_eq!(effective_threshold(&HashMap::new(), 22.0, "A", Dir::In, "MILK").0, 22.0);
     }
 
     #[test]

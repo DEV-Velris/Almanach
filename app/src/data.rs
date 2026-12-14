@@ -240,13 +240,15 @@ pub fn spawn_loader(
                             }
                             // alertes : nouvelles -> journal (+ notification), disparues -> résolues
                             let ignored = db.ignored_fields().unwrap_or_default();
-                            let mut now = crate::alerts::compute(&g, &cfg.rules, &ignored);
+                            let prod_thr = db.prod_thresholds().unwrap_or_default();
+                            let mut now = crate::alerts::compute(&g, &cfg.rules, &ignored, &prod_thr);
                             // alertes en sourdine : retirées tant que leur jour de fin n'est pas atteint (elles reviennent ensuite si le problème dure)
                             let snoozed = db.snoozed_active(day).unwrap_or_default();
                             now.retain(|a| !snoozed.iter().any(|sn| sn.key == a.key()));
                             {
                                 let mut h = hist.write().unwrap();
                                 h.ignored = ignored;
+                                h.prod_thr = prod_thr;
                                 h.snoozed = snoozed;
                                 h.game_day = day;
                             }
@@ -339,7 +341,7 @@ mod tests {
         let g = snap.read().unwrap();
         assert!(g.sections.len() >= 12, "sections lues : {}", g.sections.len());
         assert_eq!(list(g.data("fields")).len(), 30);
-        let alerts = crate::alerts::compute(&g, &crate::settings::Rules::default(), &[]);
+        let alerts = crate::alerts::compute(&g, &crate::settings::Rules::default(), &[], &Default::default());
         // le champ 136 (pâturage) ne doit jamais apparaître en « prêt à récolter »
         assert!(!alerts.iter().any(|a| a.key() == "harvest:136"));
         println!("{} alertes", alerts.len());

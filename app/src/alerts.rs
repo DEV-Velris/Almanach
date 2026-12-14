@@ -322,7 +322,7 @@ pub fn silo_pct(si: &Value) -> Option<f64> {
     }
 }
 
-pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String]) -> Vec<Alert> {
+pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_thr: &std::collections::HashMap<String, f64>) -> Vec<Alert> {
     let mut out = Vec::new();
     let fields = list(snap.data("fields"));
     let husb = list(snap.data("husbandries"));
@@ -411,7 +411,7 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String]) -> Vec
             }
         }
     }
-    out.extend(production_alerts(snap.data("productions"), rules, ignored_fields));
+    out.extend(production_alerts(snap.data("productions"), rules, ignored_fields, prod_thr));
     if rules.loan_due {
         out.extend(loan_alert(snap, rules));
     }
@@ -501,9 +501,10 @@ pub fn loan_alert(snap: &Snapshot, rules: &Rules) -> Option<Alert> {
 /// - une par chaîne activée mais arrêtée (matière manquante ou sortie pleine) ;
 /// - une par matière d'entrée d'une chaîne activée dont le stock tombe sous `prod_in_min` % de la capacité (avant l'arrêt) ;
 /// - une par sortie dont la place restante tombe sous `prod_out_free` % de la capacité.
+/// `custom` = seuils personnalisés de la sauvegarde (matière > usine > réglage global, voir `productions::effective_threshold`) ; la sévérité critique est à la moitié du seuil appliqué.
 /// Une usine ignorée par le joueur (`prod:<id>`) n'est jamais signalée. Une chaîne désactivée non plus. Une matière déjà couverte par l'alerte « arrêtée » ne reçoit pas de seconde alerte.
-pub fn production_alerts(productions: &Value, rules: &Rules, ignored: &[String]) -> Vec<Alert> {
-    use crate::pages::productions::{chain_state, Chain, Why};
+pub fn production_alerts(productions: &Value, rules: &Rules, ignored: &[String], custom: &std::collections::HashMap<String, f64>) -> Vec<Alert> {
+    use crate::pages::productions::{chain_state, effective_threshold, Chain, Dir, Why};
     let level_of = |items: &[Value], fill: &str| items.iter().find(|i| s(i, "fillType") == fill).map(|i| f(i, "level"));
     let mut out = Vec::new();
     for site in list(productions) {
@@ -547,8 +548,9 @@ pub fn production_alerts(productions: &Value, rules: &Rules, ignored: &[String])
                     continue;
                 }
                 let pct = f(i, "level") / cap * 100.0;
-                if pct < rules.prod_in_min {
-                    let sev = if pct < rules.prod_in_min / 2.0 { Severity::Critical } else { Severity::Warn };
+                let min = effective_threshold(custom, rules.prod_in_min, site_id, Dir::In, fill).0;
+                if pct < min {
+                    let sev = if pct < min / 2.0 { Severity::Critical } else { Severity::Warn };
                     out.push(Alert { severity: sev, kind: "prodin".into(), id: format!("{site_id}:{fill}"), subject: format!("{site_name} · {}", s(i, "title")), value: pct, detail: String::new() });
                 }
             }
@@ -560,8 +562,9 @@ pub fn production_alerts(productions: &Value, rules: &Rules, ignored: &[String])
                     continue;
                 }
                 let free = (cap - f(o, "level")).max(0.0) / cap * 100.0;
-                if free < rules.prod_out_free {
-                    let sev = if free < rules.prod_out_free / 2.0 { Severity::Critical } else { Severity::Warn };
+                let min = effective_threshold(custom, rules.prod_out_free, site_id, Dir::Out, fill).0;
+                if free < min {
+                    let sev = if free < min / 2.0 { Severity::Critical } else { Severity::Warn };
                     out.push(Alert { severity: sev, kind: "prodout".into(), id: format!("{site_id}:{fill}"), subject: format!("{site_name} · {}", s(o, "title")), value: free, detail: String::new() });
                 }
             }
@@ -590,23 +593,23 @@ mod tests {
         let h = |t: f64, ty: &str| serde_json::json!({"type": ty, "timeMs": t * 3_600_000.0});
         let soon = serde_json::json!([h(10.0, "SUN"), h(11.0, "SUN"), h(12.0, "RAIN")]);
         let rules = Rules::default();
-        let a: Vec<_> = compute(&mk(soon.clone(), true), &rules, &[]).into_iter().filter(|x| x.kind == "rain").collect();
+        let a: Vec<_> = compute(&mk(soon.clone(), true), &rules, &[], &Default::default()).into_iter().filter(|x| x.kind == "rain").collect();
         assert_eq!(a.len(), 1);
         assert_eq!((a[0].key().as_str(), a[0].value, a[0].subject.as_str()), ("rain:rain", 2.0, "12|39,47"));
         assert_eq!(title_for(Lang::Fr, "rain", &a[0].subject, a[0].value), "Pluie à 12 h (dans 2 h) : champs prêts à récolter 39, 47");
         assert_eq!(title_for(Lang::En, "rain", "12|39", 2.0), "Rain at 12 h (in 2 h): field ready to harvest 39");
         // aucun champ prêt : pas d'alerte
-        assert!(!compute(&mk(soon.clone(), false), &rules, &[]).iter().any(|x| x.kind == "rain"));
+        assert!(!compute(&mk(soon.clone(), false), &rules, &[], &Default::default()).iter().any(|x| x.kind == "rain"));
         // averse trop lointaine (au-delà du seuil)
         let far = serde_json::json!([h(10.0, "SUN"), h(11.0, "SUN"), h(12.0, "SUN"), h(13.0, "SUN"), h(14.0, "SUN"), h(15.0, "SUN"), h(16.0, "SUN"), h(17.0, "SUN"), h(18.0, "SUN"), h(19.0, "SUN"), h(20.0, "RAIN")]);
-        assert!(!compute(&mk(far, true), &rules, &[]).iter().any(|x| x.kind == "rain"));
+        assert!(!compute(&mk(far, true), &rules, &[], &Default::default()).iter().any(|x| x.kind == "rain"));
         // il pleut déjà : pas d'alerte
         let now = serde_json::json!([h(10.0, "RAIN"), h(11.0, "SUN"), h(12.0, "RAIN")]);
-        assert!(!compute(&mk(now, true), &rules, &[]).iter().any(|x| x.kind == "rain"));
+        assert!(!compute(&mk(now, true), &rules, &[], &Default::default()).iter().any(|x| x.kind == "rain"));
         // règle coupée
         let mut off = Rules::default();
         off.rain = false;
-        assert!(!compute(&mk(soon, true), &off, &[]).iter().any(|x| x.kind == "rain"));
+        assert!(!compute(&mk(soon, true), &off, &[], &Default::default()).iter().any(|x| x.kind == "rain"));
     }
 
     #[test]
@@ -630,9 +633,9 @@ mod tests {
         let j = serde_json::json!({"seq": 1, "gameTime": null, "data": st("FERMENTED", 120000.0)});
         snap.sections.insert("storage".into(), std::sync::Arc::new(crate::data::parse_section(&j.to_string(), std::time::SystemTime::now()).unwrap()));
         let mut rules = Rules::default();
-        assert!(rules.bunker && compute(&snap, &rules, &[]).iter().any(|x| x.kind == "bunker"));
+        assert!(rules.bunker && compute(&snap, &rules, &[], &Default::default()).iter().any(|x| x.kind == "bunker"));
         rules.bunker = false;
-        assert!(!compute(&snap, &rules, &[]).iter().any(|x| x.kind == "bunker"));
+        assert!(!compute(&snap, &rules, &[], &Default::default()).iter().any(|x| x.kind == "bunker"));
     }
 
     #[test]
@@ -715,7 +718,7 @@ mod tests {
         let Some(dir) = std::env::var_os("ALMANACH_TEST_DATA") else { return };
         let Ok(text) = std::fs::read_to_string(std::path::Path::new(&dir).join("productions.json")) else { return };
         let v: Value = serde_json::from_str(&text).unwrap();
-        let al = production_alerts(&v["data"], &Rules::default(), &[]);
+        let al = production_alerts(&v["data"], &Rules::default(), &[], &Default::default());
         for a in &al {
             println!("{} | {} | {}", a.key(), a.title(Lang::Fr), a.severity as i32);
         }
@@ -739,7 +742,7 @@ mod tests {
             {"fillType": "LIQUIDMANURE", "title": "Lisier", "level": 0.0, "capacity": 24000.0, "needed": true},
             {"fillType": "ALFALFA_FERMENTED", "title": "Luzerne", "level": 0.0, "capacity": 150000.0, "needed": false}
         ], "outputs": [{"fillType": "DIGESTATE", "title": "Digestat", "level": 720000.0, "capacity": 750000.0, "needed": true}]});
-        let al = production_alerts(&json!([site.clone()]), &Rules::default(), &[]);
+        let al = production_alerts(&json!([site.clone()]), &Rules::default(), &[], &Default::default());
         let keys: Vec<String> = al.iter().map(|a| a.key()).collect();
         assert_eq!(keys, vec!["production:BGA:liquid", "prodin:BGA:SILAGE", "prodout:BGA:DIGESTATE"]);
         assert!((al[1].value - 12.0).abs() < 1e-9 && (al[2].value - 4.0).abs() < 1e-9);
@@ -750,13 +753,47 @@ mod tests {
         let mut r = Rules::default();
         r.prod_in_min = 10.0;
         r.prod_out = false;
-        let keys: Vec<String> = production_alerts(&json!([site.clone()]), &r, &[]).iter().map(|a| a.key()).collect();
+        let keys: Vec<String> = production_alerts(&json!([site.clone()]), &r, &[], &Default::default()).iter().map(|a| a.key()).collect();
         assert_eq!(keys, vec!["production:BGA:liquid"]);
         // règle « arrêtée » coupée : le lisier vide reçoit alors l'alerte de stock bas (critique : sous la moitié du seuil)
         r.production = false;
         r.prod_in_min = 15.0;
-        let al = production_alerts(&json!([site]), &r, &[]);
+        let al = production_alerts(&json!([site]), &r, &[], &Default::default());
         assert!(al.iter().any(|a| a.key() == "prodin:BGA:LIQUIDMANURE" && a.severity == Severity::Critical));
+    }
+
+    /// Seuils personnalisés d'usine : la matière l'emporte sur l'usine, l'usine sur le réglage global ; une autre usine n'est pas touchée.
+    #[test]
+    fn custom_production_thresholds_override_global_per_item_then_site() {
+        use crate::pages::productions::{threshold_key, Dir};
+        let site = json!({"id": "BGA", "name": "Usine", "chains": [
+            {"id": "silage", "name": "Ensilage", "status": "running", "enabled": true, "active": true, "inputs": [{"fillType": "SILAGE", "amountPerCycle": 2120.0}], "outputs": [{"fillType": "DIGESTATE", "amountPerCycle": 1910.0}]}
+        ], "inputs": [{"fillType": "SILAGE", "title": "Ensilage", "level": 18000.0, "capacity": 150000.0, "needed": true}],
+           "outputs": [{"fillType": "DIGESTATE", "title": "Digestat", "level": 720000.0, "capacity": 750000.0, "needed": true}]});
+        let sites = json!([site]);
+        let r = Rules::default();
+        let run = |c: &[(String, f64)]| -> Vec<(String, Severity)> {
+            let m: std::collections::HashMap<String, f64> = c.iter().cloned().collect();
+            production_alerts(&sites, &r, &[], &m).iter().map(|a| (a.key(), a.severity)).collect()
+        };
+        let (in_site, out_site) = (threshold_key("BGA", Dir::In, None), threshold_key("BGA", Dir::Out, None));
+        let (in_item, out_item) = (threshold_key("BGA", Dir::In, Some("SILAGE")), threshold_key("BGA", Dir::Out, Some("DIGESTATE")));
+        assert_eq!((in_site.as_str(), in_item.as_str(), out_item.as_str()), ("site:BGA:in", "in:BGA:SILAGE", "out:BGA:DIGESTATE"));
+        // référence : stock 12 % (< 15 %, pas sous 7,5 %) et place restante 4 % (< 10 %, et sous 5 %) -> deux alertes, la sortie est critique
+        assert_eq!(run(&[]), vec![("prodin:BGA:SILAGE".to_string(), Severity::Warn), ("prodout:BGA:DIGESTATE".to_string(), Severity::Critical)]);
+        // seuil d'usine plus bas : 12 % n'est plus sous 8 %, mais la sortie (autre sens) est inchangée
+        assert_eq!(run(&[(in_site.clone(), 8.0)]).iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), vec!["prodout:BGA:DIGESTATE"]);
+        // seuil d'usine sur les sorties : 4 % n'est plus sous 3 %
+        assert_eq!(run(&[(out_site.clone(), 3.0)]).iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), vec!["prodin:BGA:SILAGE"]);
+        // la matière l'emporte sur l'usine, dans les deux sens (usine à 8 %, matière à 20 % -> alerte ; usine à 30 %, matière à 5 % -> pas d'alerte)
+        assert!(run(&[(in_site.clone(), 8.0), (in_item.clone(), 20.0)]).iter().any(|a| a.0 == "prodin:BGA:SILAGE"));
+        assert!(!run(&[(in_site.clone(), 30.0), (in_item.clone(), 5.0)]).iter().any(|a| a.0 == "prodin:BGA:SILAGE"));
+        // la gravité suit le seuil appliqué : 12 % est sous la moitié de 30 %, pas sous la moitié de 15 %
+        assert_eq!(run(&[(in_item, 30.0)])[0], ("prodin:BGA:SILAGE".to_string(), Severity::Critical));
+        // et dans l'autre sens : un seuil de sortie à 7 % ramène 4 % de critique à simple alerte (4 > 3,5)
+        assert_eq!(run(&[(out_item, 7.0)]).last().unwrap(), &("prodout:BGA:DIGESTATE".to_string(), Severity::Warn));
+        // le seuil d'une autre usine ne change rien ici
+        assert_eq!(run(&[(threshold_key("AUTRE", Dir::In, None), 1.0)]), run(&[]));
     }
 
     /// Prêts de Bank And Credit de l'auteur après le prélèvement du 10 déc. : prochain prélèvement 36 308 €.
@@ -804,12 +841,12 @@ mod tests {
              "inputs": [{"fillType": "BARREL", "title": "Tonneau", "level": 50.0, "capacity": 1000.0, "needed": true}], "outputs": []},
             {"id": "Boulangerie", "name": "Boulangerie", "chains": [], "inputs": [{"fillType": "FLOUR", "title": "Farine", "level": 10.0, "capacity": 1000.0, "needed": true}], "outputs": []}
         ]);
-        let all = production_alerts(&sites, &Rules::default(), &[]);
+        let all = production_alerts(&sites, &Rules::default(), &[], &Default::default());
         assert_eq!(all.iter().map(|a| a.key()).collect::<Vec<_>>(), vec!["prodin:raisinEtape2:BARREL", "prodin:Boulangerie:FLOUR"]);
-        let kept = production_alerts(&sites, &Rules::default(), &["prod:raisinEtape2".to_string(), "136".to_string()]);
+        let kept = production_alerts(&sites, &Rules::default(), &["prod:raisinEtape2".to_string(), "136".to_string()], &Default::default());
         assert_eq!(kept.iter().map(|a| a.key()).collect::<Vec<_>>(), vec!["prodin:Boulangerie:FLOUR"]);
         // « husb:… » ou un numéro de champ ne masquent pas une usine du même nom
-        assert_eq!(production_alerts(&sites, &Rules::default(), &["husb:Boulangerie".to_string(), "Boulangerie".to_string()]).len(), 2);
+        assert_eq!(production_alerts(&sites, &Rules::default(), &["husb:Boulangerie".to_string(), "Boulangerie".to_string()], &Default::default()).len(), 2);
     }
 
     #[test]
@@ -822,12 +859,12 @@ mod tests {
             {"id": "biogasalfalfa", "name": "Luzerne", "status": "inactive", "enabled": false, "active": false, "inputs": [], "outputs": []},
             {"id": "x", "name": "Plein", "status": "no_output_space", "enabled": true, "active": false, "inputs": [], "outputs": []}
         ]});
-        let al = production_alerts(&json!([site]), &Rules::default(), &[]);
+        let al = production_alerts(&json!([site]), &Rules::default(), &[], &Default::default());
         assert_eq!(al.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["BGA:biogasManure", "BGA:biogasLiquidManure", "BGA:x"]);
         assert_eq!(al[0].subject, "Usine de biogaz · Fumier");
         assert_eq!(al.iter().map(|a| a.value).collect::<Vec<_>>(), vec![1.0, 1.0, 2.0]);
         assert!(al.iter().all(|a| a.severity == Severity::Warn && a.category() == "productions"));
-        assert!(production_alerts(&json!([]), &Rules::default(), &[]).is_empty());
+        assert!(production_alerts(&json!([]), &Rules::default(), &[], &Default::default()).is_empty());
     }
 
     #[test]

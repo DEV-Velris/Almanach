@@ -289,7 +289,7 @@ impl eframe::App for App {
         let mut action = pages::alerts::AlertsAction::default();
         let mut fields_action = pages::fields::FieldsAction::default();
         let mut animals_action = pages::animals::AnimalsAction::default();
-        let mut productions_mute: Option<(String, bool)> = None;
+        let mut productions_action = pages::productions::ProductionsAction::default();
         let mut map_action = pages::map::MapAction::default();
         let mut farm_go: Option<String> = None;
         let mut todo_go: Option<(&'static str, String)> = None;
@@ -300,7 +300,7 @@ impl eframe::App for App {
                 Page::Contracts => pages::contracts::show(ui, &snap, lang, &mut self.contracts),
                 Page::Fields => fields_action = pages::fields::show(ui, &snap, lang, &self.settings, &hist, &mut self.fields),
                 Page::Vehicles => pages::vehicles::show(ui, &snap, lang, &hist, &mut self.vehicles),
-                Page::Productions => productions_mute = pages::productions::show(ui, &snap, lang, &self.settings, &hist, &mut self.productions),
+                Page::Productions => productions_action = pages::productions::show(ui, &snap, lang, &self.settings, &hist, &mut self.productions),
                 Page::Animals => animals_action = pages::animals::show(ui, &snap, lang, &self.settings, &hist, &mut self.animals),
                 Page::Map => map_action = pages::map::show(ui, &snap, lang, &self.settings, &hist.ignored, &mut self.map),
                 Page::Market => pages::market::show(ui, &snap, lang, &self.settings, &hist, &mut self.market),
@@ -363,11 +363,23 @@ impl eframe::App for App {
             }
             self.hist.write().unwrap().dirty = true;
         }
-        if let Some((key, on)) = productions_mute {
+        if let Some((key, on)) = productions_action.mute {
             if let Some(db) = &self.db {
                 let _ = db.set_ignored(&key, on);
             }
             self.hist.write().unwrap().dirty = true;
+        }
+        if let Some((key, pct)) = productions_action.threshold {
+            if let Some(db) = &self.db {
+                let _ = db.set_prod_threshold(&key, pct);
+            }
+            // la valeur affichée vient de cette copie : on la met à jour tout de suite (le thread de données ne la relit que sous ~1 s), sinon un glissement « recolle » à l'ancienne valeur
+            let mut h = self.hist.write().unwrap();
+            match pct {
+                Some(p) => h.prod_thr.insert(key, p),
+                None => h.prod_thr.remove(&key),
+            };
+            h.dirty = true;
         }
         if let Some((field, on)) = fields_action.set_pasture {
             if let Some(db) = &self.db {

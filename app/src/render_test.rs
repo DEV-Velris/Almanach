@@ -400,6 +400,30 @@ mod tests {
         .save(&dir.join("productions_fr.png"));
     }
 
+    /// Section « Seuils d'alerte » d'une usine, ouverte : valeurs globales héritées, un seuil d'usine, un seuil de matière (JSON en ligne, sans données réelles).
+    #[test]
+    fn render_production_thresholds() {
+        use crate::pages::productions::{threshold_key, Dir};
+        let site = serde_json::json!({"id": "BGA", "name": "Usine", "inputs": [
+            {"fillType": "SILAGE", "title": "Ensilage", "level": 18000.0, "capacity": 150000.0, "needed": true},
+            {"fillType": "MANURE", "title": "Fumier", "level": 14400.0, "capacity": 24000.0, "needed": true},
+            {"fillType": "UNUSED", "title": "Inutile", "level": 0.0, "capacity": 100.0, "needed": false}],
+            "outputs": [{"fillType": "DIGESTATE", "title": "Digestat", "level": 720000.0, "capacity": 750000.0, "needed": true}]});
+        let mut hist = crate::history::HistoryView::default();
+        hist.prod_thr.insert(threshold_key("BGA", Dir::In, None), 8.0);
+        hist.prod_thr.insert(threshold_key("BGA", Dir::In, Some("SILAGE")), 25.0);
+        let rules = crate::settings::Rules::default();
+        let dir = out_dir();
+        for (lang, name) in [(Lang::Fr, "production_thresholds_fr.png"), (Lang::En, "production_thresholds_en.png")] {
+            let _ = render((420.0, 330.0), 4, |ctx| { crate::theme::apply(ctx); crate::icons::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(crate::theme::card()).show(ui, |ui| {
+                    assert!(crate::pages::productions::thresholds_ui(ui, lang == Lang::Fr, &site, &hist, &rules).is_none());
+                });
+            })
+            .save(&dir.join(name));
+        }
+    }
+
     /// Écran Alertes avec deux alertes en sourdine.
     #[test]
     fn render_alerts_snoozed() {
