@@ -36,6 +36,12 @@ const ARTS: &[MapArt] = &[
     // l'éditeur (actualité « Ready for Catuaí? »), recadrée sur le terrain de 2 048 m (1 340 px, 0,654 px/m, centre du monde en (1280, 720) de l'image source) : l'échelle et le centre
     // viennent d'un ajustement sur les contours des 49 champs exportés par le mod (ils tombent sur les parcelles aux 4 coins). 256 couleurs.
     MapArt { id: "pdlc_beansAndAlpacasPack.beansAndAlpacasMap", png: include_bytes!("../../assets/catuai_map.png"), extent: 2048.0 },
+    // Kinlaig (DLC Highlands Fishing) : même situation que Catuaí (archive chiffrée). Vue de dessus d'un visuel promotionnel 2560x1440 du jeu,
+    // recadrée sur le terrain de 2 048 m (1 438 px, 0,702 px/m, centre du monde en (1319,5 ; 729,5) de l'image source ; les 8 px manquant
+    // en bas, soit 12 m de bord de carte, sont complétés par la dernière ligne). Échelle et centre ajustés sur les contours des 48 champs
+    // exportés par le mod (97,5 % de la surface des contours tombe sur des pixels de couleur « champ », 91 % au plus bas, sans dérive
+    // d'échelle d'un bord à l'autre). 256 couleurs.
+    MapArt { id: "pdlc_highlandsFishingPack.HighlandsFishingMap", png: include_bytes!("../../assets/kinlaig_map.png"), extent: 2048.0 },
 ];
 
 fn map_art(map_id: &str) -> Option<&'static MapArt> {
