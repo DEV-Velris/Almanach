@@ -70,6 +70,8 @@ struct App {
     dir_edit: String,
     hist: Arc<RwLock<history::HistoryView>>,
     money_start: Option<f64>,
+    /// partie à laquelle `money_start` et les états des écrans se rapportent (`Snapshot::epoch`)
+    epoch: u64,
     contracts: pages::contracts::ContractsState,
     alerts_state: pages::alerts::AlertsState,
     fields: pages::fields::FieldsState,
@@ -101,7 +103,7 @@ impl App {
         let shared_settings = Arc::new(RwLock::new(settings.clone()));
         data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), cc.egui_ctx.clone());
         let dir_edit = settings.data_dir.clone();
-        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, db: None, db_key: String::new() }
+        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, db: None, db_key: String::new() }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, alert_count: usize) {
@@ -282,6 +284,21 @@ impl eframe::App for App {
         let lang = self.settings.lang;
         let hist = self.hist.read().unwrap().clone();
         let alerts = hist.current.clone();
+        // une autre sauvegarde (ou la même rechargée) a pris la place : l'argent de départ, les sélections et les filtres de la précédente n'ont plus de sens
+        if snap.epoch != self.epoch {
+            self.epoch = snap.epoch;
+            self.money_start = None;
+            self.contracts = Default::default();
+            self.alerts_state = Default::default();
+            self.fields = Default::default();
+            self.todo = Default::default();
+            self.storage = Default::default();
+            self.vehicles = Default::default();
+            self.productions = Default::default();
+            self.animals = Default::default();
+            self.market = Default::default();
+            self.finances = Default::default();
+        }
         if self.money_start.is_none() && snap.sections.contains_key("farm") {
             self.money_start = Some(data::f(snap.data("farm"), "money"));
         }

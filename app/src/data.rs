@@ -21,11 +21,16 @@ pub struct Section {
     pub mod_version: String,
     /// rôle du joueur (en-tête `role` : single / host / client) ; vide si absent
     pub role: String,
+    /// identifiant de la partie en cours (en-tête `session`, mod ≥ 1.3.3) : change à chaque chargement d'une sauvegarde ; vide si absent
+    pub session: String,
 }
 
 #[derive(Default, Clone)]
 pub struct Snapshot {
     pub sections: HashMap<String, Arc<Section>>,
+    /// numéro de la partie lue : augmente quand une autre sauvegarde (ou la même, rechargée) prend la place de la précédente.
+    /// Tout ce qui est « depuis l'ouverture » (argent de départ, sélections des écrans) repart de zéro quand il change.
+    pub epoch: u64,
 }
 
 impl Snapshot {
@@ -65,11 +70,46 @@ pub fn parse_section(text: &str, modified: SystemTime) -> Option<Section> {
         data,
         mod_version: v.get("mod").and_then(Value::as_str).unwrap_or("").to_string(),
         role: v.get("role").and_then(Value::as_str).unwrap_or("").to_string(),
+        session: v.get("session").and_then(Value::as_str).unwrap_or("").to_string(),
     })
 }
 
-/// Un tour de lecture : met à jour `snap` et renvoie true si quelque chose a changé.
+/// Clé de la base d'historique d'une sauvegarde (carte + numéro), lue dans `farm.json` ; vide si le mod ne la donne pas.
+pub fn save_key_of(farm_data: &Value) -> String {
+    match farm_data.get("savegame") {
+        Some(sg) => crate::history::save_key(s(sg, "map"), f(sg, "index") as i64),
+        None => String::new(),
+    }
+}
+
+/// Marge appliquée avec un mod sans identifiant de session : un fichier est « de la nouvelle partie » s'il a été écrit
+/// moins de 8 s avant le premier `farm.json` vu (le mod écrit `farm` en premier, les autres suivent dans la foulée ;
+/// charger une sauvegarde prend bien plus longtemps que 8 s).
+const SWITCH_MARGIN: Duration = Duration::from_secs(8);
+
+/// Mémoire de la lecture : à quelle partie appartiennent les fichiers acceptés. Sans elle, au changement de sauvegarde,
+/// `farm.json` est neuf mais marché, stocks, usines… sont ceux de l'ancienne partie jusqu'à leur prochaine écriture
+/// (jusqu'à 60 s), et finiraient dans l'historique de la nouvelle.
+#[derive(Default)]
+pub struct Gate {
+    key: String,
+    session: String,
+    session_ms: Option<f64>,
+    seen_farm: bool,
+    /// mod sans session : seuls les fichiers écrits depuis cet instant sont de la partie en cours (None = pas de changement vu)
+    since: Option<SystemTime>,
+    /// fichiers refusés et date de leur version : inutile de les relire tant qu'ils ne changent pas
+    rejected: HashMap<String, SystemTime>,
+}
+
+/// Un tour de lecture sans mémoire (tests, outils) : tout fichier valide est accepté.
 pub fn poll_once(dir: &PathBuf, snap: &Shared) -> bool {
+    poll_with(dir, snap, &mut Gate::default())
+}
+
+/// Un tour de lecture : met à jour `snap` et renvoie true si quelque chose a changé. `farm` est lu en premier (ordre de `SECTIONS`) :
+/// s'il annonce une autre partie, les sections de l'ancienne sont retirées et les fichiers qui n'en sont pas refusés.
+pub fn poll_with(dir: &PathBuf, snap: &Shared, gate: &mut Gate) -> bool {
     let mut changed = false;
     for name in SECTIONS {
         let path = dir.join(format!("{name}.json"));
@@ -83,8 +123,44 @@ pub fn poll_once(dir: &PathBuf, snap: &Shared) -> bool {
                 }
             }
         }
+        if gate.rejected.get(*name) == Some(&modified) {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let Some(sec) = parse_section(&text, modified) else { continue }; // incomplet : on réessaie au prochain tour
+        if *name == "farm" {
+            let key = save_key_of(&sec.data);
+            let ms = sec.data.get("sessionTimeMs").and_then(Value::as_f64);
+            // une autre partie : autre sauvegarde, autre identifiant de session, ou horloge de la partie revenue en arrière (même sauvegarde relancée)
+            let first = !gate.seen_farm;
+            let switched = !first
+                && ((!key.is_empty() && key != gate.key)
+                    || (!sec.session.is_empty() && sec.session != gate.session)
+                    || matches!((ms, gate.session_ms), (Some(now), Some(before)) if now < before));
+            if switched {
+                gate.since = if sec.session.is_empty() { Some(sec.modified - SWITCH_MARGIN) } else { None };
+                gate.rejected.clear();
+            }
+            gate.seen_farm = true;
+            if !key.is_empty() {
+                gate.key = key;
+            }
+            gate.session = sec.session.clone();
+            gate.session_ms = ms.or(gate.session_ms);
+            let mut g = snap.write().unwrap();
+            if switched || first {
+                g.sections.clear();
+                g.epoch += 1;
+            }
+            g.sections.insert((*name).to_string(), Arc::new(sec));
+            changed = true;
+            continue;
+        }
+        let ours = if !gate.session.is_empty() { sec.session == gate.session } else { gate.since.map_or(true, |t| sec.modified >= t) };
+        if !ours {
+            gate.rejected.insert((*name).to_string(), modified);
+            continue;
+        }
         let mut g = snap.write().unwrap();
         g.sections.insert((*name).to_string(), Arc::new(sec));
         changed = true;
@@ -104,6 +180,8 @@ pub fn spawn_loader(
 ) {
     std::thread::spawn(move || {
         let mut last_dir = PathBuf::new();
+        let mut gate = Gate::default();
+        let mut last_epoch = 0u64;
         let mut db: Option<crate::history::History> = None;
         let mut db_key = String::new();
         let mut last_written = (i64::MIN, f64::NAN);
@@ -120,9 +198,10 @@ pub fn spawn_loader(
             let d = dir.read().unwrap().clone();
             if d != last_dir {
                 snap.write().unwrap().sections.clear();
+                gate = Gate::default();
                 last_dir = d.clone();
             }
-            let changed = poll_once(&d, &snap);
+            let changed = poll_with(&d, &snap, &mut gate);
             let cfg = settings.read().unwrap().clone();
             if cfg.rules != last_rules {
                 last_rules = cfg.rules.clone();
@@ -133,14 +212,25 @@ pub fn spawn_loader(
             if recompute {
                 let g = snap.read().unwrap().clone();
                 if let Some(farm) = g.sections.get("farm") {
-                    let sg = farm.data.get("savegame");
-                    let key = match sg {
-                        Some(sg) => crate::history::save_key(s(sg, "map"), f(sg, "index") as i64),
-                        None => String::new(),
-                    };
-                    if !key.is_empty() && key != db_key {
-                        db = crate::history::History::open(&key).ok();
-                        db_key = key.clone();
+                    let key = save_key_of(&farm.data);
+                    // autre partie (autre sauvegarde, ou la même rechargée) : on repart de zéro, rien de l'ancienne ne doit rester affiché
+                    // ni être écrit dans l'historique de la nouvelle
+                    if g.epoch != last_epoch || (!key.is_empty() && key != db_key) {
+                        last_epoch = g.epoch;
+                        // la consommation pas encore écrite est celle de l'ancienne partie : elle va dans son historique
+                        if let Some(old) = &db {
+                            if !fuel_acc.is_empty() && old.add_fuel(&fuel_acc).is_ok() {
+                                fuel_acc.clear();
+                            }
+                        }
+                        fuel_acc.clear();
+                        if key.is_empty() {
+                            db = None;
+                            db_key.clear();
+                        } else if key != db_key {
+                            db = crate::history::History::open(&key).ok();
+                            db_key = key.clone();
+                        }
                         last_written = (i64::MIN, f64::NAN);
                         last_stock_hour = i64::MIN;
                         last_level_hour = i64::MIN;
@@ -148,7 +238,7 @@ pub fn spawn_loader(
                         active = db.as_ref().and_then(|d| d.open_alerts().ok()).unwrap_or_default();
                         armed = false;
                         force = true;
-                        hist.write().unwrap().save_key = key;
+                        *hist.write().unwrap() = crate::history::HistoryView { save_key: db_key.clone(), ..Default::default() };
                     }
                     let gt = &farm.game_time;
                     let (day, hh, mm) = (f(gt, "monotonicDay") as i64, f(gt, "hour") as i64, f(gt, "minute") as i64);
@@ -185,6 +275,11 @@ pub fn spawn_loader(
                                 }
                             }
                             // stock par produit : un point par heure de jeu (ce que le jeu ne conserve pas)
+                            if force {
+                                if let Ok(series) = db.stock_since(hour_index - 30 * 24) {
+                                    hist.write().unwrap().stock = series;
+                                }
+                            }
                             if changed && hour_index != last_stock_hour && g.sections.contains_key("storage") {
                                 let mut totals: HashMap<String, f64> = HashMap::new();
                                 let st = g.data("storage");
@@ -323,6 +418,154 @@ pub fn list(v: &Value) -> &[Value] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    /// `APPDATA` est global au processus : les tests qui le déplacent (base d'historique temporaire) passent l'un après l'autre.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Écrit un fichier de section comme le mod, daté de « il y a `age_s` secondes ».
+    fn put(dir: &Path, name: &str, session: Option<&str>, data: Value, age_s: u64) {
+        let mut v = serde_json::json!({"seq": 1, "gameTime": {"monotonicDay": 10, "hour": 8, "minute": 0}, "data": data});
+        if let Some(s) = session {
+            v["session"] = Value::String(s.to_string());
+        }
+        let path = dir.join(format!("{name}.json"));
+        std::fs::write(&path, v.to_string()).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(age_s)).unwrap();
+    }
+
+    fn farm(index: i64, money: f64, session_ms: f64) -> Value {
+        serde_json::json!({"money": money, "sessionTimeMs": session_ms, "savegame": {"map": "Le Mechet", "index": index}})
+    }
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("almanach_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn has(snap: &Shared, name: &str) -> bool {
+        snap.read().unwrap().sections.contains_key(name)
+    }
+
+    /// Changer de sauvegarde sans quitter le jeu : les fichiers de l'ancienne partie ne doivent jamais être montrés (mod ≥ 1.3.3, identifiant de session).
+    #[test]
+    fn switching_savegame_drops_files_of_the_previous_session() {
+        let dir = tmp_dir("gate_session");
+        let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
+        let mut gate = Gate::default();
+        put(&dir, "farm", Some("S1"), farm(4, 1_000_000.0, 60_000.0), 0);
+        put(&dir, "market", Some("S1"), serde_json::json!({"fillTypes": []}), 0);
+        assert!(poll_with(&dir, &snap, &mut gate));
+        assert_eq!(snap.read().unwrap().epoch, 1);
+        assert!(has(&snap, "market"));
+        // 2e sauvegarde : le marché est resté celui de la 1re
+        put(&dir, "farm", Some("S2"), farm(5, 200_000.0, 5_000.0), 0);
+        assert!(poll_with(&dir, &snap, &mut gate));
+        assert_eq!(snap.read().unwrap().epoch, 2);
+        assert_eq!(f(snap.read().unwrap().data("farm"), "money"), 200_000.0);
+        assert!(!has(&snap, "market"), "le marché de l'ancienne partie est encore là");
+        assert!(!poll_with(&dir, &snap, &mut gate), "un fichier refusé ne doit pas être relu à chaque tour");
+        assert!(!has(&snap, "market"));
+        // le mod écrit le marché de la nouvelle partie
+        put(&dir, "market", Some("S2"), serde_json::json!({"fillTypes": [1]}), 0);
+        assert!(poll_with(&dir, &snap, &mut gate));
+        assert!(has(&snap, "market"));
+        // même sauvegarde rechargée : autre session, autre époque
+        put(&dir, "farm", Some("S3"), farm(5, 200_000.0, 1_000.0), 0);
+        assert!(poll_with(&dir, &snap, &mut gate));
+        assert_eq!(snap.read().unwrap().epoch, 3);
+        assert!(!has(&snap, "market"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Mod plus ancien que 1.3.3 (pas d'identifiant) : on s'en remet à la date des fichiers, sans jamais écarter ceux d'un démarrage en cours de partie.
+    #[test]
+    fn switching_savegame_with_an_older_mod_uses_file_dates() {
+        let dir = tmp_dir("gate_dates");
+        let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
+        let mut gate = Gate::default();
+        // l'app démarre en pleine partie : contours écrits il y a 3 h, marché il y a 25 s, farm maintenant : tout est gardé
+        put(&dir, "farm", None, farm(4, 1_000_000.0, 600_000.0), 0);
+        put(&dir, "fieldshapes", None, serde_json::json!({"fields": []}), 3 * 3600);
+        put(&dir, "market", None, serde_json::json!({"fillTypes": []}), 25);
+        assert!(poll_with(&dir, &snap, &mut gate));
+        assert!(has(&snap, "fieldshapes") && has(&snap, "market"));
+        assert_eq!(snap.read().unwrap().epoch, 1);
+        // autre sauvegarde : ni les contours ni le marché (plus vieux que le nouveau farm de plus de 8 s) ne passent
+        put(&dir, "farm", None, farm(5, 200_000.0, 3_000.0), 0);
+        put(&dir, "market", None, serde_json::json!({"fillTypes": []}), 40);
+        assert!(poll_with(&dir, &snap, &mut gate));
+        assert_eq!(snap.read().unwrap().epoch, 2);
+        assert!(!has(&snap, "fieldshapes") && !has(&snap, "market"));
+        // les fichiers de la nouvelle partie, écrits à son chargement, sont acceptés
+        put(&dir, "market", None, serde_json::json!({"fillTypes": []}), 0);
+        put(&dir, "fieldshapes", None, serde_json::json!({"fields": []}), 1);
+        assert!(poll_with(&dir, &snap, &mut gate));
+        assert!(has(&snap, "fieldshapes") && has(&snap, "market"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Même sauvegarde relancée avec un mod sans identifiant : l'horloge de la partie (`sessionTimeMs`) revient en arrière.
+    #[test]
+    fn restarting_the_same_savegame_is_a_new_epoch() {
+        let dir = tmp_dir("gate_clock");
+        let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
+        let mut gate = Gate::default();
+        put(&dir, "farm", None, farm(4, 1_000_000.0, 600_000.0), 0);
+        poll_with(&dir, &snap, &mut gate);
+        put(&dir, "farm", None, farm(4, 1_001_000.0, 700_000.0), 0);
+        poll_with(&dir, &snap, &mut gate);
+        assert_eq!(snap.read().unwrap().epoch, 1, "une partie qui avance ne change pas d'époque");
+        put(&dir, "farm", None, farm(4, 1_001_000.0, 4_000.0), 0);
+        poll_with(&dir, &snap, &mut gate);
+        assert_eq!(snap.read().unwrap().epoch, 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Le symptôme rapporté, de bout en bout : 1 M€ puis une autre sauvegarde à 200 k€. Rien de la première (stock, argent) ne doit se retrouver
+    /// dans l'historique ni à l'écran de la seconde, et l'époque change pour que l'écran Ferme reparte de zéro.
+    #[test]
+    fn loader_switching_savegame_keeps_histories_apart() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tmp_dir("loader_switch");
+        std::env::set_var("APPDATA", &tmp);
+        let dir = tmp.join("export");
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = serde_json::json!({"silos": [{"contents": [{"fillType": "WHEAT", "level": 5000.0}]}], "pallets": [], "bales": []});
+        put(&dir, "farm", Some("S1"), farm(4, 1_000_000.0, 60_000.0), 0);
+        put(&dir, "storage", Some("S1"), storage, 0);
+        let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
+        let hist = Arc::new(RwLock::new(crate::history::HistoryView::default()));
+        let settings = Arc::new(RwLock::new(crate::settings::Settings { notify: false, ..Default::default() }));
+        spawn_loader(Arc::new(RwLock::new(dir.clone())), snap.clone(), hist.clone(), settings, eframe::egui::Context::default());
+        std::thread::sleep(Duration::from_millis(2500));
+        {
+            let h = hist.read().unwrap();
+            assert_eq!(h.save_key, "Le_Mechet_4");
+            assert_eq!(h.money.last().map(|m| m.1), Some(1_000_000.0));
+            assert!(h.stock.contains_key("WHEAT"));
+        }
+        // autre sauvegarde : le stockage reste celui de la première (session S1) jusqu'à ce que le mod le réécrive
+        put(&dir, "farm", Some("S2"), farm(5, 200_000.0, 5_000.0), 0);
+        std::thread::sleep(Duration::from_millis(2500));
+        {
+            let h = hist.read().unwrap();
+            assert_eq!(h.save_key, "Le_Mechet_5");
+            assert_eq!(h.money.iter().map(|m| m.1).collect::<Vec<_>>(), vec![200_000.0], "l'argent de l'ancienne partie est encore dans la courbe");
+            assert!(h.stock.is_empty(), "le stock de l'ancienne partie est encore affiché");
+        }
+        assert_eq!(snap.read().unwrap().epoch, 2);
+        assert!(!has(&snap, "storage"));
+        let old = crate::history::History::open("Le_Mechet_4").unwrap();
+        let new = crate::history::History::open("Le_Mechet_5").unwrap();
+        assert!(old.stock_since(0).unwrap().contains_key("WHEAT"));
+        assert!(new.stock_since(0).unwrap().is_empty(), "le stockage de l'ancienne partie a été écrit dans l'historique de la nouvelle");
+        assert_eq!(old.money_since(0).unwrap().iter().map(|m| m.1).collect::<Vec<_>>(), vec![1_000_000.0]);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
 
     #[test]
     fn incomplete_json_is_ignored() {
@@ -354,6 +597,7 @@ mod tests {
     #[test]
     fn loader_fills_journal_if_available() {
         let Some(data_dir) = crate::data::mechet_test_dir() else { return };
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("almanach_loader_{}", std::process::id()));
         std::env::set_var("APPDATA", &tmp);
         let dir = Arc::new(RwLock::new(PathBuf::from(data_dir)));

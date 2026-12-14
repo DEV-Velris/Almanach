@@ -1942,7 +1942,7 @@ mod tests {
         // un bloc de 6×6 cellules de 16 m ; culture 28 (cerises de café) au stade 10 (récolte entre 9 et 10)
         let mut snap = Snapshot::default();
         let put = |snap: &mut Snapshot, name: &str, data: Value| {
-            snap.sections.insert(name.to_string(), std::sync::Arc::new(crate::data::Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: Value::Null, data, mod_version: String::new(), role: String::new() }));
+            snap.sections.insert(name.to_string(), std::sync::Arc::new(crate::data::Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: Value::Null, data, session: String::new(), mod_version: String::new(), role: String::new() }));
         };
         let cells: Vec<f64> = (0..6).flat_map(|y| (0..6).flat_map(move |x| [x as f64 * 16.0 + 8.0, y as f64 * 16.0 + 8.0])).collect();
         put(&mut snap, "plantations", json!({"mapId": "M.X", "plantations": [{"farmlandId": 88, "id": "88", "areaHa": 0.05, "fruit": 28, "gs": 10, "step": 16, "cells": cells}, {"farmlandId": 52, "id": "52", "areaHa": 3.0, "fruit": 26, "gs": 3, "step": 16, "cells": [8, 8, 24, 8]}]}));

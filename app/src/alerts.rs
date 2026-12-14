@@ -801,7 +801,7 @@ mod tests {
     fn loan_alert_follows_balance_and_margin() {
         use crate::data::Section;
         use std::sync::Arc;
-        let mk = |data: Value, gt: Value| Arc::new(Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: gt, data, mod_version: String::new(), role: String::new() });
+        let mk = |data: Value, gt: Value| Arc::new(Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: gt, data, session: String::new(), mod_version: String::new(), role: String::new() });
         let build = |money: f64| {
             let mut snap = Snapshot::default();
             snap.sections.insert("rules".into(), mk(json!({"bank": {"present": true}}), Value::Null));

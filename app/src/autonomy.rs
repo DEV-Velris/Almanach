@@ -161,7 +161,7 @@ mod tests {
         use crate::data::Section;
         use std::sync::Arc;
         let mut snap = Snapshot::default();
-        let mk = |data: Value| Arc::new(Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: Value::Null, data, mod_version: String::new(), role: String::new() });
+        let mk = |data: Value| Arc::new(Section { seq: 1, wall: String::new(), modified: std::time::SystemTime::now(), game_time: Value::Null, data, session: String::new(), mod_version: String::new(), role: String::new() });
         snap.sections.insert("productions".into(), mk(json!([{"id": "BGA", "inputs": [
             {"fillType": "SILAGE", "level": 100.0, "needed": true}, {"fillType": "ALFALFA", "level": 5.0, "needed": false}]}])));
         snap.sections.insert("husbandries".into(), mk(json!([
