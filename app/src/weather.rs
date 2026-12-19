@@ -29,7 +29,7 @@ pub struct Phase {
 }
 
 pub fn is_wet(ty: &str) -> bool {
-    matches!(ty, "RAIN" | "SNOW")
+    matches!(ty, "RAIN" | "SNOW" | "HAIL")
 }
 
 pub fn is_sunny(ty: &str) -> bool {
@@ -164,6 +164,18 @@ mod tests {
         assert_eq!(o.rain_at, Some((2, 12)));
         assert_eq!(o.rain_len, Some(2));
         assert_eq!(o.sun_at, None);
+    }
+
+    #[test]
+    fn hail_counts_as_wet() {
+        // export réel du 19 déc. : nuageux, grêle aux créneaux 15 h 30 / 16 h 30 (annoncés 16 h et 17 h), puis soleil
+        let sl = mk(&[("CLOUDY", 14), ("HAIL", 16), ("HAIL", 17), ("SUN", 18)]);
+        let o = outlook(&sl);
+        assert!(!o.wet_now);
+        assert_eq!(o.rain_at, Some((1, 16)));
+        assert_eq!(o.rain_len, Some(2));
+        assert_eq!(wet_hours(&sl), vec![16, 17]);
+        assert!(outlook(&sl[1..]).wet_now);
     }
 
     #[test]

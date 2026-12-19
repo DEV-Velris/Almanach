@@ -233,7 +233,7 @@ pub struct Forecast {
 }
 
 fn is_wet(ty: &str) -> bool {
-    matches!(ty, "RAIN" | "SNOW")
+    crate::weather::is_wet(ty)
 }
 
 pub fn forecast(snap: &Snapshot) -> Forecast {
