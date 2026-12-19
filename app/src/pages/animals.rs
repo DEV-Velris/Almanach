@@ -350,15 +350,25 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 if !food.is_empty() {
                     ui.add_space(6.0);
                     ui.label(RichText::new(if fr { "NOURRITURE" } else { "FOOD" }).size(10.0).color(pal().faint).strong());
-                    // durée restante d'après la baisse observée du stock total de nourriture du bâtiment
-                    if let Some(e) = crate::autonomy::from_points(hist.levels.get(&format!("food:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), f(h, "foodTotal")) {
+                    // durée restante : d'abord au rythme de consommation du jeu (mod 1.3.4+), sinon d'après la baisse observée du stock total
+                    let food_flow = f(h, "foodPerDay");
+                    let food_est = crate::autonomy::flow_days(f(h, "foodTotal"), food_flow).map(crate::autonomy::Estimate::Observed).or_else(|| crate::autonomy::from_points(hist.levels.get(&format!("food:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), f(h, "foodTotal")));
+                    if food_flow > 0.0 {
+                        ui.label(muted(format!("{} {} / {}", if fr { "consomme" } else { "uses" }, units.liters(lang, food_flow), if fr { "jour" } else { "day" })));
+                    }
+                    if let Some(e) = food_est {
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
                         ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { pal().orange } else { pal().muted }));
                     }
-                    for fd in food {
+                    // durée de chaque aliment au rythme du mélange (le plus court est celui qui manquera en premier)
+                    let group_days = crate::autonomy::food_group_days(h);
+                    for (gi, fd) in food.iter().enumerate() {
                         let (v, cap) = (f(fd, "value"), f(fd, "capacity"));
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(s(fd, "title")).size(12.0));
+                            if let Some(Some(d)) = group_days.as_ref().and_then(|g| g.get(gi)) {
+                                ui.label(RichText::new(crate::autonomy::describe(lang, crate::autonomy::Estimate::Observed(*d))).size(11.0).color(if *d < 3.0 { pal().orange } else { pal().muted }));
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} L", fmt_int(lang, v))).size(12.0).strong()));
                         });
                         bar(ui, (v / cap.max(1.0)) as f32, if v > 0.0 { pal().orange } else { pal().border }, ui.available_width());
@@ -370,7 +380,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 if let Some(stw) = h.get("straw") {
                     let (v, cap) = (f(stw, "level"), f(stw, "capacity"));
                     kv(ui, if fr { "Paille" } else { "Straw" }, format!("{} / {}", units.qty(lang, "STRAW", v), units.qty(lang, "STRAW", cap)), pal().text);
-                    if let Some(e) = crate::autonomy::from_points(hist.levels.get(&format!("straw:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), v) {
+                    let straw_flow = f(h, "strawPerDay");
+                    if straw_flow > 0.0 {
+                        ui.label(muted(format!("{} {} / {}", if fr { "consomme" } else { "uses" }, units.qty(lang, "STRAW", straw_flow), if fr { "jour" } else { "day" })));
+                    }
+                    if let Some(e) = crate::autonomy::flow_days(v, straw_flow).map(crate::autonomy::Estimate::Observed).or_else(|| crate::autonomy::from_points(hist.levels.get(&format!("straw:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), v)) {
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
                         ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { pal().orange } else { pal().muted }));
                     }
@@ -380,7 +394,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 if let Some(w) = h.get("water") {
                     let (v, cap) = (f(w, "level"), f(w, "capacity"));
                     kv(ui, if fr { "Eau (cuve manuelle)" } else { "Water (manual trough)" }, format!("{} / {}", units.liters(lang, v), units.liters(lang, cap)), if water_pct(h).map(|p| p < settings.rules.water_min).unwrap_or(false) { pal().orange } else { pal().text });
-                    if let Some(e) = crate::autonomy::from_points(hist.levels.get(&format!("water:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), v) {
+                    let water_flow = f(h, "waterPerDay");
+                    if water_flow > 0.0 {
+                        ui.label(muted(format!("{} {} / {}", if fr { "consomme" } else { "uses" }, units.liters(lang, water_flow), if fr { "jour" } else { "day" })));
+                    }
+                    if let Some(e) = crate::autonomy::flow_days(v, water_flow).map(crate::autonomy::Estimate::Observed).or_else(|| crate::autonomy::from_points(hist.levels.get(&format!("water:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), v)) {
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
                         ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { pal().orange } else { pal().muted }));
                     }
@@ -390,6 +408,18 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 for o in arr(h, "outputs").iter().filter(|o| f(o, "level") > 0.0) {
                     let (v, cap) = (f(o, "level"), f(o, "capacity"));
                     kv(ui, s(o, "title"), format!("{} / {}", units.qty(lang, s(o, "fillType"), v), units.qty(lang, s(o, "fillType"), cap)), pal().text);
+                    // fumier et lisier produits : débit maximal du jeu (multiplié ensuite par l'alimentation des animaux)
+                    let made = match s(o, "fillType") {
+                        "MANURE" => f(h, "manurePerDay"),
+                        "LIQUIDMANURE" => f(h, "slurryPerDay"),
+                        _ => 0.0,
+                    };
+                    if made > 0.0 {
+                        ui.label(muted(format!("{} {} / {}", if fr { "produit jusqu'à" } else { "makes up to" }, units.qty(lang, s(o, "fillType"), made), if fr { "jour" } else { "day" })));
+                        if let Some(t) = crate::autonomy::describe_fill(lang, cap - v, made) {
+                            ui.label(muted(t));
+                        }
+                    }
                     bar(ui, (v / cap.max(1.0)) as f32, pal().green, ui.available_width());
                     ui.add_space(4.0);
                 }

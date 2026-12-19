@@ -44,7 +44,7 @@ pub fn urgency_cmp(a: &Alert, b: &Alert) -> std::cmp::Ordering {
     fn rank(kind: &str) -> u8 {
         match kind {
             "contract" | "loan" => 0,
-            "food" | "water" => 1,
+            "food" | "water" | "fooddays" | "waterdays" => 1,
             "straw" => 2,
             "fuel" => 3,
             "production" => 4,
@@ -96,7 +96,7 @@ impl Alert {
 pub fn category_of(kind: &str) -> &'static str {
     match kind {
         "harvest" | "ph" | "weeds" | "rain" => "fields",
-        "food" | "water" | "straw" => "animals",
+        "food" | "water" | "straw" | "fooddays" | "waterdays" => "animals",
         "contract" => "contracts",
         "fuel" => "machines",
         "silo" | "bunker" => "storage",
@@ -117,6 +117,17 @@ pub fn title_for(lang: Lang, kind: &str, subject: &str, value: f64) -> String {
         "food" => format!("{subject} : {} ({:.0} %)", if fr { "nourriture basse" } else { "food running low" }, value),
         "water" => format!("{subject} : {} ({:.0} %)", if fr { "eau basse" } else { "water running low" }, value),
         "straw" => format!("{subject} : {} ({:.0} %)", if fr { "paille basse" } else { "straw running low" }, value),
+        // value = jours de jeu restants au rythme de consommation du jeu
+        "fooddays" | "waterdays" => {
+            let left = if value < 1.0 { format!("≈ {} h", (value * 24.0).round().max(1.0) as i64) } else { format!("≈ {} {}", value.round() as i64, if fr { "j" } else { "d" }) };
+            let what = match (kind, fr) {
+                ("fooddays", true) => "nourriture pour",
+                ("fooddays", false) => "food left for",
+                (_, true) => "eau pour",
+                (_, false) => "water left for",
+            };
+            format!("{subject} : {what} {left}")
+        }
         "contract" => format!("{subject} : {} {:.0} h", if fr { "expire dans" } else { "expires in" }, value),
         "fuel" => format!("{subject} : {} ({:.0} %)", if fr { "carburant bas" } else { "fuel low" }, value),
         "silo" => format!("{subject} : {} ({:.0} %)", if fr { "presque plein" } else { "almost full" }, value),
@@ -196,6 +207,23 @@ pub struct Weeds {
     pub dominant: u8,
     /// false = estimation faite à partir de la moyenne (ancien export)
     pub exact: bool,
+    /// part (0..1) des points aux états vivants 3, 4, 5, 6 (petites, moyennes, grandes, affaiblies)
+    pub shares: [f64; 4],
+}
+
+impl Weeds {
+    /// Part (0..1) du champ avec des herbes vivantes d'un stade >= `min` (3 petites … 6 affaiblies).
+    /// Ancien export (moyenne seulement, `exact` faux) : tout ou rien selon le stade dominant.
+    pub fn active_from(&self, min: u8) -> f64 {
+        let min = min.clamp(3, 6);
+        if self.exact {
+            self.shares[(min - 3) as usize..].iter().sum()
+        } else if self.dominant >= min {
+            self.active
+        } else {
+            0.0
+        }
+    }
 }
 
 /// Le jeu définit par culture si elle « plante » des mauvaises herbes (`seeding#plantsWeed`, exporté par le mod en `plantsWeed`).
@@ -207,7 +235,7 @@ pub fn weeds_apply(field: &Value) -> bool {
 
 pub fn weeds(field: &Value) -> Weeds {
     if !weeds_apply(field) {
-        return Weeds { active: 0.0, treated: 0.0, dominant: 0, exact: true };
+        return Weeds { active: 0.0, treated: 0.0, dominant: 0, exact: true, shares: [0.0; 4] };
     }
     if let Some(h) = field.get("weedStates").and_then(Value::as_array) {
         let c: Vec<f64> = h.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
@@ -224,16 +252,17 @@ pub fn weeds(field: &Value) -> Weeds {
                     dominant = st as u8;
                 }
             }
-            return Weeds { active, treated, dominant, exact: true };
+            let shares = [get(3) / total, get(4) / total, get(5) / total, get(6) / total];
+            return Weeds { active, treated, dominant, exact: true, shares };
         }
     }
     let m = field.get("soil").map(|s| f(s, "weed")).unwrap_or(0.0);
     if m >= 6.5 {
-        Weeds { active: 0.0, treated: 1.0, dominant: 0, exact: false }
+        Weeds { active: 0.0, treated: 1.0, dominant: 0, exact: false, shares: [0.0; 4] }
     } else if m >= 2.5 {
-        Weeds { active: 1.0, treated: 0.0, dominant: m.round().clamp(3.0, 6.0) as u8, exact: false }
+        Weeds { active: 1.0, treated: 0.0, dominant: m.round().clamp(3.0, 6.0) as u8, exact: false, shares: [0.0; 4] }
     } else {
-        Weeds { active: 0.0, treated: 0.0, dominant: 0, exact: false }
+        Weeds { active: 0.0, treated: 0.0, dominant: 0, exact: false, shares: [0.0; 4] }
     }
 }
 
@@ -338,8 +367,8 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
             out.push(Alert { severity: Severity::Info, kind: "harvest".into(), id: id.into(), subject: id.into(), value: 0.0, detail: crop.clone() });
         }
         let w = weeds(fl);
-        if rules.weeds && w.active >= rules.weeds_pct / 100.0 {
-            out.push(Alert { severity: Severity::Warn, kind: "weeds".into(), id: id.into(), subject: id.into(), value: w.active * 100.0, detail: crop.clone() });
+        if rules.weeds && rules.weeds_hit(&w) {
+            out.push(Alert { severity: Severity::Warn, kind: "weeds".into(), id: id.into(), subject: id.into(), value: rules.weeds_share(&w) * 100.0, detail: crop.clone() });
         }
         // pH bas : seulement si Precision Farming a analysé le champ (≥ 0,99), sinon la valeur est masquée dans le jeu
         if let Some(pf) = fl.get("pf") {
@@ -359,9 +388,12 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
         }
         let detail = format!("{} / {}", animals as i64, f(h, "maxAnimals") as i64);
         let cap = f(h, "foodCapacity");
+        let mut food_low = false;
+        let mut water_low = false;
         if rules.food && cap > 0.0 {
             let pct = f(h, "foodTotal") / cap * 100.0;
             if pct < rules.food_min {
+                food_low = true;
                 out.push(Alert { severity: if pct < rules.food_min / 2.0 { Severity::Critical } else { Severity::Warn }, kind: "food".into(), id: id.into(), subject: name.into(), value: pct, detail: detail.clone() });
             }
         }
@@ -371,7 +403,27 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
             if rules.water && cap > 0.0 {
                 let pct = f(w, "level") / cap * 100.0;
                 if pct < rules.water_min {
+                    water_low = true;
                     out.push(Alert { severity: if pct < rules.water_min / 2.0 { Severity::Critical } else { Severity::Warn }, kind: "water".into(), id: id.into(), subject: name.into(), value: pct, detail: detail.clone() });
+                }
+            }
+        }
+        // durée restante au rythme réel de consommation (mod 1.3.4+) : une seule alerte par bâtiment et par type,
+        // celle du pourcentage passe devant si elle est déjà là
+        if rules.days_left {
+            let mut days_alert = |kind: &str, days: Option<f64>| {
+                if let Some(d) = days.filter(|d| *d < rules.days_min) {
+                    out.push(Alert { severity: if d < rules.days_min / 2.0 { Severity::Critical } else { Severity::Warn }, kind: kind.into(), id: id.into(), subject: name.into(), value: d, detail: detail.clone() });
+                }
+            };
+            if !food_low && cap > 0.0 {
+                days_alert("fooddays", crate::autonomy::flow_days(f(h, "foodTotal"), f(h, "foodPerDay")));
+            }
+            if !water_low {
+                if let Some(w) = h.get("water") {
+                    if f(w, "capacity") > 0.0 {
+                        days_alert("waterdays", crate::autonomy::flow_days(f(w, "level"), f(h, "waterPerDay")));
+                    }
                 }
             }
         }
@@ -730,6 +782,57 @@ mod tests {
         // l'ancien export avec 5,0 (tous les points en grandes herbes) reste une alerte
         assert_eq!(weeds(&json!({"soil": {"weed": 5.0}})).active, 1.0);
         assert_eq!(weeds(&json!({"soil": {"weed": 0.4}})).active, 0.0);
+    }
+
+    #[test]
+    fn days_left_alert_uses_game_consumption() {
+        // porcherie (export réel du 19 déc.) : 23 420 L de nourriture à 4 675 L/jour = 5 jours, 27 % du silo (sous le seuil de 30 %)
+        let snap = husbandries_snapshot(json!([
+            {"id": "p", "name": "Porcherie", "animals": 220.0, "maxAnimals": 286.0, "foodCapacity": 40000.0, "foodTotal": 30000.0, "foodPerDay": 4675.0},
+            {"id": "q", "name": "Étable", "animals": 20.0, "maxAnimals": 20.0, "foodCapacity": 10000.0, "foodTotal": 4000.0, "foodPerDay": 6000.0},
+            {"id": "r", "name": "Presque vide", "animals": 20.0, "maxAnimals": 20.0, "foodCapacity": 10000.0, "foodTotal": 1000.0, "foodPerDay": 6000.0},
+            {"id": "v", "name": "Pâturage", "animals": 102.0, "maxAnimals": 102.0, "foodCapacity": 75000.0, "foodTotal": 70000.0, "foodPerDay": 1000.0,
+             "water": {"capacity": 15000.0, "level": 4642.0}, "waterPerDay": 11000.0},
+            {"id": "w", "name": "Sans débit exporté", "animals": 5.0, "maxAnimals": 5.0, "foodCapacity": 1000.0, "foodTotal": 500.0}]));
+        let none = Default::default();
+        let al = |r: &Rules| compute(&snap, r, &[], &none);
+        let days: Vec<Alert> = al(&Rules::default()).into_iter().filter(|a| a.kind.ends_with("days")).collect();
+        let mut keys: Vec<String> = days.iter().map(|a| a.key()).collect();
+        keys.sort();
+        // p : 6,4 j, pas d'alerte ; q : 0,67 j -> alerte ; r : 10 % déjà alerté en pourcentage, pas de doublon ; v : eau 0,42 j -> alerte
+        assert_eq!(keys, vec!["fooddays:q", "waterdays:v"]);
+        let q = days.iter().find(|a| a.id == "q").unwrap();
+        assert_eq!(q.severity, Severity::Warn);
+        assert_eq!(q.title(Lang::Fr), "Étable : nourriture pour ≈ 16 h");
+        assert_eq!(days.iter().find(|a| a.id == "v").unwrap().title(Lang::En), "Pâturage : water left for ≈ 10 h");
+        assert!(al(&Rules::default()).iter().any(|a| a.key() == "food:r"));
+        // seuil à 7 jours : la porcherie p y passe aussi ; règle coupée : plus aucune alerte de durée
+        assert!(al(&Rules { days_min: 7.0, ..Rules::default() }).iter().any(|a| a.key() == "fooddays:p"));
+        assert!(!al(&Rules { days_left: false, ..Rules::default() }).iter().any(|a| a.kind.ends_with("days")));
+        // le niveau critique commence à la moitié du seuil : 0,67 j est sous 1 j mais pas sous 0,5 j
+        assert_eq!(al(&Rules { days_min: 1.5, ..Rules::default() }).iter().find(|a| a.key() == "fooddays:q").unwrap().severity, Severity::Critical);
+    }
+
+    #[test]
+    fn weeds_alert_follows_minimum_stage_and_share() {
+        // champ 78 (export réel du 19 déc.) : 9 points traités, 3 points de grandes herbes, 12 en tout
+        let f = json!({"crop": "SUNFLOWER", "plantsWeed": true, "weedStates": [0,0,0,0,0,3,0,0,9,0,0,0,0,0,0,0]});
+        let w = weeds(&f);
+        assert!((w.active - 0.25).abs() < 1e-9 && (w.treated - 0.75).abs() < 1e-9);
+        let mut r = Rules::default(); // 20 %, stade 3
+        assert!(r.weeds_hit(&w));
+        r.weeds_pct = 30.0; // seuil relevé : plus d'alerte
+        assert!(!r.weeds_hit(&w));
+        r.weeds_pct = 20.0;
+        r.weeds_min_stage = 6; // seulement les herbes affaiblies : les grandes ne comptent plus
+        assert_eq!(r.weeds_share(&w), 0.0);
+        assert!(!r.weeds_hit(&w));
+        r.weeds_min_stage = 5;
+        assert!(r.weeds_hit(&w));
+        // ancien export : tout ou rien selon le stade dominant
+        let old = weeds(&json!({"soil": {"weed": 4.0}}));
+        assert_eq!(old.active_from(4), 1.0);
+        assert_eq!(old.active_from(5), 0.0);
     }
 
     #[test]

@@ -133,6 +133,76 @@ pub fn tracked_levels(snap: &Snapshot) -> std::collections::HashMap<String, f64>
     out
 }
 
+/// Durée restante exacte d'un stock d'après la consommation par jour exportée par le mod (débit du moteur) ; None si inconnue ou nulle.
+pub fn flow_days(stock: f64, per_day: f64) -> Option<f64> {
+    if per_day > 0.0 {
+        Some((stock / per_day).max(0.0))
+    } else {
+        None
+    }
+}
+
+/// Pourcentage écrit dans le titre d'une ligne de nourriture du jeu (« Céréales (25%) »).
+fn title_percent(title: &str) -> Option<f64> {
+    let inner = title.rsplit_once('(')?.1;
+    inner.split_once('%')?.0.trim().parse().ok()
+}
+
+/// Le mod exporte le type de consommation tel que le moteur le donne : un nombre (1 = en série, 2 = en parallèle). Lu dans le jeu
+/// (19 déc.) : porcs et chevaux = 2, vaches = 1, ce qui colle avec les règles de GIANTS (porcs et chevaux en parallèle, vaches en série).
+fn is_parallel(consumption_type: &str) -> bool {
+    consumption_type.eq_ignore_ascii_case("PARALLEL") || consumption_type == "2"
+}
+
+/// Durée restante de CHAQUE aliment (même ordre que `food`), au rythme où le jeu le consomme. Le moteur consomme en parallèle
+/// (porcs, chevaux…) chaque groupe pour `eatWeight` du débit total : durée = niveau / (débit par jour × poids normalisé).
+/// None si le mod ne donne pas les règles, si la consommation n'est pas parallèle (le jeu mange alors les groupes l'un après l'autre)
+/// ou si les groupes ne correspondent pas aux lignes (contrôle : le pourcentage du titre = poids de production exporté).
+pub fn food_group_days(h: &Value) -> Option<Vec<Option<f64>>> {
+    let per_day = f(h, "foodPerDay");
+    let rules = h.get("foodRules")?;
+    let groups = arr(rules, "groups");
+    let rows = arr(h, "food");
+    if per_day <= 0.0 || !is_parallel(s(rules, "consumptionType")) || groups.is_empty() || groups.len() != rows.len() {
+        return None;
+    }
+    for (g, r) in groups.iter().zip(rows) {
+        let pct = title_percent(s(r, "title"))?;
+        if (pct - (f(g, "productionWeight") * 100.0).round()).abs() > 1.0 {
+            return None;
+        }
+    }
+    let total: f64 = groups.iter().map(|g| f(g, "eatWeight")).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    Some(groups.iter().zip(rows).map(|(g, r)| {
+        let share = f(g, "eatWeight") / total;
+        if share > 0.0 { Some(f(r, "value") / (per_day * share)) } else { None }
+    }).collect())
+}
+
+/// « plein dans ≈ 12 j au plus tôt » : temps pour remplir le reste d'un stockage qui reçoit AU PLUS `per_day` par jour
+/// (le fumier et le lisier sont multipliés par l'état d'alimentation du jeu, donc le débit exporté est un maximum).
+pub fn describe_fill(lang: Lang, free: f64, per_day: f64) -> Option<String> {
+    if per_day <= 0.0 {
+        return None;
+    }
+    let fr = lang == Lang::Fr;
+    if free <= 0.0 {
+        return Some(if fr { "plein".to_string() } else { "full".to_string() });
+    }
+    let days = free / per_day;
+    let span = if days < 1.0 {
+        format!("≈ {} h", (days * 24.0).round().max(1.0) as i64)
+    } else if days >= 100.0 {
+        format!("> 100 {}", if fr { "j" } else { "d" })
+    } else {
+        format!("≈ {} {}", days.round() as i64, if fr { "j" } else { "d" })
+    };
+    Some(format!("{} {} {}", if fr { "plein dans" } else { "full in" }, span, if fr { "au plus tôt" } else { "at the earliest" }))
+}
+
 /// Durée en jours quand elle est connue (pour colorer : moins de 3 jours = orange).
 pub fn days(e: Estimate) -> Option<f64> {
     match e {
@@ -145,6 +215,43 @@ pub fn days(e: Estimate) -> Option<f64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fill_time_is_a_minimum() {
+        // lisier de la porcherie (export du 19 déc.) : 74 986 / 128 250 L ; à 6 000 L/jour au plus
+        assert_eq!(describe_fill(Lang::Fr, 128250.0 - 74986.0, 6000.0).unwrap(), "plein dans ≈ 9 j au plus tôt");
+        assert_eq!(describe_fill(Lang::En, 3000.0, 6000.0).unwrap(), "full in ≈ 12 h at the earliest");
+        assert_eq!(describe_fill(Lang::Fr, 0.0, 10.0).unwrap(), "plein");
+        assert!(describe_fill(Lang::Fr, 100.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn food_group_days_follow_the_game_mixture() {
+        // porcherie (export réel du 19 déc.) : 4 675 L/jour, mélange 50/25/20/5 consommé en parallèle
+        let h = json!({"foodPerDay": 4675.0,
+            "food": [{"title": "Aliments de base (50%)", "value": 10743.0}, {"title": "Céréales (25%)", "value": 2336.0},
+                     {"title": "Protéines (20%)", "value": 5751.0}, {"title": "Tubercules (5%)", "value": 4590.0}],
+            "foodRules": {"consumptionType": "PARALLEL", "groups": [{"eatWeight": 0.5, "productionWeight": 0.5}, {"eatWeight": 0.25, "productionWeight": 0.25},
+                                                                    {"eatWeight": 0.2, "productionWeight": 0.2}, {"eatWeight": 0.05, "productionWeight": 0.05}]}});
+        let d: Vec<f64> = food_group_days(&h).unwrap().into_iter().map(|x| x.unwrap()).collect();
+        assert!((d[0] - 4.6).abs() < 0.05 && (d[1] - 2.0).abs() < 0.05 && (d[2] - 6.15).abs() < 0.05 && (d[3] - 19.6).abs() < 0.05, "{d:?}");
+        // le mod exporte le nombre du moteur : "2" = parallèle (porcherie, 19 déc.), "1" = série (vaches)
+        let mut num = h.clone();
+        num["foodRules"]["consumptionType"] = json!("2");
+        assert!(food_group_days(&num).is_some());
+        // pas de règles, consommation en série, groupes qui ne correspondent pas aux lignes : rien (jamais de chiffre inventé)
+        let mut serial = h.clone();
+        serial["foodRules"]["consumptionType"] = json!("1");
+        assert!(food_group_days(&serial).is_none());
+        serial["foodRules"]["consumptionType"] = json!("SERIAL");
+        assert!(food_group_days(&serial).is_none());
+        let mut shifted = h.clone();
+        shifted["foodRules"]["groups"][0]["productionWeight"] = json!(0.4);
+        assert!(food_group_days(&shifted).is_none());
+        let mut none = h.clone();
+        none.as_object_mut().unwrap().remove("foodRules");
+        assert!(food_group_days(&none).is_none());
+    }
 
     #[test]
     fn only_drops_count_not_refills() {

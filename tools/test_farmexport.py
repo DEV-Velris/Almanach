@@ -131,6 +131,8 @@ local husb = plc{ getName=function() return "Étable" end, spec_husbandry={},
   getHusbandryFillLevel=function(s,i) return 250.5 end,
   getGlobalProductionFactor=function() return 0.9 end, getProductionFactor=function() return 0.8 end,
   getTotalFood=function() return 300 end, getFoodCapacity=function() return 1000 end,
+  getFoodLitersPerHour=function() return 100 end, spec_husbandryWater={ litersPerHour=40 },
+  spec_husbandryStraw={ inputLitersPerHour=10, outputLitersPerHour=6 }, spec_husbandryLiquidManure={ litersPerHour=15 },
   getFoodInfos=function() return { {title="RTM (50%)", value=100, capacity=500, ratio=0.2} } end,
   getConditionInfos=function() return { {title="Productivité", value=0.72, ratio=0.72, valueText="72 %"}, {title="Lait", value=250, ratio=0.25, invertedBar=true} } end }
 local prod = plc{ getName=function() return "Scierie" end, spec_productionPoint={ productionPoint={ getName=function() return "Scierie PP" end,
@@ -151,6 +153,8 @@ local mission1 = { farmId=1, status=2, getUniqueId=function() return "m1" end, g
 
 g_currentMission = {
   isMissionStarted = true, time = 123456,
+  animalFoodSystem = { getAnimalFood = function(s, idx) if idx ~= 1 then return nil end
+    return { consumptionType = "PARALLEL", groups = { { eatWeight = 0.5, productionWeight = 0.5 }, { eatWeight = 0.25, productionWeight = 0.25 } } } end },
   getFarmId = function() return 1 end,
   environment = { currentDay=12, currentMonotonicDay=40, dayTime=3600000*8, currentHour=8, currentMinute=30, currentPeriod=3, currentDayInPeriod=2, currentYear=1, daysPerPeriod=3, isSunOn=true,
      getPeriodFromDay=function(s,d) return 3 end, getDayInPeriodFromDay=function(s,d) return 2 end,
@@ -404,6 +408,11 @@ if not missing:
     check("probe: PF objects described", "pf.nitrogenMap" in J["probe"]["data"] and "fieldGroundSystem" in J["probe"]["data"])
     pr = J["productions"]["data"][0]
     check("productions: sharedThroughput default true + enabledChains", pr["sharedThroughput"] is True and pr["enabledChains"] == 1)
+    # engine flow x 24 x timeAdjustment (mock env has no timeAdjustment -> 1 / daysPerPeriod = 1/3)
+    check("husbandries: food/water per day from engine flow", h["foodPerDay"] == 800 and h["foodPerHour"] == 100 and h["waterPerDay"] == 320 and h["waterPerHour"] == 40)
+    check("husbandries: straw eaten, manure and slurry made per day", h["strawPerDay"] == 80 and h["manurePerDay"] == 48 and h["slurryPerDay"] == 120 and h["slurryPerHour"] == 15)
+    fr_ = h.get("foodRules") or {}
+    check("husbandries: food rules (consumption type + eat weights)", fr_.get("consumptionType") == "PARALLEL" and [g["eatWeight"] for g in fr_.get("groups", [])] == [0.5, 0.25])
     check("husbandries: position + meadow flag", "hasMeadow" in J["husbandries"]["data"][0] and J["husbandries"]["data"][0]["hasMeadow"] is False)
     check("fields: weed state histogram (counts per state, not a mean)", len(fl[0]["weedStates"]) == 16 and fl[0]["weedStates"][4] == fl[0]["samples"] and sum(fl[0]["weedStates"]) == fl[0]["samples"])
     check("fields: crop plantsWeed flag exported", fl[0]["plantsWeed"] is False)
