@@ -19,7 +19,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, RichText, Vec2};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-/// Fond de carte intégré d'une carte connue (vue de dessus du jeu, recadrée sur la carte : 1 pixel = 1 m, centrée sur (0, 0), nord en haut).
+/// Fond de carte intégré d'un DLC connu (vue de dessus publiée par l'éditeur, recadrée sur la carte : 1 pixel = 1 m, centrée sur (0, 0), nord en haut).
 pub struct MapArt {
     pub id: &'static str,
     pub png: &'static [u8],
@@ -28,10 +28,6 @@ pub struct MapArt {
 }
 
 const ARTS: &[MapArt] = &[
-    MapArt { id: "FS25_The_Mechet.FS25_Le_Mechet", png: include_bytes!("../../assets/mechet_map.png"), extent: 2048.0 },
-    // `maps/overview.dds` de FS25_Deutschland.zip (4096², même décor que le Mechet : la carte occupe exactement (1024..3072)²) ;
-    // calage vérifié en posant les 85 bâtiments de savegame5 : ils tombent sur les fermes A-D et les sites de la carte. 256 couleurs (1,8 Mo).
-    MapArt { id: "FS25_Deutschland.SampleModMap", png: include_bytes!("../../assets/deutschland_map.png"), extent: 2048.0 },
     // Catuaí (DLC Beans & Alpacas) : l'archive du DLC est chiffrée, donc pas d'`overview.dds` lisible. Image d'aperçu publiée par
     // l'éditeur (actualité « Ready for Catuaí? »), recadrée sur le terrain de 2 048 m (1 340 px, 0,654 px/m, centre du monde en (1280, 720) de l'image source) : l'échelle et le centre
     // viennent d'un ajustement sur les contours des 49 champs exportés par le mod (ils tombent sur les parcelles aux 4 coins). 256 couleurs.
@@ -1271,7 +1267,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 st.loading = None;
             }
             Ok(Err(why)) => {
-                // lecture impossible : image intégrée à l'exe pour les deux cartes connues, sinon quadrillage
+                // lecture impossible : image intégrée à l'exe pour les DLC connus (Catuaí, Kinlaig), sinon quadrillage
                 st.loading = None;
                 st.tex_failed = true;
                 if let Some(a) = map_art(map_id) {
@@ -2012,7 +2008,7 @@ mod tests {
 
     #[test]
     fn embedded_maps_decode() {
-        assert!(map_art("FS25_Deutschland.SampleModMap").is_some() && map_art("FS25_The_Mechet.FS25_Le_Mechet").is_some() && map_art("pdlc_beansAndAlpacasPack.beansAndAlpacasMap").is_some() && map_art("autre").is_none());
+        assert!(map_art("pdlc_beansAndAlpacasPack.beansAndAlpacasMap").is_some() && map_art("pdlc_highlandsFishingPack.HighlandsFishingMap").is_some() && map_art("FS25_The_Mechet.FS25_Le_Mechet").is_none() && map_art("autre").is_none());
         for art in ARTS {
             let mut dec = png::Decoder::new(std::io::Cursor::new(art.png));
             dec.set_transformations(png::Transformations::EXPAND);
