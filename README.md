@@ -44,7 +44,7 @@ The app does not ship the game's maps. It reads the picture of the map (the in-g
 
 - **base-game maps** (Riverbend Springs, Zielonka, Hutan Pantai): the loose `overview.dds` in the game's `data\maps` folder;
 - **map mods**: the overview image inside the mod's zip, read without unzipping it;
-- **official DLC maps**: the DLC is an encrypted archive that only the game can open, so the picture cannot be read. **Catuaí** and **Kinlaig** have a picture built into the executable (for Catuaí a crop of the preview image GIANTS published for the expansion, for Kinlaig a crop of a top-down picture of the map). For any other DLC map the map screen shows a grid with the outlines and markers, and a message saying why. You can supply your own picture: a square image already cropped to the terrain, saved as `<map id>.custom.png` in `%APPDATA%\Almanach\maps` (in the map id, every character other than letters, digits, `_` and `-` becomes `_`; for Catuaí: `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
+- **official DLC maps**: the DLC is an encrypted archive that only the game can open, so the picture cannot be read. **Catuaí** and **Kinlaig** have a picture built into the executable (a crop of the preview image of the map that GIANTS published on the Farming Simulator blog for the expansion). For any other DLC map the map screen shows a grid with the outlines and markers, and a message saying why. You can supply your own picture: a square image already cropped to the terrain, saved as `<map id>.custom.png` in `%APPDATA%\Almanach\maps` (in the map id, every character other than letters, digits, `_` and `-` becomes `_`; for Catuaí: `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
 
 Le Mechet and Deutschland are also built in, as a fallback. The terrain size comes from the mod (Almanach mod 1.2 or later). Reading the files was checked on the decoding side (identical to an image library on a base-game `overview.dds`, and read from a zip) but **has not been run in game on base-game or mod maps yet**.
 
@@ -167,7 +167,7 @@ The Lua tests (`tools/test_farmexport.py`, `test_farmexport_mp.py`) need the `lu
 - Icons: [Lucide](https://lucide.dev) (ISC licence, `app/assets/LUCIDE-LICENSE.txt`).
 - Font: [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1, `app/assets/INTER-LICENSE.txt`).
 - Interface: [egui / eframe](https://github.com/emilk/egui). Storage: SQLite through `rusqlite`.
-- Map backgrounds: crops of the overview images of the *Le Mechet* and *Deutschland* maps, which belong to their authors, a crop of the preview image of the *Catuaí* map that GIANTS Software published for the Beans & Alpacas expansion, and a crop of a top-down picture of the *Kinlaig* map (Highlands Fishing expansion), both of which belong to GIANTS Software.
+- Map backgrounds: crops of the overview images of the *Le Mechet* and *Deutschland* maps, which belong to their authors, crops of the preview images of the *Catuaí* map (Beans & Alpacas expansion) and of the *Kinlaig* map (Highlands Fishing expansion) that GIANTS Software published on the Farming Simulator blog, which belong to GIANTS Software.
 
 ## Licence
 

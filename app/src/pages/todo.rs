@@ -99,7 +99,7 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
             out.push(mk(Kind::Harvest, r, (r.area / 8.0).min(1.0), 0.0, 0.0));
         }
         let growing = !r.empty && !r.ready && !r.withered;
-        if growing && !r.weeds_na && r.wd.active >= rules.weeds_pct / 100.0 {
+        if growing && !r.weeds_na && rules.weeds_hit(&r.wd) {
             let mut t = mk(Kind::Weeds, r, r.wd.active, r.wd.active, r.wd.dominant as f64);
             t.c = r.wd.treated;
             out.push(t);
@@ -233,7 +233,7 @@ pub struct Forecast {
 }
 
 fn is_wet(ty: &str) -> bool {
-    matches!(ty, "RAIN" | "SNOW")
+    crate::weather::is_wet(ty)
 }
 
 pub fn forecast(snap: &Snapshot) -> Forecast {

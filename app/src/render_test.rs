@@ -543,6 +543,8 @@ mod tests {
         hist.game_day = 167;
         hist.journal = vec![
             crate::history::AlertRow { id: 1, kind: "prodin".into(), obj_id: "BGA:SILAGE".into(), subject: "Usine de biogaz 250 kW · Ensilage".into(), detail: String::new(), value: 12.0, severity: 1, day: 167, clock: "08:20".into(), resolved: false, read: false },
+            crate::history::AlertRow { id: 3, kind: "fooddays".into(), obj_id: "porcherie".into(), subject: "Legrand Porcherie".into(), detail: "220 / 286".into(), value: 0.67, severity: 1, day: 167, clock: "08:30".into(), resolved: false, read: false },
+            crate::history::AlertRow { id: 4, kind: "waterdays".into(), obj_id: "PastureCow02".into(), subject: "Pâturage pour vaches".into(), detail: "102 / 102".into(), value: 0.3, severity: 2, day: 167, clock: "08:35".into(), resolved: false, read: false },
             crate::history::AlertRow { id: 2, kind: "production".into(), obj_id: "BGA:biogasManure".into(), subject: "Usine de biogaz 250 kW · Fumier".into(), detail: String::new(), value: 1.0, severity: 1, day: 167, clock: "08:10".into(), resolved: false, read: true },
         ];
         hist.snoozed = vec![

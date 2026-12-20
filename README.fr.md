@@ -44,7 +44,7 @@ L'application n'embarque pas les cartes du jeu. Elle lit l'image de la carte (l'
 
 - **cartes de base du jeu** (Riverbend Springs, Zielonka, Hutan Pantai) : le fichier `overview.dds` en clair dans le dossier `data\maps` du jeu ;
 - **cartes de mods** : l'image d'ensemble dans le zip du mod, lue sans le décompresser ;
-- **cartes de DLC officiels** : le DLC est une archive chiffrée que seul le jeu sait ouvrir, l'image ne peut donc pas être lue. **Catuaí** et **Kinlaig** ont une image intégrée à l'exécutable (pour Catuaí un recadrage de l'image d'aperçu que GIANTS a publiée pour l'extension, pour Kinlaig un recadrage d'une vue de dessus de la carte). Pour tout autre DLC, l'écran Carte affiche un quadrillage avec les contours et les repères, et un message qui dit pourquoi. Tu peux fournir ta propre image : une image carrée déjà recadrée sur le terrain, enregistrée sous `<identifiant de la carte>.custom.png` dans `%APPDATA%\Almanach\maps` (dans l'identifiant, tout caractère autre qu'une lettre, un chiffre, `_` ou `-` devient `_` ; pour Catuaí : `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
+- **cartes de DLC officiels** : le DLC est une archive chiffrée que seul le jeu sait ouvrir, l'image ne peut donc pas être lue. **Catuaí** et **Kinlaig** ont une image intégrée à l'exécutable (un recadrage de l'image d'aperçu de la carte que GIANTS a publiée sur le blog de Farming Simulator pour l'extension). Pour tout autre DLC, l'écran Carte affiche un quadrillage avec les contours et les repères, et un message qui dit pourquoi. Tu peux fournir ta propre image : une image carrée déjà recadrée sur le terrain, enregistrée sous `<identifiant de la carte>.custom.png` dans `%APPDATA%\Almanach\maps` (dans l'identifiant, tout caractère autre qu'une lettre, un chiffre, `_` ou `-` devient `_` ; pour Catuaí : `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
 
 Le Mechet et Deutschland sont aussi intégrées, en secours. La taille du terrain vient du mod (mod Almanach 1.2 ou plus récent). La lecture des fichiers a été vérifiée côté décodage (identique à une bibliothèque d'images sur un `overview.dds` de carte de base, et lue depuis un zip) mais **n'a pas encore tourné en jeu sur une carte de base ou de mod**.
 
@@ -167,7 +167,7 @@ Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le
 - Icônes : [Lucide](https://lucide.dev) (licence ISC, `app/assets/LUCIDE-LICENSE.txt`).
 - Police : [Inter](https://rsms.me/inter/) (licence SIL Open Font 1.1, `app/assets/INTER-LICENSE.txt`).
 - Interface : [egui / eframe](https://github.com/emilk/egui). Stockage : SQLite via `rusqlite`.
-- Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*, qui appartiennent à leurs auteurs, un recadrage de l'image d'aperçu de la carte *Catuaí* publiée par GIANTS Software pour l'extension Beans & Alpacas, et un recadrage d'une vue de dessus de la carte *Kinlaig* (extension Highlands Fishing), qui appartiennent toutes deux à GIANTS Software.
+- Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*, qui appartiennent à leurs auteurs, des recadrages des images d'aperçu des cartes *Catuaí* (extension Beans & Alpacas) et *Kinlaig* (extension Highlands Fishing) que GIANTS Software a publiées sur le blog de Farming Simulator, et qui appartiennent à GIANTS Software.
 
 ## Licence
 

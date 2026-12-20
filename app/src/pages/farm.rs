@@ -18,6 +18,7 @@ pub fn weather(lang: Lang, ty: &str) -> (&'static str, &'static str, Color32) {
         "CLOUDY" => (if fr { "Nuageux" } else { "Cloudy" }, icons::CLOUD, pal().muted),
         "RAIN" => (if fr { "Pluie" } else { "Rain" }, icons::RAIN, pal().blue),
         "SNOW" => (if fr { "Neige" } else { "Snow" }, icons::SNOW, pal().text),
+        "HAIL" => (if fr { "Grêle" } else { "Hail" }, icons::HAIL, pal().blue),
         "FOG" => (if fr { "Brouillard" } else { "Fog" }, icons::FOG, pal().muted),
         _ => ("—", icons::CLOUD, pal().muted),
     }

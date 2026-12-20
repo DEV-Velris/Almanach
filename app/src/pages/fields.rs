@@ -208,7 +208,7 @@ pub fn classify(r: &Row, settings: &Settings) -> St {
         St::Withered
     } else if r.empty {
         St::Empty
-    } else if r.wd.active >= rules.weeds_pct / 100.0 {
+    } else if rules.weeds_hit(&r.wd) {
         St::Weeds
     } else if let Some(pf) = &r.pf {
         if !pf.analysed() {
@@ -303,8 +303,58 @@ fn matches(r: &Row, f: Filter, rules: &crate::settings::Rules) -> bool {
         Filter::Pasture => r.pasture,
         Filter::NeedLime => r.state == St::Lime || (r.pf.is_none() && !r.pasture && r.lime < LIME_LOW),
         Filter::LowPh => !r.pasture && r.pf.as_ref().map(|p| p.analysed() && p.ph > 0.0 && p.ph < rules.ph_min).unwrap_or(false),
-        Filter::Weeds => !r.pasture && r.wd.active >= rules.weeds_pct / 100.0,
+        Filter::Weeds => !r.pasture && rules.weeds_hit(&r.wd),
         Filter::Unanalysed => r.pf.as_ref().map(|p| !p.analysed()).unwrap_or(false) && !r.pasture,
+    }
+}
+
+/// Couleurs de la légende « Mauvaises herbes » du jeu (relevées sur une capture de la légende) :
+/// quatre verts de plus en plus foncés (états 3 à 6) puis le marron des herbes grillées (7 à 9).
+const WEED_COLORS: [Color32; 5] = [
+    Color32::from_rgb(149, 227, 43),
+    Color32::from_rgb(126, 208, 41),
+    Color32::from_rgb(105, 188, 36),
+    Color32::from_rgb(84, 167, 34),
+    Color32::from_rgb(115, 58, 31),
+];
+
+/// Parts (0..1) dans l'ordre de la légende : petites, moyennes, grandes, affaiblies, traitées.
+fn weed_parts(w: &Weeds) -> [f64; 5] {
+    [w.shares[0], w.shares[1], w.shares[2], w.shares[3], w.treated]
+}
+
+fn weed_part_name(lang: Lang, i: usize) -> &'static str {
+    if i < 4 {
+        weed_level_name(lang, 3 + i as u8)
+    } else if lang == Lang::Fr {
+        "traitées (herbicide)"
+    } else {
+        "treated (herbicide)"
+    }
+}
+
+/// Barre à tranches comme la légende du jeu : chaque tranche = part du champ dans ce stade, le reste (sans herbes) en fond.
+fn weed_bar(ui: &mut egui::Ui, lang: Lang, w: &Weeds, width: f32, height: f32, alert: bool) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let radius = egui::CornerRadius::same(2);
+    ui.painter().rect_filled(rect, radius, pal().muted.gamma_multiply(0.12));
+    let parts = weed_parts(w);
+    let total: f64 = parts.iter().sum::<f64>().max(1.0);
+    let mut x = rect.min.x;
+    for (i, p) in parts.iter().enumerate() {
+        let wpx = (rect.width() as f64 * p / total.max(1.0)) as f32;
+        if wpx >= 0.5 {
+            let seg = egui::Rect::from_min_size(egui::pos2(x, rect.min.y), egui::vec2(wpx, rect.height()));
+            ui.painter().rect_filled(seg, radius, WEED_COLORS[i]);
+            x += wpx;
+        }
+    }
+    if alert {
+        ui.painter().rect_stroke(rect.expand(1.5), egui::CornerRadius::same(3), egui::Stroke::new(1.5, pal().orange), egui::StrokeKind::Outside);
+    }
+    let tip: Vec<String> = parts.iter().enumerate().filter(|(_, p)| **p >= 0.005).map(|(i, p)| format!("{} : {:.0} %", weed_part_name(lang, i), p * 100.0)).collect();
+    if !tip.is_empty() {
+        resp.on_hover_text(tip.join("\n"));
     }
 }
 
@@ -331,7 +381,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let empty = rows.iter().filter(|r| r.empty && !r.pasture).count();
     let pastures = rows.iter().filter(|r| r.pasture).count();
     let ready = rows.iter().filter(|r| r.state == St::Ready).count();
-    let weeds_n = rows.iter().filter(|r| !r.pasture && r.wd.active >= rules.weeds_pct / 100.0).count();
+    let weeds_n = rows.iter().filter(|r| !r.pasture && rules.weeds_hit(&r.wd)).count();
     let analysed = rows.iter().filter(|r| r.pf.as_ref().map(|p| p.analysed()).unwrap_or(false)).count();
     let low_ph = rows.iter().filter(|r| !r.pasture && r.pf.as_ref().map(|p| p.analysed() && p.ph > 0.0 && p.ph < rules.ph_min).unwrap_or(false)).count();
     let need_lime = rows.iter().filter(|r| !r.pasture && r.pf.is_none() && r.lime < LIME_LOW).count();
@@ -413,7 +463,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         Col::Ph => 0.9,
                         Col::Soil => 1.4,
                         Col::Lime | Col::Spray => 1.3,
-                        Col::Weed => 1.5,
+                        Col::Weed => 1.9,
                         Col::State => 1.3,
                     })
                     .collect();
@@ -473,9 +523,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             if r.weeds_na {
                                 ui.label(muted("—"));
                             } else if r.wd.active >= 0.05 {
-                                cell_text(ui, RichText::new(format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant))).size(12.0).color(if r.wd.active >= rules.weeds_pct / 100.0 { pal().orange } else { pal().text }));
+                                weed_bar(ui, lang, &r.wd, 84.0, 10.0, rules.weeds_hit(&r.wd));
                             } else if r.wd.treated >= 0.5 {
-                                ui.label(RichText::new(if fr { "Traitées" } else { "Treated" }).size(12.0).color(pal().blue));
+                                weed_bar(ui, lang, &r.wd, 84.0, 10.0, false);
                             } else {
                                 ui.label(muted("—"));
                             }
@@ -561,12 +611,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 if r.weeds_na {
                     kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, if fr { "sans objet (culture sans herbes)" } else { "n/a (crop plants no weeds)" }, pal().muted);
                 } else if r.wd.active >= 0.05 {
-                    kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant)), if r.wd.active >= rules.weeds_pct / 100.0 { pal().orange } else { pal().text });
+                    kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant)), if rules.weeds_hit(&r.wd) { pal().orange } else { pal().text });
                 } else if r.wd.treated < 0.05 {
                     kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, if fr { "aucune" } else { "none" }, pal().green);
                 }
-                if r.wd.treated >= 0.05 {
-                    kv(ui, if fr { "Herbes traitées (herbicide)" } else { "Treated weeds (herbicide)" }, format!("{:.0} %", r.wd.treated * 100.0), pal().blue);
+                if !r.weeds_na && r.wd.active + r.wd.treated >= 0.01 {
+                    ui.add_space(2.0);
+                    weed_bar(ui, lang, &r.wd, ui.available_width(), 12.0, false);
+                    ui.add_space(2.0);
+                    for (i, p) in weed_parts(&r.wd).iter().enumerate() {
+                        if *p >= 0.005 {
+                            kv(ui, weed_part_name(lang, i), format!("{:.0} %", p * 100.0), WEED_COLORS[i]);
+                        }
+                    }
                 }
                 kv(ui, if fr { "Pierres (niveau moyen)" } else { "Stones (average level)" }, format!("{} / 3", fmt_dec(lang, f(soil, "stone"), 1)), pal().text);
                 kv(ui, if fr { "Points de mesure" } else { "Sample points" }, fmt_int(lang, f(r.v, "samples")), pal().muted);

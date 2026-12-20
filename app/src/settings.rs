@@ -36,6 +36,8 @@ pub struct Rules {
     pub weeds: bool,
     /// part du champ (en %) couverte de mauvaises herbes vivantes au-delà de laquelle on alerte
     pub weeds_pct: f64,
+    /// stade le plus petit compté pour l'alerte : 3 petites, 4 moyennes, 5 grandes, 6 affaiblies
+    pub weeds_min_stage: u8,
     pub food: bool,
     pub food_min: f64,
     pub straw: bool,
@@ -43,6 +45,9 @@ pub struct Rules {
     /// eau d'un bâtiment sans abreuvoir automatique (cuve à remplir à la main) sous ce pourcentage de la capacité
     pub water: bool,
     pub water_min: f64,
+    /// nourriture ou eau (cuve manuelle) d'un bâtiment qui tient moins de N jours au rythme de consommation du jeu (mod 1.3.4+)
+    pub days_left: bool,
+    pub days_min: f64,
     pub contract: bool,
     pub contract_hours: f64,
     pub fuel: bool,
@@ -70,6 +75,18 @@ pub struct Rules {
     pub rain_hours: f64,
 }
 
+impl Rules {
+    /// Part (0..1) du champ comptée pour l'alerte herbes : stades vivants >= `weeds_min_stage`.
+    pub fn weeds_share(&self, w: &crate::alerts::Weeds) -> f64 {
+        w.active_from(self.weeds_min_stage)
+    }
+
+    /// Le champ dépasse le seuil d'alerte (part du champ ET stade minimum).
+    pub fn weeds_hit(&self, w: &crate::alerts::Weeds) -> bool {
+        self.weeds_share(w) >= self.weeds_pct / 100.0
+    }
+}
+
 impl Default for Rules {
     fn default() -> Self {
         Self {
@@ -78,12 +95,15 @@ impl Default for Rules {
             ph_min: 6.3,
             weeds: true,
             weeds_pct: 20.0,
+            weeds_min_stage: 3,
             food: true,
             food_min: 30.0,
             straw: true,
             straw_min: 20.0,
             water: true,
             water_min: 20.0,
+            days_left: true,
+            days_min: 1.0,
             contract: true,
             contract_hours: 12.0,
             fuel: false,

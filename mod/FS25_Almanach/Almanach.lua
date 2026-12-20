@@ -12,7 +12,7 @@
 local modName = g_currentModName or "FS25_Almanach"
 
 Almanach = {}
-Almanach.VERSION  = "1.3.3.0"
+Almanach.VERSION  = "1.3.4.0"
 Almanach.SCHEMA   = 2
 Almanach.dir      = nil
 Almanach.seq      = 0
@@ -1459,6 +1459,46 @@ local function husbandryLevel(p, ftName)
     return { level = round(call(p, "getHusbandryFillLevel", ft.index) or 0), capacity = round(cap) }
 end
 
+-- Engine flow of a husbandry input: litres per game hour as the husbandry itself drains its stock (food: getFoodLitersPerHour,
+-- water: spec_husbandryWater.litersPerHour). The engine multiplies it by environment.timeAdjustment each hour, so the
+-- real drain per game day is perHour * 24 * timeAdjustment (fallback 1 / daysPerPeriod). Returns perHour, perDay (nil when unknown).
+local function husbandryFlow(p, getter, specName, field)
+    local perHour = getter and num(call(p, getter)) or nil
+    if perHour == nil then
+        local spec = p[specName]
+        if type(spec) == "table" then perHour = num(spec[field or "litersPerHour"]) end
+    end
+    if perHour == nil then return nil, nil end
+    local env = g_currentMission and g_currentMission.environment
+    local adj = env and num(env.timeAdjustment)
+    if adj == nil or adj <= 0 then
+        local dpp = env and num(env.daysPerPeriod)
+        adj = (dpp ~= nil and dpp > 0) and (1 / dpp) or 1
+    end
+    return round(perHour, 2), round(perHour * 24 * adj, 0)
+end
+
+-- Feeding rules of an animal type (animalFoodSystem:getAnimalFood): how the engine splits the hourly flow between the food groups.
+-- PARALLEL = every group is eaten at the same time, each for `eatWeight` of the flow (weights normalised to 1); the percentage in the
+-- group's label (info row title) is its productionWeight, not its eatWeight. Order = pairs() order, the same as getFoodInfos.
+local function foodRules(typeIdx)
+    local sys = g_currentMission and g_currentMission.animalFoodSystem
+    if sys == nil or typeIdx == nil then return nil end
+    local af = call(sys, "getAnimalFood", typeIdx)
+    if type(af) ~= "table" or type(af.groups) ~= "table" then return nil end
+    local groups = arr()
+    for _, g in pairs(af.groups) do
+        if type(g) == "table" then
+            groups[#groups + 1] = { eatWeight = round(num(g.eatWeight), 4), productionWeight = round(num(g.productionWeight), 4) }
+        end
+    end
+    local ct = af.consumptionType
+    if type(ct) == "number" then
+        ct = (AnimalFoodSystem and enumName(AnimalFoodSystem.CONSUMPTION_TYPE, ct, "AnimalFoodConsumption")) or tostring(ct)
+    end
+    return { consumptionType = str(ct), groups = groups }
+end
+
 local function clusterEntry(c)
     local infos = {}
     call(c, "addInfos", infos)
@@ -1525,6 +1565,12 @@ function Almanach:collectHusbandries()
             end
 
             local gpf, pf = call(p, "getGlobalProductionFactor"), call(p, "getProductionFactor")
+            local foodPerHour, foodPerDay = husbandryFlow(p, "getFoodLitersPerHour", "spec_husbandryFood")
+            local waterPerHour, waterPerDay = husbandryFlow(p, nil, "spec_husbandryWater")
+            -- straw eaten, manure made from it and slurry: the manure and slurry flows are the MAXIMUM (the engine multiplies them by the feeding factor)
+            local strawPerHour, strawPerDay = husbandryFlow(p, nil, "spec_husbandryStraw", "inputLitersPerHour")
+            local manurePerHour, manurePerDay = husbandryFlow(p, nil, "spec_husbandryStraw", "outputLitersPerHour")
+            local slurryPerHour, slurryPerDay = husbandryFlow(p, nil, "spec_husbandryLiquidManure")
             local hx, hz
             if p.rootNode ~= nil then
                 local okp, px, _, pz = pcall(getWorldTranslation, p.rootNode)
@@ -1542,6 +1588,13 @@ function Almanach:collectHusbandries()
                 foodTotal = num(call(p, "getTotalFood")),
                 foodCapacity = num(call(p, "getFoodCapacity")),
                 food = infoRows(call(p, "getFoodInfos")),
+                -- consumption flow (litres per game day, engine value) + raw engine litres per hour (to cross-check)
+                foodPerDay = foodPerDay, foodPerHour = foodPerHour,
+                foodRules = foodRules(typeIdx),
+                waterPerDay = waterPerDay, waterPerHour = waterPerHour,
+                strawPerDay = strawPerDay, strawPerHour = strawPerHour,
+                manurePerDay = manurePerDay, manurePerHour = manurePerHour,
+                slurryPerDay = slurryPerDay, slurryPerHour = slurryPerHour,
                 conditions = infoRows(call(p, "getConditionInfos")),
                 water = husbandryLevel(p, "WATER"),
                 straw = husbandryLevel(p, "STRAW"),

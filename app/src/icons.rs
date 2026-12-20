@@ -17,6 +17,7 @@ pub const CLOUD_SUN: &str = "\u{e216}";
 pub const CLOUD: &str = "\u{e088}";
 pub const RAIN: &str = "\u{e08e}";
 pub const SNOW: &str = "\u{e165}";
+pub const HAIL: &str = "\u{e08b}";
 pub const FOG: &str = "\u{e214}";
 pub const CHEV_UP: &str = "\u{e070}";
 pub const CHEV_DOWN: &str = "\u{e06d}";
