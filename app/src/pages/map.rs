@@ -336,7 +336,7 @@ fn info_from(v: &Value, owned: bool, engine: &HashMap<String, [f32; 3]>) -> Fiel
         gmax: f(v, "maxHarvestState").max(1.0),
         ready: b(v, "harvestReady"),
         withered: b(v, "withered"),
-        cut: b(v, "cut"),
+        cut: fields::past_harvest(v),
         ground: s(v, "groundType").to_string(),
         engine_color: engine.get(s(v, "crop")).copied(),
         soil: v.get("soil").map(|so| SoilInfo {

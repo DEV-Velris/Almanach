@@ -206,6 +206,9 @@ local pfEnv = { g_precisionFarming = {
   soilMap = { getTypeIndexAtWorldPos=function(s,x,z) return 2 end } } }
 pfEnv.g_precisionFarming.coverMap = { getFarmlandSampleState = function(s, id) return id == 1 and 0.75 or 0 end }
 pfEnv.g_precisionFarming.yieldMap = { bitVectorMap = 8 }
+pfEnv.g_precisionFarming.farmlandStatistics = { statisticsByFarmland = { [1] = {
+  periodCounter = { usedFuel = 96.456, yield = 31200, usedSeeds = 330, label = "x" },
+  totalCounter = { usedFuel = 455, yield = 148600, subsidies = 2400 } } } }
 pfEnv.g_precisionFarming.seedRateMap = { bitVectorMap = 9, getSeedRateAtWorldPosition = function(s, x, z) return 2 end }
 function getBitVectorMapPoint(id, x, z, ch, n) return id end
 g_currentMission_terrainSize = 2048
@@ -420,6 +423,7 @@ if not missing:
     check("prefill: one-shot sections left for later", PRE["catalog"] is None and PRE["probe"] is None)
     check("prefill: PF sampled read during loading", PRE["fields"] is not None and PRE["fields"]["data"][0]["pf"].get("sampled") == 0.75)
     check("pfsampled: no read while no menu is open", PF_NO_READ_CLOSED is True)
+    check("fields: PF farmland counters (period + total), non numeric ignored", fl[0].get("pfStats") == {"period": {"usedFuel": 96.46, "yield": 31200, "usedSeeds": 330}, "total": {"usedFuel": 455, "yield": 148600, "subsidies": 2400}})
     check("fields: PF nitrogen/pH/soil per field + yield / seeding rate", fl[0]["pf"] == {"nitrogen": 100.0, "ph": 6.4, "soilType": 2, "sampled": 0.75, "yield": 67.5, "yieldShare": 1, "seedRate": 2})
     ru = J["rules"]["data"]
     check("rules: engine limits", ru["limits"]["SPRAY_LEVEL"] == 3 and ru["limits"]["LIME_LEVEL"] == 2 and ru["limits"]["STONE_LEVEL"] == 3)

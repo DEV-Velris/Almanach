@@ -12,7 +12,7 @@
 local modName = g_currentModName or "FS25_Almanach"
 
 Almanach = {}
-Almanach.VERSION  = "1.3.4.0"
+Almanach.VERSION  = "1.3.5.0"
 Almanach.SCHEMA   = 2
 Almanach.dir      = nil
 Almanach.seq      = 0
@@ -1776,6 +1776,36 @@ local function pfSeedRate(pf, x, z)
     return v
 end
 
+-- Precision Farming per-farmland counters (the game's own "statistics" page of PF): farmlandStatistics holds one statistic
+-- object per farmland with two counter tables, periodCounter (current period) and totalCounter (since the start).
+-- Names seen in game: usedFuel, usedLime, usedMineralFertilizer, usedManure, usedSeeds, usedHerbicide, yield, yieldWeight,
+-- yieldBestPrice, subsidies, soilSampleCosts. Every numeric counter is exported as is (units are the engine's, the app labels them);
+-- the farmland is looked up in statisticsByFarmland first, then in statistics.
+local function pfCounter(c)
+    if type(c) ~= "table" then return nil end
+    local out, n = {}, 0
+    for k, v in pairs(c) do
+        local x = num(v)
+        if type(k) == "string" and x ~= nil and n < 40 then out[k] = round(x, 2); n = n + 1 end
+    end
+    if next(out) == nil then return nil end
+    return out
+end
+
+local function pfFarmlandStats(pf, farmlandId)
+    local fst = pf and pf.farmlandStatistics
+    if type(fst) ~= "table" then return nil end
+    local st
+    for _, key in ipairs({ "statisticsByFarmland", "statistics" }) do
+        local t = fst[key]
+        if type(t) == "table" and type(t[farmlandId]) == "table" then st = t[farmlandId]; break end
+    end
+    if st == nil then return nil end
+    local period, total = pfCounter(st.periodCounter), pfCounter(st.totalCounter)
+    if period == nil and total == nil then return nil end
+    return { period = period, total = total }
+end
+
 Almanach.pfSampled  = {}   -- farmlandId -> share (0..1) of the farmland analysed (PF)
 Almanach.pfSampledT = {}   -- farmlandId -> time (s) of the last refresh
 
@@ -1950,6 +1980,10 @@ function Almanach:collectFields()
                         }
                     end
                 end
+            end
+            if pf ~= nil then
+                local okS, stats = pcall(pfFarmlandStats, pf, fl.id)
+                if okS and stats ~= nil then entry.pfStats = stats end
             end
             result[#result + 1] = entry
         end
