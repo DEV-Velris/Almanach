@@ -69,6 +69,8 @@ pub enum St {
     Lime,
     Unanalysed,
     Growing,
+    /// récolté : chaumes (le mod exporte `cut`), le stade de croissance dépasse alors le maximum (11 / 8)
+    Harvested,
     Empty,
     Pasture,
 }
@@ -97,6 +99,7 @@ pub struct Row<'a> {
     pub ready: bool,
     pub withered: bool,
     pub empty: bool,
+    pub cut: bool,
     pub pasture: bool,
     pub forced: bool,
     pub wd: Weeds,
@@ -161,6 +164,15 @@ fn spray_name(lang: Lang, ty: &str) -> String {
     }
 }
 
+/// Le champ est après la récolte : chaumes (`cut` du mod) OU un état de croissance au-dessus du dernier état récoltable. Le jeu a
+/// plusieurs états de ce genre (coupé, broyé, andain roulé : blé à 10 et 11 pour 8 stades, luzerne à 7 pour 4) et le mod ne reconnaît
+/// que `getIsCut` ; la règle sur les états marche aussi avec un mod plus ancien. « Prêt » et « Flétri » passent avant dans `classify`
+/// (un état flétri est lui aussi au-dessus du maximum).
+pub fn past_harvest(v: &Value) -> bool {
+    let max_harvest = f(v, "maxHarvestState");
+    b(v, "cut") || (max_harvest > 0.0 && f(v, "growthState") > max_harvest)
+}
+
 pub fn build_rows<'a>(snap: &'a Snapshot, ignored: &[String], settings: &Settings) -> Vec<Row<'a>> {
     let husb = list(snap.data("husbandries"));
     list(snap.data("fields"))
@@ -183,6 +195,7 @@ pub fn build_rows<'a>(snap: &'a Snapshot, ignored: &[String], settings: &Setting
                 ready: b(v, "harvestReady"),
                 withered: b(v, "withered"),
                 empty: crop_key.is_empty(),
+                cut: past_harvest(v),
                 pasture,
                 forced,
                 wd: weeds(v),
@@ -208,6 +221,8 @@ pub fn classify(r: &Row, settings: &Settings) -> St {
         St::Withered
     } else if r.empty {
         St::Empty
+    } else if r.cut {
+        St::Harvested
     } else if rules.weeds_hit(&r.wd) {
         St::Weeds
     } else if let Some(pf) = &r.pf {
@@ -233,6 +248,7 @@ pub fn state_style(lang: Lang, st: St) -> (&'static str, Color32) {
         St::Ready => (if fr { "Prêt" } else { "Ready" }, pal().green),
         St::Withered => (if fr { "Flétri" } else { "Withered" }, pal().red),
         St::Empty => (if fr { "Vide" } else { "Empty" }, pal().muted),
+        St::Harvested => (if fr { "Récolté" } else { "Harvested" }, pal().muted),
         St::Weeds => (if fr { "Désherber" } else { "Weed" }, pal().orange),
         St::LowPh => (if fr { "pH bas" } else { "Low pH" }, pal().orange),
         St::Lime => (if fr { "Chauler" } else { "Lime" }, pal().orange),
@@ -283,7 +299,7 @@ fn sort_value(r: &Row, col: Col) -> (String, f64) {
         Col::Id => (String::new(), r.id.parse::<f64>().unwrap_or(0.0)),
         Col::Area => (String::new(), r.area),
         Col::Crop => (r.crop.to_lowercase(), 0.0),
-        Col::Growth => (String::new(), if r.empty { -1.0 } else { r.gs / r.gmax }),
+        Col::Growth => (String::new(), if r.empty || r.cut { -1.0 } else { r.gs / r.gmax }),
         Col::Lime => (String::new(), r.lime),
         Col::Spray => (String::new(), r.spray),
         Col::Nitrogen => (String::new(), r.pf.as_ref().filter(|p| p.analysed()).map(|p| p.nitrogen).unwrap_or(-1.0)),
@@ -297,8 +313,8 @@ fn sort_value(r: &Row, col: Col) -> (String, f64) {
 fn matches(r: &Row, f: Filter, rules: &crate::settings::Rules) -> bool {
     match f {
         Filter::All => true,
-        Filter::Growing => !r.empty && !r.pasture,
-        Filter::Empty => r.empty && !r.pasture,
+        Filter::Growing => !r.empty && !r.cut && !r.pasture,
+        Filter::Empty => (r.empty || r.cut) && !r.pasture,
         Filter::Ready => r.state == St::Ready,
         Filter::Pasture => r.pasture,
         Filter::NeedLime => r.state == St::Lime || (r.pf.is_none() && !r.pasture && r.lime < LIME_LOW),
@@ -365,10 +381,115 @@ fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>, color: Color32) {
     });
 }
 
+/// Mise en forme d'un compteur de Precision Farming.
+#[derive(Clone, Copy)]
+enum StatFmt {
+    /// tonnes (le jeu donne déjà le poids en tonnes)
+    Tonnes,
+    /// litres, quelle que soit la matière
+    Liters,
+    /// quantité d'une matière connue : litres ou tonnes selon le réglage d'unités
+    Qty(&'static str),
+    Money,
+}
+
+/// (clé du compteur, libellé FR, libellé EN, format). Unités vérifiées sur un export réel (Le Mechet) : le rendement est en litres
+/// et `yieldWeight` en tonnes (rapport 0,00078 pour le blé, 0,0003 pour l'herbe) ; les frais sont en euros (24 analyses = 4 200 €).
+const PF_STAT_ROWS: &[(&str, &str, &str, StatFmt)] = &[
+    ("yieldWeight", "Récolte", "Harvest", StatFmt::Tonnes),
+    ("usedSeeds", "Semences", "Seeds", StatFmt::Liters),
+    ("usedMineralFertilizer", "Engrais minéral", "Mineral fertilizer", StatFmt::Qty("FERTILIZER")),
+    ("usedLiquidFertilizer", "Engrais liquide", "Liquid fertilizer", StatFmt::Liters),
+    ("usedManure", "Fumier", "Manure", StatFmt::Qty("MANURE")),
+    ("usedLiquidManure", "Lisier", "Slurry", StatFmt::Liters),
+    ("usedLime", "Chaux", "Lime", StatFmt::Qty("LIME")),
+    ("usedHerbicide", "Herbicide", "Herbicide", StatFmt::Liters),
+    ("usedFuel", "Carburant", "Fuel", StatFmt::Liters),
+    ("vehicleCosts", "Frais des véhicules", "Vehicle costs", StatFmt::Money),
+    ("helperCosts", "Frais des ouvriers", "Helper costs", StatFmt::Money),
+    ("subsidies", "Subventions", "Subsidies", StatFmt::Money),
+    ("soilSampleCosts", "Analyses de sol", "Soil samples", StatFmt::Money),
+];
+
+/// Lignes toujours affichées, même à zéro ; les autres disparaissent quand les deux compteurs sont à zéro.
+const PF_STAT_ALWAYS: &[&str] = &["yieldWeight", "usedFuel"];
+
+fn stat_text(lang: Lang, units: &crate::units::Units, fmt: StatFmt, v: f64) -> String {
+    if v.abs() < 0.005 {
+        return "—".into();
+    }
+    match fmt {
+        StatFmt::Tonnes => crate::units::fmt_tonnes(lang, v),
+        StatFmt::Liters => units.liters(lang, v),
+        StatFmt::Qty(fill) => units.qty(lang, fill, v),
+        StatFmt::Money => format!("{} €", fmt_int(lang, v)),
+    }
+}
+
+/// Une ligne à trois colonnes dans la fiche : libellé à gauche, deux valeurs alignées à droite de leur colonne. Texte posé à la main
+/// (pas de mise en page imbriquée, qui laissait les valeurs flotter) ; pas un tableau de page : ni survol ni clic.
+fn stat_cells(ui: &mut egui::Ui, w: [f32; 3], size: f32, label: (&str, Color32), a: (String, Color32), b: (String, Color32)) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
+    let font = egui::FontId::proportional(size);
+    let cy = rect.center().y;
+    let mut put = |text: &str, color: Color32, x: f32, right: bool| {
+        let g = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
+        let x = if right { x - g.size().x } else { x };
+        ui.painter().galley(egui::pos2(x, cy - g.size().y / 2.0), g, color);
+    };
+    put(label.0, label.1, rect.left(), false);
+    put(&a.0, a.1, rect.left() + w[0] + w[1], true);
+    put(&b.0, b.1, rect.left() + w[0] + w[1] + w[2], true);
+}
+
+/// Carte « Statistiques Precision Farming » de la fiche du champ : les compteurs que PF tient pour la parcelle (mod >= 1.3.5.0).
+fn pf_stats_card(ui: &mut egui::Ui, lang: Lang, units: &crate::units::Units, stats: &Value) {
+    let fr = lang == Lang::Fr;
+    let period = stats.get("period").unwrap_or(&Value::Null);
+    let total = stats.get("total").unwrap_or(&Value::Null);
+    if !period.is_object() && !total.is_object() {
+        return;
+    }
+    ui.add_space(10.0);
+    ui.separator();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(if fr { "Statistiques Precision Farming" } else { "Precision Farming statistics" }).strong());
+        help(ui, if fr {
+            "Les compteurs que Precision Farming tient pour cette parcelle : la période en cours et le total depuis le début de la partie. Quantités en litres (ou en tonnes si vous avez choisi les tonnes), frais en euros."
+        } else {
+            "The counters Precision Farming keeps for this parcel: the current period and the total since the start of the game. Quantities in litres (or tonnes if you chose tonnes), costs in euros."
+        });
+    });
+    ui.add_space(2.0);
+    let full = ui.available_width();
+    let w = [full * 0.38, full * 0.31, full * 0.31];
+    let (faint, muted_c, text_c) = (pal().faint, pal().muted, pal().text);
+    stat_cells(ui, w, 11.0, ("", muted_c), (if fr { "Période en cours" } else { "Current period" }.to_string(), muted_c), (if fr { "Depuis le début" } else { "Since the start" }.to_string(), muted_c));
+    for (key, lfr, len, fmt) in PF_STAT_ROWS {
+        let (p, t) = (f(period, key), f(total, key));
+        if p.abs() < 0.005 && t.abs() < 0.005 && !PF_STAT_ALWAYS.contains(key) {
+            continue;
+        }
+        let mut b = stat_text(lang, units, *fmt, t);
+        if *key == "soilSampleCosts" {
+            let n = f(total, "numSoilSamples");
+            if n >= 1.0 {
+                b = format!("{} · {}", fmt_int(lang, n), b);
+            }
+        }
+        let col = |txt: &str| if txt.starts_with('—') { faint } else { text_c };
+        let pt = stat_text(lang, units, *fmt, p);
+        let (cp, cb) = (col(&pt), col(&b));
+        stat_cells(ui, w, 12.0, (if fr { *lfr } else { *len }, muted_c), (pt, cp), (b, cb));
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut FieldsState) -> FieldsAction {
     let fr = lang == Lang::Fr;
     let mut act = FieldsAction::default();
     let rows = build_rows(snap, &hist.ignored, settings);
+    let units = crate::units::Units::new(snap, settings);
     let pf_mode = rows.iter().any(|r| r.pf.is_some());
     let rules = &settings.rules;
     let rules_json = snap.data("rules");
@@ -377,8 +498,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
 
     // --- KPI ---
     let total = rows.len();
-    let growing = rows.iter().filter(|r| !r.empty && !r.pasture).count();
-    let empty = rows.iter().filter(|r| r.empty && !r.pasture).count();
+    let growing = rows.iter().filter(|r| !r.empty && !r.cut && !r.pasture).count();
+    let empty = rows.iter().filter(|r| (r.empty || r.cut) && !r.pasture).count();
     let pastures = rows.iter().filter(|r| r.pasture).count();
     let ready = rows.iter().filter(|r| r.state == St::Ready).count();
     let weeds_n = rows.iter().filter(|r| !r.pasture && rules.weeds_hit(&r.wd)).count();
@@ -490,8 +611,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         Col::Growth => {
                             if r.empty {
                                 ui.label(muted("—"));
+                            } else if r.cut {
+                                ui.label(muted(if fr { "récolté" } else { "harvested" }));
                             } else {
-                                bar(ui, (r.gs / r.gmax) as f32, if r.ready { pal().green } else if r.pasture { pal().blue } else { pal().accent }, 54.0);
+                                bar(ui, (r.gs / r.gmax).min(1.0) as f32, if r.ready { pal().green } else if r.pasture { pal().blue } else { pal().accent }, 54.0);
                                 ui.label(muted(format!("{}/{}", r.gs as i64, r.gmax as i64)));
                             }
                         }
@@ -570,12 +693,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, r.state));
                 });
                 ui.add_space(6.0);
-                if !r.empty {
+                if r.cut && !r.empty {
+                    kv(ui, if fr { "Croissance" } else { "Growth" }, if fr { "récolté (chaumes)" } else { "harvested (stubble)" }, pal().muted);
+                } else if !r.empty {
                     ui.horizontal(|ui| {
                         ui.label(muted(if fr { "Croissance" } else { "Growth" }));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} {} / {}", if fr { "stade" } else { "stage" }, r.gs as i64, r.gmax as i64)).size(12.0).strong()));
                     });
-                    bar(ui, (r.gs / r.gmax) as f32, if r.ready { pal().green } else { pal().accent }, ui.available_width());
+                    bar(ui, (r.gs / r.gmax).min(1.0) as f32, if r.ready { pal().green } else { pal().accent }, ui.available_width());
                     ui.add_space(4.0);
                 }
                 kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha ({} {} ha)", fmt_dec(lang, r.area, 2), if fr { "champ" } else { "field" }, fmt_dec(lang, f(r.v, "fieldAreaHa"), 2)), pal().text);
@@ -627,6 +752,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 }
                 kv(ui, if fr { "Pierres (niveau moyen)" } else { "Stones (average level)" }, format!("{} / 3", fmt_dec(lang, f(soil, "stone"), 1)), pal().text);
                 kv(ui, if fr { "Points de mesure" } else { "Sample points" }, fmt_int(lang, f(r.v, "samples")), pal().muted);
+                if let Some(stats) = r.v.get("pfStats") {
+                    pf_stats_card(ui, lang, &units, stats);
+                }
                 ui.add_space(10.0);
                 if r.forced {
                     if button(ui, if fr { "Ne plus traiter comme pâturage" } else { "Stop treating as pasture" }).clicked() {
@@ -646,6 +774,17 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pf_stat_formats() {
+        let u = crate::units::Units::new(&Snapshot::default(), &Settings::default());
+        assert_eq!(stat_text(Lang::Fr, &u, StatFmt::Money, 4200.0), "4 200 €");
+        assert_eq!(stat_text(Lang::Fr, &u, StatFmt::Liters, 872.5), "873 L");
+        assert_eq!(stat_text(Lang::Fr, &u, StatFmt::Tonnes, 398.03), "398,0 t");
+        // zéro = tiret (pas « 0 L »), y compris pour une quantité à fine échelle
+        assert_eq!(stat_text(Lang::En, &u, StatFmt::Liters, 0.0), "—");
+        assert_eq!(stat_text(Lang::En, &u, StatFmt::Qty("LIME"), 0.001), "—");
+    }
 
     #[test]
     fn nitrogen_targets_from_pf_xml() {
@@ -673,6 +812,39 @@ mod tests {
         assert!(!matches(&rows[1], Filter::Growing, &settings.rules));
         // champ 3 : herbes flétries après herbicide (états 7-9) -> pas « à désherber »
         assert!(!matches(&rows[2], Filter::Weeds, &settings.rules) && rows[2].wd.treated == 1.0);
+    }
+
+    #[test]
+    fn harvested_field_is_not_growing() {
+        // champ 23 de l'export réel après la récolte : stade 11 sur un maximum de 8, `cut` vrai
+        let snap: Shared = std::sync::Arc::new(std::sync::RwLock::new(Snapshot::default()));
+        let json = serde_json::json!({"seq":1,"data":[
+            {"id":"23","areaHa":2.0,"crop":"WHEAT","cropTitle":"Blé","growthState":11,"maxState":8,"maxHarvestState":8,"cut":true,"harvestReady":false,"soil":{"weed":0.0,"lime":2.0},"x":0.0,"z":0.0}]});
+        snap.write().unwrap().sections.insert("fields".into(), std::sync::Arc::new(crate::data::parse_section(&json.to_string(), std::time::SystemTime::now()).unwrap()));
+        let g = snap.read().unwrap();
+        let settings = Settings::default();
+        let rows = build_rows(&g, &[], &settings);
+        assert_eq!(rows[0].state, St::Harvested);
+        assert!(!matches(&rows[0], Filter::Growing, &settings.rules) && matches(&rows[0], Filter::Empty, &settings.rules));
+    }
+
+    #[test]
+    fn post_harvest_states_above_the_harvest_range() {
+        // export réel du 21 déc. : blé au stade 10 (8 stades, flétri 9, coupé 11) et luzerne au stade 7 (4 stades), `cut` faux
+        let v = |gs: u32, max: u32, cut: bool| serde_json::json!({"growthState": gs, "maxHarvestState": max, "cut": cut});
+        assert!(past_harvest(&v(10, 8, false)) && past_harvest(&v(7, 4, false)) && past_harvest(&v(11, 8, true)));
+        // en pousse, prêt (= dans la plage), ou maximum inconnu : pas « récolté »
+        assert!(!past_harvest(&v(6, 8, false)) && !past_harvest(&v(8, 8, false)) && !past_harvest(&v(4, 4, false)) && !past_harvest(&v(5, 0, false)));
+        // le blé au stade 9 (flétri) reste « Flétri » : `classify` teste `withered` avant `cut`
+        let snap: Shared = std::sync::Arc::new(std::sync::RwLock::new(Snapshot::default()));
+        let json = serde_json::json!({"seq":1,"data":[
+            {"id":"6","areaHa":2.0,"crop":"WHEAT","cropTitle":"Blé","growthState":10,"maxState":8,"maxHarvestState":8,"cut":false,"harvestReady":false,"soil":{"weed":0.0,"lime":2.0},"x":0.0,"z":0.0},
+            {"id":"110","areaHa":1.0,"crop":"ALFALFA","cropTitle":"Luzerne","growthState":7,"maxState":4,"maxHarvestState":4,"cut":false,"harvestReady":false,"soil":{"weed":0.0,"lime":2.0},"x":0.0,"z":0.0},
+            {"id":"7","areaHa":2.0,"crop":"WHEAT","cropTitle":"Blé","growthState":9,"maxState":8,"maxHarvestState":8,"cut":false,"withered":true,"harvestReady":false,"soil":{"weed":0.0,"lime":2.0},"x":0.0,"z":0.0}]});
+        snap.write().unwrap().sections.insert("fields".into(), std::sync::Arc::new(crate::data::parse_section(&json.to_string(), std::time::SystemTime::now()).unwrap()));
+        let g = snap.read().unwrap();
+        let rows = build_rows(&g, &[], &Settings::default());
+        assert_eq!((rows[0].state, rows[1].state, rows[2].state), (St::Harvested, St::Harvested, St::Withered));
     }
 
     #[test]

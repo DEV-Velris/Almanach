@@ -94,6 +94,8 @@ pub fn describe(lang: Lang, e: Estimate) -> String {
         }
     };
     match e {
+        // déjà vide : « vide » tout court (« tient vide » n'a pas de sens, ni « tient au plus vide »)
+        Estimate::Observed(d) | Estimate::AtMost(d) if d < 0.05 => span(d),
         Estimate::Observed(d) => format!("{} {}", if fr { "tient" } else { "lasts" }, span(d)),
         Estimate::AtMost(d) => format!("{} {} ({})", if fr { "tient au plus" } else { "lasts at most" }, span(d), if fr { "plein régime" } else { "full speed" }),
         Estimate::Steady => if fr { "consommation nulle observée".to_string() } else { "no consumption observed".to_string() },
@@ -305,7 +307,9 @@ mod tests {
         assert_eq!(describe(Lang::Fr, Estimate::Observed(0.25)), "tient ≈ 6 h");
         assert_eq!(describe(Lang::En, Estimate::Observed(150.0)), "lasts > 100 d");
         assert_eq!(describe(Lang::Fr, Estimate::AtMost(3.0)), "tient au plus ≈ 3 j (plein régime)");
-        assert_eq!(describe(Lang::Fr, Estimate::Observed(0.0)), "tient vide");
+        assert_eq!(describe(Lang::Fr, Estimate::Observed(0.0)), "vide");
+        assert_eq!(describe(Lang::En, Estimate::Observed(0.0)), "empty");
+        assert_eq!(describe(Lang::Fr, Estimate::AtMost(0.0)), "vide");
     }
 
     #[test]

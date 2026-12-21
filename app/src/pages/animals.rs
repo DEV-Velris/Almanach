@@ -72,6 +72,31 @@ pub fn type_label(lang: Lang, ty: &str, plural: bool) -> &'static str {
     }
 }
 
+/// Espèces présentes dans un bâtiment. Le jeu range les chèvres dans le type « SHEEP » (une bergerie accueille les deux) : pour ce type
+/// on lit la race de chaque groupe (`GOAT` = chèvre, le reste = mouton). Chèvres avant moutons ; autre type : l'espèce du bâtiment.
+pub fn species<'a>(h: &'a Value) -> Vec<&'a str> {
+    let ty = s(h, "animalType");
+    if ty != "SHEEP" {
+        return vec![ty];
+    }
+    let clusters = arr(h, "clusters");
+    let goats = clusters.iter().any(|c| s(c, "subType").starts_with("GOAT"));
+    let sheep = clusters.is_empty() || clusters.iter().any(|c| !s(c, "subType").starts_with("GOAT"));
+    let mut out = Vec::new();
+    if goats {
+        out.push("GOAT");
+    }
+    if sheep {
+        out.push("SHEEP");
+    }
+    out
+}
+
+/// « Moutons », « Chèvres » ou « Chèvres · Moutons » (les deux dans le même enclos).
+pub fn building_label(lang: Lang, h: &Value) -> String {
+    species(h).iter().map(|t| type_label(lang, t, true)).collect::<Vec<_>>().join(" · ")
+}
+
 /// Races et robes : (clé du jeu, français, anglais). Le jeu fournit ces noms en anglais seulement, on les traduit ici.
 const BREEDS: &[(&str, &str, &str)] = &[
     ("COW_HOLSTEIN", "Holstein", "Holstein"),
@@ -226,18 +251,18 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     if chip(ui, st.filter.is_none(), &format!("{} {}", if fr { "Tous" } else { "All" }, all.len())).clicked() {
                         st.filter = None;
                     }
-                    let mut types: Vec<&str> = all.iter().map(|h| s(h, "animalType")).collect();
+                    let mut types: Vec<&str> = all.iter().flat_map(|h| species(h)).collect();
                     types.sort();
                     types.dedup();
                     for ty in types {
-                        let n = all.iter().filter(|h| s(h, "animalType") == ty).count();
+                        let n = all.iter().filter(|h| species(h).contains(&ty)).count();
                         if chip(ui, st.filter.as_deref() == Some(ty), &format!("{} {}", type_label(lang, ty, true), n)).clicked() {
                             st.filter = Some(ty.to_string());
                         }
                     }
                 });
                 ui.add_space(8.0);
-                let mut shown: Vec<&Value> = all.iter().copied().filter(|h| st.filter.as_deref().map(|t| s(h, "animalType") == t).unwrap_or(true)).collect();
+                let mut shown: Vec<&Value> = all.iter().copied().filter(|h| st.filter.as_deref().map(|t| species(h).contains(&t)).unwrap_or(true)).collect();
                 shown.sort_by(|a, b| {
                     let o = sort_cmp(a, b, st.sort);
                     if st.asc { o } else { o.reverse() }
@@ -272,7 +297,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         0 => {
                             ui.vertical(|ui| {
                                 ui.add(egui::Label::new(RichText::new(s(h, "name")).size(12.5).strong().color(if is_muted(hist, id) { pal().muted } else { pal().text })).truncate());
-                                ui.label(muted(format!("{}{}", type_label(lang, s(h, "animalType"), true), if is_muted(hist, id) { if fr { " · non surveillé" } else { " · not monitored" } } else { "" })));
+                                ui.label(muted(format!("{}{}", building_label(lang, h), if is_muted(hist, id) { if fr { " · non surveillé" } else { " · not monitored" } } else { "" })));
                             });
                         }
                         1 => {
@@ -320,7 +345,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 };
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(s(h, "name")).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, type_label(lang, s(h, "animalType"), true), pal().accent));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, &building_label(lang, h), pal().accent));
                 });
                 let muted_now = is_muted(hist, s(h, "id"));
                 if button(ui, if muted_now { if fr { "Surveiller à nouveau ce bâtiment" } else { "Monitor this building again" } } else if fr { "Ne plus surveiller (alertes, bandeaux)" } else { "Stop monitoring (alerts, banners)" }).clicked() {
@@ -433,6 +458,18 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sheep_pen_shows_its_real_species() {
+        let h = |subs: &[&str]| json!({"animalType": "SHEEP", "clusters": subs.iter().map(|x| json!({"subType": x})).collect::<Vec<_>>()});
+        assert_eq!(building_label(Lang::Fr, &h(&["GOAT", "GOAT"])), "Chèvres");
+        assert_eq!(building_label(Lang::Fr, &h(&["SHEEP_SWISS_MOUNTAIN"])), "Moutons");
+        assert_eq!(building_label(Lang::Fr, &h(&["SHEEP_LANDRACE", "GOAT"])), "Chèvres · Moutons");
+        assert_eq!(building_label(Lang::En, &h(&["GOAT", "SHEEP_BLACK_WELSH"])), "Goats · Sheep");
+        assert_eq!(building_label(Lang::Fr, &json!({"animalType": "SHEEP"})), "Moutons");
+        assert_eq!(building_label(Lang::Fr, &json!({"animalType": "COW", "clusters": [{"subType": "GOAT"}]})), "Vaches");
+        assert_eq!(species(&h(&["GOAT"])), vec!["GOAT"]);
+    }
 
     #[test]
     fn labels_and_percentages() {
