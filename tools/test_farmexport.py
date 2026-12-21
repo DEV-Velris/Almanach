@@ -171,7 +171,29 @@ g_currentMission = {
   economyManager = { greatDemands = { { sellStation = station, fillTypeIndex = 3, demandMultiplier = 1.4, demandDuration = 12, isRunning = true, label = "x" } } },
   animalSystem = { getTypeByIndex = function(s,i) return {name="COW"} end, getSubTypeByIndex = function(s,i) return {name="COW_HOLSTEIN"} end },
 }
-g_missionManager = { getMissions = function() return { mission1 } end }
+-- field contracts: getFieldCompletion() behaves like AbstractFieldMission (lazy, initializeModifier only builds the partitions when
+-- a completionModifier exists, flag set for good, line 472 throws when the partitions are missing)
+local function fieldMission(id, withModifier, partitions)
+  local m = { farmId=1, status=1, getUniqueId=function() return id end, getMissionTypeName=function() return "harvestMission" end, getTitle=function() return id end,
+    getIsInProgress=function() return false end, getIsFinished=function() return false end, getReward=function() return 100 end, getReimbursement=function() return 0 end,
+    getVehicleCosts=function() return 0 end, getActualVehicleCosts=function() return 0 end, getTotalReward=function() return 100 end, getMinutesLeft=function() return 60 end,
+    field={ farmland={id=2} }, completionModifier = withModifier and {} or nil, completionPartitions = partitions, engineErrors = 0 }
+  m.getFieldCompletion = function(self)
+    if not self.isFieldCompletionInitialized then
+      if self.completionModifier ~= nil then self.completionPartitions = { { wasCalculated=false } } end
+      self.isFieldCompletionInitialized = true
+    end
+    local ok = pcall(function() local part = self.completionPartitions[1]; part.wasCalculated = true end)
+    if not ok then self.engineErrors = self.engineErrors + 1; error("AbstractFieldMission.lua:472: attempt to index nil with number") end
+    return 0.5
+  end
+  m.getCompletion = function(self) return self:getFieldCompletion() / 1 end
+  return m
+end
+missionNotStarted = fieldMission("m_idle", false, nil)
+missionStarted    = fieldMission("m_run", true, nil)
+missionRunning    = fieldMission("m_run2", true, { { wasCalculated=true } })
+g_missionManager = { getMissions = function() return { mission1, missionNotStarted, missionStarted, missionRunning } end }
 g_currentMission.fieldGroundSystem = { getMaxValue = function(s, v) return ({[1]=3,[2]=2,[3]=1,[4]=3})[v] end }
 FieldDensityMap = { SPRAY_LEVEL = 1, LIME_LEVEL = 2, PLOW_LEVEL = 3, STONE_LEVEL = 4, TOTAL = "x" }
 Platform = { gameplay = { useLimeCounter = true, usePlowCounter = true } }
@@ -423,7 +445,11 @@ if not missing:
     check("market: great demands exported raw (station, product, multiplier, duration, running; strings dropped)", len(gd) == 1 and gd[0]["station"] == "Moulin" and gd[0]["fillTypeIndex"] == 3 and gd[0]["demandMultiplier"] == 1.4 and gd[0]["demandDuration"] == 12 and gd[0]["isRunning"] is True and "label" not in gd[0] and m["greatDemandsListFound"] is True)
     check("market: seasonal factors", m["fillTypes"][0]["seasonFactors"][4] == 1.2 and m["priceMultiplier"] == 1.5)
     c = J["contracts"]["data"]
-    check("contracts", len(c) == 1 and c[0]["mine"] and c[0]["completion"] == 35 and c[0]["field"] == 1)
+    check("contracts", len(c) == 4 and c[0]["mine"] and c[0]["completion"] == 35 and c[0]["field"] == 1)
+    check("contracts: field contract never started is not touched (completion 0, engine state left uninitialised)",
+          c[1]["completion"] == 0 and lua.eval("missionNotStarted.engineErrors") == 0 and lua.eval("missionNotStarted.isFieldCompletionInitialized") is None)
+    check("contracts: started field contract (modifier present) still reports its completion",
+          c[2]["completion"] == 50 and c[3]["completion"] == 50 and lua.eval("missionStarted.engineErrors") == 0 and lua.eval("missionRunning.engineErrors") == 0)
     sh = J["fieldshapes"]["data"]
     check("fieldshapes: all fields with outline + map id", len(sh["fields"]) == 15 and sh["mapId"] == "FS25_Deutschland" and sh["fields"][0]["poly"] == [0, 0, 200, 0, 200, 400, 0, 400])
     of = J["otherfields"]["data"]

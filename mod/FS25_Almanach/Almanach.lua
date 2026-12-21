@@ -2053,6 +2053,17 @@ end
 -- Section: contracts (missions)
 -- ---------------------------------------------------------------------------
 
+-- Field contracts (AbstractFieldMission) compute their completion lazily: getFieldCompletion() calls initializeModifier(), which only
+-- builds `completionPartitions` when the contract already has a `completionModifier` (i.e. once it is started), and then sets
+-- isFieldCompletionInitialized = true for good. Calling getCompletion() on a contract that was never started therefore throws
+-- (AbstractFieldMission.lua:472, caught by our pcall) and leaves the contract half initialised: the game's own update then throws the
+-- same error every frame. So getCompletion() is only called when the engine can answer, otherwise the completion is reported as 0.
+local function completionIsSafe(m)
+    if type(m.getFieldCompletion) ~= "function" then return true end -- not a field contract: plain getCompletion()
+    if m.completionPartitions ~= nil then return true end            -- already initialised by the engine
+    return m.completionModifier ~= nil and m.isFieldCompletionInitialized ~= true -- the first call will build the partitions
+end
+
 function Almanach:collectContracts()
     local result = arr()
     local mm = g_missionManager
@@ -2080,7 +2091,7 @@ function Almanach:collectContracts()
             actualVehicleCosts = moneyOf(call(m, "getActualVehicleCosts")), -- 0 unless the vehicles were spawned
             spawnedVehicles = m.spawnedVehicles == true,
             totalReward = moneyOf(call(m, "getTotalReward")),
-            completion  = round((num(call(m, "getCompletion")) or 0) * 100, 1),
+            completion  = round((completionIsSafe(m) and num(call(m, "getCompletion")) or 0) * 100, 1),
             minutesLeft = moneyOf(call(m, "getMinutesLeft")),
             field       = fieldId,
         }
