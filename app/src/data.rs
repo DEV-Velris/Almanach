@@ -265,6 +265,23 @@ fn alert_source_read(snap: &Snapshot, kind: &str) -> bool {
     }
 }
 
+/// Une alerte absente des données n'est « réglée » que si on aurait pu la voir. Une récolte sur une parcelle qui n'est pas un
+/// champ (plantation) demande le catalogue, les parcelles et un relevé des plantations terminé : ils arrivent après les champs au
+/// chargement d'une partie.
+fn alert_can_resolve(snap: &Snapshot, key: &str) -> bool {
+    let (kind, id) = key.split_once(':').unwrap_or((key, ""));
+    if !alert_source_read(snap, kind) {
+        return false;
+    }
+    if kind != "harvest" || list(snap.data("fields")).iter().any(|v| s(v, "id") == id) {
+        return true;
+    }
+    let Some(farmland) = arr(snap.data("farmlands"), "farmlands").iter().find(|fl| (f(fl, "id") as i64).to_string() == id) else {
+        return false;
+    };
+    !b(farmland, "owned") || (snap.sections.contains_key("catalog") && b(snap.data("plantations"), "scanned"))
+}
+
 /// Met le journal en accord avec les alertes du moment (`now`) et renvoie (titre, détail) des notifications à envoyer (aucune si `notify`
 /// est vide). `active` : clé -> (ligne du journal, gravité). Une alerte qui s'aggrave est traitée comme une nouvelle alerte ; une alerte
 /// absente n'est retirée que si ses données ont été lues.
@@ -300,7 +317,7 @@ fn sync_alerts(
         }
     }
     let live: std::collections::HashSet<String> = now.iter().map(|a| a.key()).collect();
-    let gone: Vec<String> = active.keys().filter(|k| !live.contains(*k) && alert_source_read(snap, k.split(':').next().unwrap_or(""))).cloned().collect();
+    let gone: Vec<String> = active.keys().filter(|k| !live.contains(*k) && alert_can_resolve(snap, k)).cloned().collect();
     for k in gone {
         if let Some((row, _)) = active.remove(&k) {
             let _ = db.resolve_alert(row, hour);
@@ -820,6 +837,21 @@ mod tests {
     }
 
     /// Chargement partiel : une section pas encore lue n'efface pas ses alertes ; lue et sans problème, elle les efface.
+    #[test]
+    fn vine_alert_survives_a_game_load() {
+        let base = [("fields", serde_json::json!([{"id": "1"}])), ("husbandries", serde_json::json!([]))];
+        let lands = ("farmlands", serde_json::json!({"farmlands": [{"id": 246, "owned": true}, {"id": 250, "owned": false}]}));
+        let catalog = ("catalog", serde_json::json!({"fruitTypes": []}));
+        let scan = |done: bool| ("plantations", serde_json::json!({"scanned": done, "plantations": []}));
+        let with = |extra: &[(&str, Value)]| snap_of(&base.iter().chain(extra).cloned().collect::<Vec<_>>());
+        assert!(alert_can_resolve(&with(&[]), "harvest:1"), "un vrai champ : les champs suffisent");
+        assert!(!alert_can_resolve(&with(&[]), "harvest:246"));
+        assert!(!alert_can_resolve(&with(&[lands.clone(), scan(true)]), "harvest:246"), "sans catalogue");
+        assert!(!alert_can_resolve(&with(&[lands.clone(), catalog.clone(), scan(false)]), "harvest:246"), "relevé en cours");
+        assert!(alert_can_resolve(&with(&[lands.clone(), catalog, scan(true)]), "harvest:246"));
+        assert!(alert_can_resolve(&with(&[lands]), "harvest:250"), "parcelle vendue");
+    }
+
     #[test]
     fn partial_load_keeps_alerts_until_their_section_is_read() {
         use crate::alerts::Severity::Warn;

@@ -12,7 +12,7 @@
 local modName = g_currentModName or "FS25_Almanach"
 
 Almanach = {}
-Almanach.VERSION  = "1.3.6.0"
+Almanach.VERSION  = "1.3.6.1"
 Almanach.SCHEMA   = 2
 Almanach.dir      = nil
 Almanach.seq      = 0
@@ -52,7 +52,7 @@ Almanach.sections = {
     -- Runs at +30 s, then every 30 s for 10 minutes (the field density maps reach a joining client in batches, so the early reads are partial).
     { name = "mpdiag",      every = 30000, fn = "collectMpDiag", anyFarm = true, maxRuns = 20 },
     -- one-shot sections: written once, `every` ms after the mission started
-    { name = "catalog",     every = 8000,  fn = "collectCatalog", once = true },
+    { name = "catalog",     every = 8000,  fn = "collectCatalog", once = true, prefill = true }, -- also written at Start: the app needs it to name the plantation crops
     { name = "probe",       every = 20000, fn = "collectProbe",   once = true },
 }
 for i, s in ipairs(Almanach.sections) do
@@ -586,7 +586,8 @@ end
 --                  read the PF analysed share of every farmland (~115 ms each, ~3.5 s total). If PF or the farmlands are not ready
 --                  yet, nothing is kept and phase "start" retries.
 --  phase "start"   (Mission00.onStartMission: after the click on Start): first export of every regular section (cheap, ~60 ms)
---                  + PF reads that phase "loaded" could not do. One-shot sections (catalog, probe) keep their later schedule.
+--                  + PF reads that phase "loaded" could not do. The plantation grid is read to the end (capped, see
+--                  PLANT_PREFILL_BUDGET) and the catalogue written; probe keeps its later schedule.
 -- Errors are caught per section; the normal schedule continues afterwards.
 function Almanach.prefill(phase)
     if Almanach.dir == nil then return end
@@ -621,7 +622,7 @@ function Almanach.prefill(phase)
     Almanach.pfForceAll = not clientOnly
     local order = {}
     for _, s in ipairs(Almanach.sections) do if s.name == "pfsampled" then order[#order + 1] = s end end
-    for _, s in ipairs(Almanach.sections) do if s.name ~= "pfsampled" and not s.once then order[#order + 1] = s end end
+    for _, s in ipairs(Almanach.sections) do if s.name ~= "pfsampled" and (not s.once or s.prefill) then order[#order + 1] = s end end
     for _, s in ipairs(order) do
         local ok, err = pcall(Almanach.runSection, s)
         if not ok then print("[Almanach] prefill error in '" .. s.name .. "': " .. tostring(err)) end
@@ -629,6 +630,13 @@ function Almanach.prefill(phase)
     end
     Almanach.pfForceAll = false
     local t1 = Almanach.now()
+    -- what the Start freeze costs for the plantations and the catalogue, to be read in log.txt
+    local P = Almanach.plant
+    if P ~= nil and not P.none then
+        local tp, tc = Almanach.timing.plantations, Almanach.timing.catalog
+        print(string.format("[Almanach] prefill(start): plantations %s, %d cells followed, %.0f ms; catalog %.0f ms",
+            P.phase == "refresh" and "complete" or "INCOMPLETE (goes on in play)", #P.list, tp and tp.last or -1, tc and tc.last or -1))
+    end
     local parts = {}
     for name, tm in pairs(Almanach.timing) do parts[#parts + 1] = string.format("%s %.0f", name, tm.last) end
     table.sort(parts)
@@ -2396,6 +2404,7 @@ end
 -- time-boxed (4 ms in play, 150 ms during the Start prefill). When the grid is done only the known cells are re-read, and the grid is
 -- walked again every 10 minutes to find new plantings, grass cells included.
 Almanach.PLANT_STEP = 16
+Almanach.PLANT_PREFILL_BUDGET = 5 -- seconds: the whole grid at Start, hidden by the freeze
 local PLANT_OFFSETS = { { 0, 0 }, { -4, -4 }, { 4, 4 }, { -4, 4 }, { 4, -4 } }
 local PLANT_MAX_CELLS = 12000
 
@@ -2465,7 +2474,7 @@ function Almanach:collectPlantations()
     if P.none then return nil end
     local step = Almanach.PLANT_STEP
     local t0 = Almanach.now() or 0
-    local budget = Almanach.pfForceAll and 0.15 or 0.004
+    local budget = Almanach.pfForceAll and Almanach.PLANT_PREFILL_BUDGET or 0.004
     local function timeUp() local t = Almanach.now(); return t ~= nil and (t - t0) > budget end
     local total = P.n * P.n
     if P.phase == "grid" then
@@ -2507,6 +2516,9 @@ function Almanach:collectPlantations()
             if timeUp() then break end
         end
         if P.idx >= total then
+            if not Almanach.pfForceAll and not P.doneWritten then
+                print(string.format("[Almanach] plantations: grid complete in play, %d cells followed", #P.list))
+            end
             P.phase = "refresh"; P.cursor = 0; P.rescanAt = t0 + 600; P.dirty = true
         end
     else

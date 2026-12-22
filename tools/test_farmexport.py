@@ -333,7 +333,7 @@ lua.execute("Mission00.onStartMission(); g_gui.open = true")
 def _rd(n):
     try: return json.load(open(_dd + n + ".json"))
     except Exception as e: return None
-PRE = {n: _rd(n) for n in ("farm", "fields", "vehicles", "storage", "productions", "status", "catalog", "probe", "otherfields")}
+PRE = {n: _rd(n) for n in ("farm", "fields", "vehicles", "storage", "productions", "status", "catalog", "probe", "otherfields", "plantations")}
 lua.globals().bookings()
 lua.globals().runUpdates(30, 3000)   # enough for every section incl. one-shots (probe at 20 s)
 lua.globals().stop()
@@ -446,7 +446,8 @@ if not missing:
     check("prefill: sections written before the first update (menu closed)", all(PRE[n] is not None for n in ("farm", "fields", "vehicles", "storage", "productions", "status")))
     check("prefill(start): ALL other fields read in one pass (not 6 per 4 s)", PRE["otherfields"] is not None and len(PRE["otherfields"]["data"]) == 14)
     check("prefill(loaded): reads PF share only, writes no file", PHASE1_SAMPLED == 0.75 and PHASE1_FILES == [])
-    check("prefill: one-shot sections left for later", PRE["catalog"] is None and PRE["probe"] is None)
+    check("prefill: catalogue written at Start, probe left for later", PRE["catalog"] is not None and PRE["probe"] is None)
+    check("prefill(start): plantation grid read to the end", PRE["plantations"] is not None and PRE["plantations"]["data"]["scanned"] is True)
     check("prefill: PF sampled read during loading", PRE["fields"] is not None and PRE["fields"]["data"][0]["pf"].get("sampled") == 0.75)
     check("pfsampled: no read while no menu is open", PF_NO_READ_CLOSED is True)
     check("fields: PF farmland counters (period + total), non numeric ignored", fl[0].get("pfStats") == {"period": {"usedFuel": 96.46, "yield": 31200, "usedSeeds": 330}, "total": {"usedFuel": 455, "yield": 148600, "subsidies": 2400}})
