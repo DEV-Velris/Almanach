@@ -104,7 +104,7 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
             t.c = r.wd.treated;
             out.push(t);
         }
-        if !r.ready && !r.withered {
+        if !r.ready && !r.withered && !r.plantation {
             match &r.pf {
                 Some(pf) if pf.analysed() => {
                     if pf.ph > 0.0 && pf.ph < rules.ph_min {

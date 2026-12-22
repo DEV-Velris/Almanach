@@ -852,7 +852,8 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
 
     let contract_fields: HashSet<i64> = list(snap.data("contracts")).iter().filter(|c| b(c, "mine") && !b(c, "finished")).map(|c| f(c, "field") as i64).collect();
     if layers.fields && field_dots {
-        for r in fields::build_rows(snap, ignored, settings) {
+        // les plantations n'ont pas de position : elles sont dessinées par leur contour, pas par un rond
+        for r in fields::build_rows(snap, ignored, settings).into_iter().filter(|r| !r.plantation) {
             let info = infos.get(&(f(r.v, "farmlandId") as i64)).cloned().unwrap_or_default();
             let (_, color) = color_for(mode, &info);
             let ring = layers.contracts && r.id.parse::<i64>().map(|i| contract_fields.contains(&i)).unwrap_or(false);
@@ -1317,7 +1318,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     }
     // travail le plus urgent par champ (les travaux sont déjà triés par urgence)
     {
-        let farmland_of: HashMap<&str, i64> = list(snap.data("fields")).iter().map(|v| (s(v, "id"), f(v, "farmlandId") as i64)).collect();
+        let farmland_of: HashMap<&str, i64> = snap.fields().iter().map(|v| (s(v, "id"), f(v, "farmlandId") as i64)).collect();
         for t in crate::pages::todo::compute(snap, ignored, settings) {
             if let Some(i) = farmland_of.get(t.field.as_str()).and_then(|fid| infos.get_mut(fid)) {
                 if i.todo.is_none() {
@@ -1676,7 +1677,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         } else {
                             ui.label(muted(if fr { "État pas encore lu par le mod." } else { "State not read by the mod yet." }));
                         }
-                        if info.owned && !sh.plantation && primary_button(ui, if fr { "Ouvrir dans Champs" } else { "Open in Fields" }).clicked() {
+                        if info.owned && primary_button(ui, if fr { "Ouvrir dans Champs" } else { "Open in Fields" }).clicked() {
                             act.go = Some(("fields", sh.id.clone()));
                         }
                     } else {

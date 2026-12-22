@@ -39,6 +39,12 @@ impl Snapshot {
         self.sections.get(name).map(|s| &s.data).unwrap_or(&NULL)
     }
 
+    /// Tes champs, plus tes plantations (vignes, caféiers… : des parcelles sans objet champ pour le moteur), voir
+    /// `merge_plantations`.
+    pub fn fields(&self) -> &[Value] {
+        list(self.data(if self.sections.contains_key(ALL_FIELDS) { ALL_FIELDS } else { "fields" }))
+    }
+
     /// Jeu considéré connecté si le mod a écrit farm.json il y a moins de 15 s.
     pub fn connected(&self) -> bool {
         match self.sections.get("farm") {
@@ -53,6 +59,60 @@ impl Snapshot {
 }
 
 pub type Shared = Arc<RwLock<Snapshot>>;
+
+/// Section calculée par l'app (aucun fichier du mod) : `fields` suivie des plantations du joueur.
+const ALL_FIELDS: &str = "allfields";
+/// Sections dont dépend la section calculée.
+const ALL_FIELDS_SOURCES: &[&str] = &["fields", "plantations", "catalog", "farmlands"];
+
+/// Ajoute à la liste des champs les parcelles du joueur plantées sans objet champ, avec la forme d'un champ
+/// (`plantation: true`, pas de données de sol). L'herbe naturelle n'est pas une plantation.
+pub fn merge_plantations(snap: &mut Snapshot) {
+    let extra: Vec<Value> = {
+        let owned: std::collections::HashMap<i64, f64> =
+            arr(snap.data("farmlands"), "farmlands").iter().filter(|fl| b(fl, "owned")).map(|fl| (f(fl, "id") as i64, f(fl, "areaHa"))).collect();
+        let fruits: std::collections::HashMap<i64, &Value> = arr(snap.data("catalog"), "fruitTypes").iter().map(|ft| (f(ft, "index") as i64, ft)).collect();
+        arr(snap.data("plantations"), "plantations")
+            .iter()
+            .filter_map(|p| {
+                let farmland = f(p, "farmlandId") as i64;
+                let area = *owned.get(&farmland)?;
+                let ft = fruits.get(&(f(p, "fruit") as i64))?;
+                if matches!(s(ft, "name"), "GRASS" | "MEADOW") {
+                    return None;
+                }
+                let gs = f(p, "gs");
+                let (low, high) = (f(ft, "minHarvestState"), f(ft, "maxHarvestState"));
+                let is = |state: &str| f(ft, state) > 0.0 && gs == f(ft, state);
+                Some(serde_json::json!({
+                    "id": s(p, "id"), "farmlandId": farmland, "areaHa": area, "plantation": true,
+                    "crop": s(ft, "name"), "cropTitle": s(ft, "title"), "growthState": gs, "maxHarvestState": high,
+                    "harvestReady": gs >= low && gs <= high, "withered": is("witheredState"), "cut": is("cutState"),
+                }))
+            })
+            .collect()
+    };
+    match snap.sections.get("fields") {
+        Some(base) if !extra.is_empty() => {
+            let mut all = list(&base.data).to_vec();
+            all.extend(extra);
+            let merged = Section {
+                seq: base.seq,
+                wall: base.wall.clone(),
+                modified: base.modified,
+                game_time: base.game_time.clone(),
+                data: Value::Array(all),
+                mod_version: base.mod_version.clone(),
+                role: base.role.clone(),
+                session: base.session.clone(),
+            };
+            snap.sections.insert(ALL_FIELDS.into(), Arc::new(merged));
+        }
+        _ => {
+            snap.sections.remove(ALL_FIELDS);
+        }
+    }
+}
 
 pub fn parse_section(text: &str, modified: SystemTime) -> Option<Section> {
     let v: Value = serde_json::from_str(text).ok()?;
@@ -111,6 +171,7 @@ pub fn poll_once(dir: &PathBuf, snap: &Shared) -> bool {
 /// s'il annonce une autre partie, les sections de l'ancienne sont retirées et les fichiers qui n'en sont pas refusés.
 pub fn poll_with(dir: &PathBuf, snap: &Shared, gate: &mut Gate) -> bool {
     let mut changed = false;
+    let mut fields_changed = false;
     for name in SECTIONS {
         let path = dir.join(format!("{name}.json"));
         let Ok(meta) = std::fs::metadata(&path) else { continue };
@@ -164,6 +225,10 @@ pub fn poll_with(dir: &PathBuf, snap: &Shared, gate: &mut Gate) -> bool {
         let mut g = snap.write().unwrap();
         g.sections.insert((*name).to_string(), Arc::new(sec));
         changed = true;
+        fields_changed |= ALL_FIELDS_SOURCES.contains(name);
+    }
+    if fields_changed {
+        merge_plantations(&mut snap.write().unwrap());
     }
     changed
 }
