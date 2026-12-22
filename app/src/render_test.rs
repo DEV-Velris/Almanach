@@ -788,12 +788,19 @@ mod tests {
             }
         }
         let settings = Settings::default();
-        let hist = crate::history::HistoryView::default();
+        // des courbes à dessiner (argent, stock, prix) : sans points, le graphique s'arrête avant ses calculs
+        let pts: Vec<(f64, f64)> = (0..48).map(|h| (4000.0 + h as f64, h as f64)).collect();
+        let mut hist = crate::history::HistoryView { money: pts.clone(), ..Default::default() };
+        for fill in ["WHEAT", "BARLEY", "SILAGE", "STRAW", "MILK"] {
+            hist.stock.insert(fill.into(), pts.clone());
+            hist.prices.insert(fill.into(), pts.clone());
+        }
         let mut runs = 0;
         for (label, snap) in &sets {
             let g = snap.read().unwrap();
             for lang in [Lang::Fr, Lang::En] {
-                for size in [(900.0, 600.0), (1280.0, 800.0), (1920.0, 1080.0)] {
+                // les deux dernières : bornes du zoom clavier (fenêtre minimale à ×2, écran 4K à ×0,5)
+                for size in [(900.0, 600.0), (1280.0, 800.0), (1920.0, 1080.0), (450.0, 300.0), (7680.0, 4320.0)] {
                     let mut st_c = contracts::ContractsState::default();
                     let mut st_f = fields::FieldsState::default();
                     let mut st_s = storage::StorageState::default();

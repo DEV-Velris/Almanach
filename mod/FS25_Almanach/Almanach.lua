@@ -17,6 +17,7 @@ Almanach.SCHEMA   = 2
 Almanach.dir      = nil
 Almanach.seq      = 0
 Almanach.failed   = {}   -- section -> error message (logged once per failure streak)
+Almanach.methodErrors = {} -- engine method -> first error it threw (logged once per method): its value is left out, never written as 0
 Almanach.storeCache = {}
 Almanach.fin      = {}   -- farmId -> { [statName] = { income, expense, count } }
 Almanach.maxSamples = 20 -- field sample points
@@ -31,7 +32,8 @@ Almanach.sections = {
     { name = "storage",     every = 10000, fn = "collectStorage" },
     { name = "productions", every = 10000, fn = "collectProductions" },
     { name = "husbandries", every = 10000, fn = "collectHusbandries" },
-    { name = "fields",      every = 30000, fn = "collectFields" },
+    -- a few fields per pass, the file is written at the end of a cycle (30 s); `timeAll`: the passes that write nothing are timed too
+    { name = "fields",      every = 3000,  fn = "collectFields", timeAll = true },
     -- PF analysed share: ~115 ms per farmland in game -> only read while a menu is open (a hitch there is invisible), cached, writes no file
     { name = "pfsampled",   every = 2000,  fn = "collectPfSampled" },
     { name = "market",      every = 30000, fn = "collectMarket" },
@@ -39,11 +41,11 @@ Almanach.sections = {
     { name = "farmlands",   every = 60000, fn = "collectFarmlands" },
     -- outline of every field (static, written once the farmlands are ready, then skipped) and a slow round-robin crop/growth read of the
     -- fields the player does not own (6 fields per pass, ~2 ms) for the map screen
-    { name = "fieldshapes", every = 30000, fn = "collectFieldShapes" },
+    { name = "fieldshapes", every = 30000, fn = "collectFieldShapes", doneFlag = "shapesDone" }, -- flag set once the file is written
     { name = "otherfields", every = 4000,  fn = "collectOtherFields" },
     -- farmlands WITHOUT a Field object (coffee / banana plantations of the Beans & Alpacas map...): the game still paints them from the fruit
     -- density map, so they are read on a coarse grid, a few ms per pass (writes a file only when something changed, at most every 8 s)
-    { name = "plantations", every = 2500,  fn = "collectPlantations" },
+    { name = "plantations", every = 2500,  fn = "collectPlantations", timeAll = true },
     { name = "placeables",  every = 60000, fn = "collectPlaceables" },
     { name = "rules",       every = 60000, fn = "collectRules", anyFarm = true },
     -- multiplayer diagnostic: what THIS game (client or host) can actually read. Nothing is written in single player or on a dedicated server.
@@ -84,6 +86,8 @@ local function encode(v, out)
             out[#out + 1] = "null"
         elseif v == math.floor(v) and math.abs(v) < 1e15 then
             out[#out + 1] = string.format("%.0f", v)
+        elseif math.abs(v) < 1 then
+            out[#out + 1] = string.format("%.8g", v) -- small values keep their digits: 0.00035 t/l is not 0.0003
         else
             out[#out + 1] = string.format("%.4f", v)
         end
@@ -142,14 +146,32 @@ local function safe(fn, ...)
     return nil
 end
 
--- obj:name(...) guarded: nil when obj or method is missing or the call errors
-local function call(obj, name, ...)
+-- obj:name(...) guarded: nil when obj or method is missing or the call errors (the error is then the third value)
+local function callQuiet(obj, name, ...)
     if obj == nil or type(obj) ~= "table" then return nil end
     local f = obj[name]
     if type(f) ~= "function" then return nil end
     local ok, a, b = pcall(f, obj, ...)
     if ok then return a, b end
-    return nil
+    return nil, nil, a
+end
+
+-- same, and an error is logged (once per method and mission) and listed in status.json: a swallowed error must not go unnoticed
+local function call(obj, name, ...)
+    local a, b, err = callQuiet(obj, name, ...)
+    if err ~= nil and Almanach.methodErrors[name] == nil then
+        Almanach.methodErrors[name] = tostring(err)
+        print("[Almanach] ERROR in engine method '" .. tostring(name) .. "', its values are left out: " .. tostring(err))
+    end
+    return a, b
+end
+
+-- error shown in status.json under `key`: printed once per failure streak, cleared by err = nil
+local function setError(key, err, label)
+    if err ~= nil and Almanach.failed[key] == nil then
+        print("[Almanach] ERROR in " .. label .. ": " .. tostring(err))
+    end
+    Almanach.failed[key] = err ~= nil and tostring(err) or nil
 end
 
 local function num(v)
@@ -330,17 +352,18 @@ local function infoRows(list)
     return out
 end
 
+-- Returns true when the file was written. Nothing here may throw: an error would reach the game's own update loop.
 function Almanach.writeFile(name, payload)
-    local f = io.open(Almanach.dir .. name .. ".json", "w")
-    if f == nil then
-        if not Almanach.failed["io:" .. name] then
-            Almanach.failed["io:" .. name] = "cannot open file"
-            print("[Almanach] ERROR: cannot open " .. Almanach.dir .. name .. ".json")
-        end
-        return
-    end
-    f:write(Almanach.toJSON(payload))
-    f:close()
+    local ok, err = pcall(function()
+        local text = Almanach.toJSON(payload) -- before opening: a failed encoding must not leave an emptied file behind
+        local f = io.open(Almanach.dir .. name .. ".json", "w")
+        if f == nil then error("cannot open file", 0) end
+        local okW, errW = pcall(function() f:write(text) end)
+        f:close()
+        if not okW then error(errW, 0) end
+    end)
+    setError("io:" .. name, not ok and (err or "unknown error") or nil, "file '" .. name .. ".json'")
+    return ok
 end
 
 function Almanach.gameTime()
@@ -421,7 +444,11 @@ end
 -- again: every cache below holds objects or numbers of the PREVIOUS mission (PF handle, farmland queue, session totals, one-shot flags).
 function Almanach.resetSession()
     Almanach.failed = {}
+    Almanach.methodErrors = {}
     Almanach.storeCache = {}
+    enumCache = {}
+    Almanach.pfApi = nil
+    Almanach.fieldScan = nil
     Almanach.fin = {}
     Almanach.moneyHits = 0
     Almanach.timing = {}
@@ -492,6 +519,7 @@ function Almanach.writeStatus()
         wall = getDate and getDate("%Y-%m-%dT%H:%M:%S") or nil,
         seq = Almanach.seq,
         errors = errs,
+        methodErrors = Almanach.methodErrors, -- engine methods that threw since the mission started (their values are missing from the export)
         timingMs = Almanach.timing, -- per section: last / max duration in ms of collect + encode + write, and run count
     })
 end
@@ -509,39 +537,48 @@ function Almanach.now()
     return nil
 end
 
+-- Returns false when the section has to be tried again (no farm yet, file not written), true otherwise.
 function Almanach.runSection(s)
     -- spectator / no farm yet: only the sections that say something useful without a farm (connection heartbeat, rules, diagnostic)
-    if not s.anyFarm and not hasFarm() then return end
+    if not s.anyFarm and not hasFarm() then return false end
     local t0 = Almanach.now()
+    local label = "section '" .. s.name .. "'"
     local ok, data = pcall(Almanach[s.fn], Almanach)
-    if ok and data ~= nil then
-        local payload = Almanach.header(s.name)
-        payload.data = data
-        Almanach.writeFile(s.name, payload)
-        Almanach.failed[s.name] = nil
-        local t1 = Almanach.now()
-        if t0 ~= nil and t1 ~= nil then
-            local ms = (t1 - t0) * 1000
-            local tm = Almanach.timing[s.name]
-            if tm == nil then tm = { last = 0, max = 0, runs = 0 }; Almanach.timing[s.name] = tm end
-            tm.last = round(ms, 2)
-            tm.max = math.max(tm.max, tm.last)
-            tm.runs = tm.runs + 1
-            -- watchdog: a pass slower than 40 ms (about 2.5 frames) gets its interval doubled, up to x4
-            if ms > 40 and s.name ~= "pfsampled" and not Almanach.pfForceAll then
-                s.baseEvery = s.baseEvery or s.every
-                if s.every < s.baseEvery * 4 then
-                    s.every = s.every * 2
-                    print(string.format("[Almanach] section '%s' took %.0f ms: interval raised to %d ms", s.name, ms, s.every))
-                end
+    if not ok then
+        setError(s.name, data or "unknown error", label)
+        return true
+    end
+    local written, err = true, nil
+    if data ~= nil then
+        local okH, payload = pcall(Almanach.header, s.name)
+        if okH then
+            payload.data = data
+            written = Almanach.writeFile(s.name, payload)
+        else
+            written, err = false, payload or "unknown error"
+        end
+        if written and s.doneFlag ~= nil then Almanach[s.doneFlag] = true end
+        if not written and s.name == "plantations" and Almanach.plant ~= nil then Almanach.plant.dirty = true end -- still to be written
+    end
+    setError(s.name, err, label)
+    local t1 = Almanach.now()
+    if (data ~= nil or s.timeAll) and t0 ~= nil and t1 ~= nil then
+        local ms = (t1 - t0) * 1000
+        local tm = Almanach.timing[s.name]
+        if tm == nil then tm = { last = 0, max = 0, runs = 0 }; Almanach.timing[s.name] = tm end
+        tm.last = round(ms, 2)
+        tm.max = math.max(tm.max, tm.last)
+        tm.runs = tm.runs + 1
+        -- watchdog: a pass slower than 40 ms (about 2.5 frames) gets its interval doubled, up to x4
+        if ms > 40 and s.name ~= "pfsampled" and not Almanach.pfForceAll then
+            s.baseEvery = s.baseEvery or s.every
+            if s.every < s.baseEvery * 4 then
+                s.every = s.every * 2
+                print(string.format("[Almanach] section '%s' took %.0f ms: interval raised to %d ms", s.name, ms, s.every))
             end
         end
-    elseif not ok then
-        if Almanach.failed[s.name] == nil then
-            print("[Almanach] ERROR in section '" .. s.name .. "': " .. tostring(data))
-        end
-        Almanach.failed[s.name] = tostring(data)
     end
+    return written
 end
 
 -- Heavy reads happen while the loading screen is still up, so the player never sees the freeze:
@@ -617,19 +654,23 @@ function Almanach:update(dt)
     local mission = g_currentMission
     if Almanach.disabled or mission == nil or not mission.isMissionStarted or Almanach.dir == nil then return end
 
+    -- one section per frame, the most overdue first: the prefill leaves every timer in step, so several would otherwise add up in one frame
+    local due, late = nil, nil
     for _, s in ipairs(Almanach.sections) do
         if not s.done then
             s.timer = s.timer + dt
-            if s.timer >= s.every then
-                s.timer = 0
-                if s.once then s.done = true end
-                if s.maxRuns ~= nil then
-                    s.runs = (s.runs or 0) + 1
-                    if s.runs >= s.maxRuns then s.done = true end
-                end
-                Almanach.runSection(s)
-            end
+            local over = s.timer - s.every
+            if over >= 0 and (late == nil or over > late) then due, late = s, over end
         end
+    end
+    if due ~= nil then
+        due.timer = 0
+        if due.maxRuns ~= nil then
+            due.runs = (due.runs or 0) + 1
+            if due.runs >= due.maxRuns then due.done = true end
+        end
+        local settled = Almanach.runSection(due)
+        if due.once and settled then due.done = true end -- not written: tried again after `every` ms
     end
 
     Almanach.statusTimer = Almanach.statusTimer + dt
@@ -858,10 +899,9 @@ function Almanach:collectFinances()
         exp = exp + e.expense
     end
     d.session = { income = round(inc), expense = round(exp), net = round(inc - exp), byType = byType }
-    -- Farm.changeBalance runs where the money is booked (the server). A pure client may never see the hook fire, so the per-type
-    -- session totals above are then incomplete: `observed` tells the app whether they can be trusted.
-    local role = Almanach.role
-    d.session.observed = (role ~= nil and role.isServer) or (Almanach.moneyHits or 0) > 0
+    -- Farm.changeBalance runs where the money is booked (the server). A pure client may see none or only some of the movements, so one
+    -- hit proves nothing: `observed` tells the app whether the session totals above can be trusted.
+    d.session.observed = Almanach.role ~= nil and Almanach.role.isServer == true
 
     -- engine-side stats (layout varies, so dumped generically; see probe.json)
     if farm ~= nil and type(farm.stats) == "table" then
@@ -956,7 +996,8 @@ function Almanach:collectBank()
     local repo = bm.repository
     local exposure = 0
     if type(repo) == "table" then
-        local list = call(repo, "getByFarm", farmId) or {}
+        local list = {} -- a copy: the returned table may be the mod's own list, which must keep its order
+        for _, l in ipairs(call(repo, "getByFarm", farmId) or {}) do list[#list + 1] = l end
         table.sort(list, function(a, b) return (a.id or 0) < (b.id or 0) end)
         for _, l in ipairs(list) do
             local o = {
@@ -1077,6 +1118,12 @@ local function moneyOf(v, dec)
     return round(v, dec or 0)
 end
 
+-- 0..1 -> %, nil when unknown (never 0 for a value that could not be read)
+local function percentOf(v)
+    if num(v) == nil then return nil end
+    return round(v * 100, 1)
+end
+
 function Almanach:collectVehicles()
     local result = arr()
     local farmId = myFarmId()
@@ -1120,9 +1167,9 @@ function Almanach:collectVehicles()
                 turnedOn  = call(v, "getIsTurnedOn") == true,
                 fuels     = fuels,
                 loads     = loads,
-                damage    = round((num(call(v, "getDamageAmount")) or 0) * 100, 1),
-                wear      = round((num(call(v, "getWearTotalAmount")) or 0) * 100, 1),
-                dirt      = round((num(call(v, "getDirtAmount")) or 0) * 100, 1),
+                damage    = percentOf(call(v, "getDamageAmount")),
+                wear      = percentOf(call(v, "getWearTotalAmount")),
+                dirt      = percentOf(call(v, "getDirtAmount")),
                 hours     = v.operatingTime and round(v.operatingTime / 3600000, 2) or nil, -- ms in engine (Vehicle.calculateSellPrice)
                 age       = v.age,
                 newPrice  = si and si.price or nil,
@@ -1220,10 +1267,14 @@ local function objectStorageContents(p)
                 count = count + 1
             end
         end
+        -- a multiplayer client receives ONE sample object per group of identical objects, plus their number (PlaceableObjectStorage:onReadStream);
+        -- on the server numObjects = #objects
+        local n = num(info.numObjects) or count
+        if count == 1 and n > 1 and #info.objects == 1 then level = level * n; count = n end
         if count > 0 and ftIdx ~= nil then
             contents[#contents + 1] = { fillType = fillTypeName(ftIdx), title = fillTypeTitle(ftIdx), level = round(level), count = count }
-            total = total + count
         end
+        total = total + math.max(count, n)
     end
     return contents, total
 end
@@ -1387,8 +1438,8 @@ function Almanach:collectProductions()
 
             local inputs = arr()
             for ftId in pairs(pp.inputFillTypeIds or {}) do
-                local level, cap = call(pp, "getFillLevel", ftId) or 0, call(pp, "getCapacity", ftId) or 0
-                if level > 0 or cap > 0 or needIn[ftId] then
+                local level, cap = num(call(pp, "getFillLevel", ftId)), num(call(pp, "getCapacity", ftId))
+                if level ~= nil and (level > 0 or (cap or 0) > 0 or needIn[ftId]) then -- unreadable level: no row rather than an empty tank
                     inputs[#inputs + 1] = {
                         fillType = fillTypeName(ftId), title = fillTypeTitle(ftId),
                         level = round(level), capacity = round(cap), needed = needIn[ftId] == true,
@@ -1397,14 +1448,14 @@ function Almanach:collectProductions()
             end
             local outputs = arr()
             for _, ftId in ipairs(pp.outputFillTypeIdsArray or {}) do
-                local level, cap = call(pp, "getFillLevel", ftId) or 0, call(pp, "getCapacity", ftId) or 0
+                local level, cap = num(call(pp, "getFillLevel", ftId)), num(call(pp, "getCapacity", ftId))
                 local mode = "keep"
                 local m = call(pp, "getOutputDistributionMode", ftId)
                 if ProductionPoint ~= nil and ProductionPoint.OUTPUT_MODE ~= nil then
                     if m == ProductionPoint.OUTPUT_MODE.DIRECT_SELL then mode = "sell"
                     elseif m == ProductionPoint.OUTPUT_MODE.AUTO_DELIVER then mode = "deliver" end
                 end
-                if level > 0 or cap > 0 or needOut[ftId] then
+                if level ~= nil and (level > 0 or (cap or 0) > 0 or needOut[ftId]) then
                     outputs[#outputs + 1] = {
                         fillType = fillTypeName(ftId), title = fillTypeTitle(ftId),
                         level = round(level), capacity = round(cap), mode = mode, needed = needOut[ftId] == true,
@@ -1456,7 +1507,9 @@ local function husbandryLevel(p, ftName)
     if ft == nil then return nil end
     local cap = call(p, "getHusbandryCapacity", ft.index)
     if cap == nil or cap <= 0 then return nil end
-    return { level = round(call(p, "getHusbandryFillLevel", ft.index) or 0), capacity = round(cap) }
+    local level = num(call(p, "getHusbandryFillLevel", ft.index))
+    if level == nil then return nil end -- unreadable is not empty
+    return { level = round(level), capacity = round(cap) }
 end
 
 -- Engine flow of a husbandry input: litres per game hour as the husbandry itself drains its stock (food: getFoodLitersPerHour,
@@ -1543,7 +1596,8 @@ function Almanach:collectHusbandries()
                 for _, c in pairs(list or {}) do
                     local e = clusterEntry(c)
                     nAnimals = nAnimals + (e.animals or 0)
-                    if e.health then hSum = hSum + e.health; hN = hN + 1 end
+                    local w = num(e.animals) or 0 -- mean over the animals, not over the groups
+                    if e.health and w > 0 then hSum = hSum + e.health * w; hN = hN + w end
                     if #clusters < 40 then clusters[#clusters + 1] = e end
                 end
             end
@@ -1554,10 +1608,11 @@ function Almanach:collectHusbandries()
                 for _, ft in ipairs(g_fillTypeManager.fillTypes or {}) do
                     if ft ~= nil and ft.index ~= nil and ft.name ~= "STRAW" and ft.name ~= "WATER" then
                         local cap = call(p, "getHusbandryCapacity", ft.index)
-                        if cap ~= nil and cap > 0 then
+                        local level = cap ~= nil and cap > 0 and num(call(p, "getHusbandryFillLevel", ft.index)) or nil
+                        if level ~= nil then
                             outputs[#outputs + 1] = {
                                 fillType = ft.name, title = ft.title or ft.name,
-                                level = round(call(p, "getHusbandryFillLevel", ft.index) or 0), capacity = round(cap),
+                                level = round(level), capacity = round(cap),
                             }
                         end
                     end
@@ -1565,6 +1620,7 @@ function Almanach:collectHusbandries()
             end
 
             local gpf, pf = call(p, "getGlobalProductionFactor"), call(p, "getProductionFactor")
+            local foodTotal = num(call(p, "getTotalFood"))
             local foodPerHour, foodPerDay = husbandryFlow(p, "getFoodLitersPerHour", "spec_husbandryFood")
             local waterPerHour, waterPerDay = husbandryFlow(p, nil, "spec_husbandryWater")
             -- straw eaten, manure made from it and slurry: the manure and slurry flows are the MAXIMUM (the engine multiplies them by the feeding factor)
@@ -1585,8 +1641,8 @@ function Almanach:collectHusbandries()
                 maxAnimals = call(p, "getMaxNumOfAnimals") or (spec and spec.maxNumOfAnimals) or 0,
                 health = hN > 0 and round(hSum / hN, 1) or nil,
                 productivity = (gpf ~= nil and pf ~= nil) and round(gpf * pf * 100, 1) or nil,
-                foodTotal = num(call(p, "getTotalFood")),
-                foodCapacity = num(call(p, "getFoodCapacity")),
+                foodTotal = foodTotal,
+                foodCapacity = foodTotal ~= nil and num(call(p, "getFoodCapacity")) or nil, -- alone it would read as an empty trough
                 food = infoRows(call(p, "getFoodInfos")),
                 -- consumption flow (litres per game day, engine value) + raw engine litres per hour (to cross-check)
                 foodPerDay = foodPerDay, foodPerHour = foodPerHour,
@@ -1666,6 +1722,20 @@ local SOIL_KEYS = {
     roller = "rollerLevel", weed = "weedState", stone = "stoneLevel", water = "waterLevel",
 }
 
+-- mean level per soil key over the points that carry it; a level the engine does not give is left out, not averaged as 0
+local function addSoil(sum, n, fs)
+    for k, f in pairs(SOIL_KEYS) do
+        local v = num(fs[f])
+        if v ~= nil then sum[k] = (sum[k] or 0) + v; n[k] = (n[k] or 0) + 1 end
+    end
+end
+
+local function soilMeans(sum, n)
+    local out = {}
+    for k, v in pairs(sum) do out[k] = round(v / n[k], 2) end
+    return out
+end
+
 -- ---------------------------------------------------------------------------
 -- Precision Farming (optional). Its globals live in PF's own mod environment and
 -- are often NOT visible from other mods, so several routes are tried and the one
@@ -1732,7 +1802,7 @@ local function pfRead(pf, kind, mapKey, x, z)
     local known = Almanach.pfApi[kind]
     local list = known and { known } or PF_READ[kind]
     for _, cand in ipairs(list) do
-        local v = call(map, cand[1], x, z)
+        local v = (known and call or callQuiet)(map, cand[1], x, z) -- a wrong guess may throw while the right name is searched
         if num(v) ~= nil then
             if cand[2] and PF_CONVERT[kind] then
                 local cv = call(map, PF_CONVERT[kind], v)
@@ -1857,18 +1927,15 @@ function Almanach:collectPfSampled()
     return nil
 end
 
-function Almanach:collectFields()
-    local result = arr()
-    local pf = Almanach.findPF()
-    local farmId = myFarmId()
-    if g_farmlandManager == nil then return result end
-    local fs = (FieldState ~= nil) and FieldState.new() or nil
+local function fieldOf(fl)
+    if fl.field ~= nil then return fl.field end
+    return g_fieldManager ~= nil and g_fieldManager.farmlandIdFieldMapping ~= nil and g_fieldManager.farmlandIdFieldMapping[fl.id] or nil
+end
 
-    for _, fl in pairs(g_farmlandManager.farmlands or {}) do
-        local field = fl.field
-        if field == nil and g_fieldManager ~= nil and g_fieldManager.farmlandIdFieldMapping ~= nil then
-            field = g_fieldManager.farmlandIdFieldMapping[fl.id]
-        end
+-- reads the owned fields of `list` (farmlands) into cache[farmlandId]
+local function readFields(list, farmId, pf, fs, cache)
+    for _, fl in ipairs(list) do
+        local field = fieldOf(fl)
         if field ~= nil and fl.farmId == farmId then
             local cx, cz = call(field, "getCenterOfFieldWorldPosition")
             local entry = {
@@ -1881,10 +1948,9 @@ function Almanach:collectFields()
             if cx ~= nil and fs ~= nil then
                 local pts = samplePoints(field, cx, cz)
                 local fruit, growth = {}, {}
-                local soil, soilN = {}, 0
+                local soil, soilPts, soilN = {}, {}, 0
                 local sprayType, ground = {}, {}
                 local weedCounts = {}   -- weed map state -> number of sample points (states are labels, not levels: never average them)
-                for k in pairs(SOIL_KEYS) do soil[k] = 0 end
                 local samples = {}
                 local pfN, pfNn, pfPh, pfPhn, pfSoil = 0, 0, 0, 0, {}
                 local pfY, pfYn, pfSeed = 0, 0, {}
@@ -1904,7 +1970,7 @@ function Almanach:collectFields()
                             local sr = pfSeedRate(pf, pt[1], pt[2])
                             if sr ~= nil then pfSeed[sr] = (pfSeed[sr] or 0) + 1 end
                         end
-                        for k, f in pairs(SOIL_KEYS) do soil[k] = soil[k] + (num(fs[f]) or 0) end
+                        addSoil(soil, soilPts, fs)
                         local wsv = num(fs.weedState)
                         if wsv ~= nil then weedCounts[wsv] = (weedCounts[wsv] or 0) + 1 end
                         if fs.sprayType then sprayType[fs.sprayType] = (sprayType[fs.sprayType] or 0) + 1 end
@@ -1949,9 +2015,7 @@ function Almanach:collectFields()
                 end
 
                 if soilN > 0 then
-                    local out = {}
-                    for k, v in pairs(soil) do out[k] = round(v / soilN, 2) end
-                    entry.soil = out
+                    entry.soil = soilMeans(soil, soilPts)
                     local spt = modeOf(sprayType)
                     entry.sprayType = spt
                     entry.sprayTypeName = enumName(FieldSprayType, spt, "FieldSprayType") or enumName(SprayType, spt, "SprayType")
@@ -1985,9 +2049,63 @@ function Almanach:collectFields()
                 local okS, stats = pcall(pfFarmlandStats, pf, fl.id)
                 if okS and stats ~= nil then entry.pfStats = stats end
             end
-            result[#result + 1] = entry
+            cache[fl.id] = entry
         end
     end
+end
+
+-- Owned fields are read a few per pass (all at once took ~26 ms for 30 fields, more on a bigger farm) and the file is written when the
+-- cycle is complete, so it never shows half a farm. A cycle starts every 10 passes (30 s), or at once for a field bought since the last one.
+-- The Start prefill still reads everything in one go (hidden by the freeze).
+Almanach.FIELDS_PER_PASS = 4
+Almanach.FIELDS_CYCLE = 10
+function Almanach:collectFields()
+    if g_farmlandManager == nil then return arr() end
+    local farmId = myFarmId()
+    local force = Almanach.pfForceAll == true
+    local F = Almanach.fieldScan
+    if F == nil or F.farmId ~= farmId then
+        F = { farmId = farmId, cache = {}, queue = {}, passes = Almanach.FIELDS_CYCLE, active = false }
+        Almanach.fieldScan = F
+    end
+    F.passes = F.passes + 1
+    if not F.active then
+        local full = force or F.passes >= Almanach.FIELDS_CYCLE
+        local q = {}
+        for _, fl in pairs(g_farmlandManager.farmlands or {}) do
+            if fl.farmId == farmId and fieldOf(fl) ~= nil and (full or F.cache[fl.id] == nil) then q[#q + 1] = fl end
+        end
+        if #q == 0 and not full then return nil end
+        table.sort(q, function(a, b) return (a.id or 0) < (b.id or 0) end)
+        F.queue, F.active, F.err = q, true, nil
+        if full then F.passes = 0 end
+    end
+
+    local pf = Almanach.findPF()
+    local fs = (FieldState ~= nil) and FieldState.new() or nil
+    local t0, n = Almanach.now(), 0
+    while #F.queue > 0 do
+        if not force and n > 0 then
+            local t = Almanach.now()
+            if n >= Almanach.FIELDS_PER_PASS or (t0 ~= nil and t ~= nil and t - t0 > 0.004) then return nil end -- the rest on the next pass
+        end
+        n = n + 1
+        local fl = table.remove(F.queue, 1)
+        local ok, err = pcall(readFields, { fl }, farmId, pf, fs, F.cache)
+        if not ok then
+            F.err = F.err or err or "unknown error"
+            F.cache[fl.id] = F.cache[fl.id] or false -- false = tried, waits for the next full cycle
+        end
+    end
+    F.active = false
+
+    local result = arr()
+    for id, e in pairs(F.cache) do
+        local fl = g_farmlandManager.farmlands and g_farmlandManager.farmlands[id]
+        if e and fl ~= nil and fl.farmId == farmId then result[#result + 1] = e end -- not a field sold since
+    end
+    setError("fields:read", F.err, "section 'fields'")
+    if F.err ~= nil and #result == 0 then return nil end -- nothing readable: no file rather than "no field"
     table.sort(result, function(a, b)
         return (tonumber(a.id) or 1e9) < (tonumber(b.id) or 1e9)
     end)
@@ -2087,16 +2205,11 @@ end
 -- Section: contracts (missions)
 -- ---------------------------------------------------------------------------
 
--- Field contracts (AbstractFieldMission) compute their completion lazily: getFieldCompletion() calls initializeModifier(), which only
--- builds `completionPartitions` when the contract already has a `completionModifier` (i.e. once it is started), and then sets
--- isFieldCompletionInitialized = true for good. Calling getCompletion() on a contract that was never started therefore throws
--- (AbstractFieldMission.lua:472, caught by our pcall) and leaves the contract half initialised: the game's own update then throws the
--- same error every frame. So getCompletion() is only called when the engine can answer, otherwise the completion is reported as 0.
-local function completionIsSafe(m)
-    if type(m.getFieldCompletion) ~= "function" then return true end -- not a field contract: plain getCompletion()
-    if m.completionPartitions ~= nil then return true end            -- already initialised by the engine
-    return m.completionModifier ~= nil and m.isFieldCompletionInitialized ~= true -- the first call will build the partitions
-end
+-- Completion: the field m.completion, never m:getCompletion(). The server refreshes it while the contract runs and sends it to the clients
+-- (AbstractMission:updateTick, writeUpdateStream / readUpdateStream); it is 0 before the start. The getter is not a pure read:
+-- getFieldCompletion() on a contract that was never started throws and leaves it half initialised (AbstractFieldMission.lua:472), so the
+-- game's own update then throws every frame; on a running one it moves the index of the partition the engine measures next; and a client
+-- that joined late has nothing to compute it from.
 
 function Almanach:collectContracts()
     local result = arr()
@@ -2125,7 +2238,7 @@ function Almanach:collectContracts()
             actualVehicleCosts = moneyOf(call(m, "getActualVehicleCosts")), -- 0 unless the vehicles were spawned
             spawnedVehicles = m.spawnedVehicles == true,
             totalReward = moneyOf(call(m, "getTotalReward")),
-            completion  = round((completionIsSafe(m) and num(call(m, "getCompletion")) or 0) * 100, 1),
+            completion  = percentOf(m.completion),
             minutesLeft = moneyOf(call(m, "getMinutesLeft")),
             field       = fieldId,
         }
@@ -2167,7 +2280,6 @@ function Almanach:collectFieldShapes()
     end
     if #result == 0 then return nil end -- farmlands/fields not ready yet: no file, retried on the next pass
     table.sort(result, function(a, b) return (a.farmlandId or 0) < (b.farmlandId or 0) end)
-    Almanach.shapesDone = true
     local mi = g_currentMission and g_currentMission.missionInfo
     return { mapId = mi and mi.mapId or nil, fields = result }
 end
@@ -2181,14 +2293,13 @@ local function lightFieldState(field, fs)
     local fruit, ground, samples, nValid = {}, {}, {}, 0
     -- same soil levels / weed states as the owned fields (they come from the same FieldState read: no extra cost), for the map's
     -- "soil composition" page, which the game shows for every field of the map
-    local soil, sprayType, weedCounts = {}, {}, {}
-    for k in pairs(SOIL_KEYS) do soil[k] = 0 end
+    local soil, soilPts, sprayType, weedCounts = {}, {}, {}, {}
     for k, pt in ipairs(pts) do
         if k == 1 or (k % 2 == 0 and nValid < 9) then
             local ok = pcall(function() fs:update(pt[1], pt[2]) end)
             if ok and fs.isValid ~= false then
                 nValid = nValid + 1
-                for sk, f in pairs(SOIL_KEYS) do soil[sk] = soil[sk] + (num(fs[f]) or 0) end
+                addSoil(soil, soilPts, fs)
                 local wsv = num(fs.weedState)
                 if wsv ~= nil then weedCounts[wsv] = (weedCounts[wsv] or 0) + 1 end
                 if fs.sprayType then sprayType[fs.sprayType] = (sprayType[fs.sprayType] or 0) + 1 end
@@ -2205,9 +2316,7 @@ local function lightFieldState(field, fs)
     local gt = modeOf(ground)
     entry.groundType = enumName(FieldGroundType, gt, "FieldGroundType") or gt
     if nValid > 0 then
-        local out = {}
-        for k, v in pairs(soil) do out[k] = round(v / nValid, 2) end
-        entry.soil = out
+        entry.soil = soilMeans(soil, soilPts)
         local spt = modeOf(sprayType)
         entry.sprayType = spt
         entry.sprayTypeName = enumName(FieldSprayType, spt, "FieldSprayType") or enumName(SprayType, spt, "SprayType")
@@ -2284,8 +2393,8 @@ end
 -- Farmlands without a Field object (plantations). The map screen of the game colours them by crop and growth although they are not
 -- "fields" for the engine, so neither `fieldshapes` nor `fields` knows them. Read: a grid of PLANT_STEP metres over the terrain; only the
 -- points whose farmland has no field are sampled (FieldState, up to 5 points per cell because plantation rows leave gaps). Every pass is
--- time-boxed (8 ms in play, 150 ms during the Start prefill). When the grid is done only the known cells are re-read, and the grid is
--- walked again every 10 minutes to find new plantings.
+-- time-boxed (4 ms in play, 150 ms during the Start prefill). When the grid is done only the known cells are re-read, and the grid is
+-- walked again every 10 minutes to find new plantings, grass cells included.
 Almanach.PLANT_STEP = 16
 local PLANT_OFFSETS = { { 0, 0 }, { -4, -4 }, { 4, 4 }, { -4, 4 }, { 4, -4 } }
 local PLANT_MAX_CELLS = 12000
@@ -2356,28 +2465,38 @@ function Almanach:collectPlantations()
     if P.none then return nil end
     local step = Almanach.PLANT_STEP
     local t0 = Almanach.now() or 0
-    local budget = Almanach.pfForceAll and 0.15 or 0.008
+    local budget = Almanach.pfForceAll and 0.15 or 0.004
     local function timeUp() local t = Almanach.now(); return t ~= nil and (t - t0) > budget end
     local total = P.n * P.n
-    local guard = 0
     if P.phase == "grid" then
         while P.idx < total do
             local i = P.idx
             local x = -P.T / 2 + ((i % P.n) + 0.5) * step
             local z = -P.T / 2 + (math.floor(i / P.n) + 0.5) * step
             local id = plantFarmlandAt(P, x, z)
-            if id ~= nil and P.targets[id] ~= nil and P.cells[i] == nil then
+            local known = P.cells[i] -- nil = never read, number = grass when it was read (its fruit index), table = followed cell
+            if id ~= nil and P.targets[id] ~= nil and type(known) ~= "table" then
                 local fr, gs, hx, hz = plantSample(P, x, z, id)
                 local sn = P.seen[id]
                 if sn == nil then sn = { cells = 0, fruit = {} }; P.seen[id] = sn end
-                sn.cells = sn.cells + 1
-                if fr > 0 then sn.fruit[fr] = (sn.fruit[fr] or 0) + 1 end
-                if fr > 0 and plantIgnored(P, fr) then
-                    P.cells[i] = true -- seen, never read again; kept only as a position (the game paints the WHOLE parcel by its dominant crop)
+                local grass = fr > 0 and plantIgnored(P, fr)
+                local planted = fr > 0 and not grass
+                if known == nil then
+                    sn.cells = sn.cells + 1
+                    if fr > 0 then sn.fruit[fr] = (sn.fruit[fr] or 0) + 1 end
+                elseif planted then -- planted on grass since the last scan: no longer an idle cell
+                    sn.fruit[known] = (sn.fruit[known] or 1) - 1
+                    sn.fruit[fr] = (sn.fruit[fr] or 0) + 1
+                    for k, xz in ipairs(P.idle[id] or {}) do
+                        if xz[1] == x and xz[2] == z then table.remove(P.idle[id], k); break end
+                    end
+                end
+                if known == nil and grass then
+                    P.cells[i] = fr -- only read again by the next scan; kept as a position (the game paints the WHOLE parcel by its dominant crop)
                     local idl = P.idle[id]
                     if idl == nil then idl = {}; P.idle[id] = idl end
                     idl[#idl + 1] = { x, z }
-                else
+                elseif known == nil or planted then
                     local c = { x = x, z = z, fid = id, fruit = fr, gs = gs, hx = hx, hz = hz }
                     P.cells[i] = c
                     P.list[#P.list + 1] = c
@@ -2385,8 +2504,7 @@ function Almanach:collectPlantations()
                 end
             end
             P.idx = i + 1
-            guard = guard + 1
-            if guard % 16 == 0 and timeUp() then break end
+            if timeUp() then break end
         end
         if P.idx >= total then
             P.phase = "refresh"; P.cursor = 0; P.rescanAt = t0 + 600; P.dirty = true
@@ -2394,7 +2512,6 @@ function Almanach:collectPlantations()
     else
         -- known cells: one read each (at the point that hit last time), a full resample if the plant is gone
         local nList = #P.list
-        local guard2 = 0
         while P.cursor < nList and nList > 0 do
             P.cursor = P.cursor + 1
             local c = P.list[P.cursor]
@@ -2404,8 +2521,7 @@ function Almanach:collectPlantations()
                 fr, gs, c.hx, c.hz = f2, g2, hx, hz
             end
             if fr ~= c.fruit or gs ~= c.gs then c.fruit = fr; c.gs = gs; P.dirty = true end
-            guard2 = guard2 + 1
-            if guard2 % 16 == 0 and timeUp() then break end
+            if timeUp() then break end
         end
         if P.cursor >= nList then
             P.cursor = 0
@@ -2554,7 +2670,7 @@ function Almanach:collectCatalog()
             d.fillTypes[#d.fillTypes + 1] = {
                 name = ft.name, title = ft.title, index = ft.index,
                 pricePerLiter = round(num(ft.pricePerLiter), 4),
-                massPerLiter = round(num(ft.massPerLiter), 5),
+                massPerLiter = num(ft.massPerLiter), -- t/l, not rounded
                 unit = str(ft.unitShort),
             }
         end

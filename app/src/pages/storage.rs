@@ -186,14 +186,37 @@ fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
     }
 }
 
-fn silo_state_label(lang: Lang, si: &Value) -> Option<(&'static str, Color32)> {
+/// Titre de la courbe : le total de toutes les sources du produit (c'est ce qui est enregistré), pas celui de la ligne choisie (balles, palettes).
+fn trend_title(lang: Lang, r: &Stock) -> String {
     let fr = lang == Lang::Fr;
-    match (s(si, "kind"), s(si, "state")) {
-        ("bunkerSilo", "FILL") => Some((if fr { "Remplissage" } else { "Filling" }, pal().accent)),
-        ("bunkerSilo", "FERMENTING") => Some((if fr { "Fermentation" } else { "Fermenting" }, pal().blue)),
-        ("bunkerSilo", "DRAIN") | ("bunkerSilo", "READY") => Some((if fr { "Prêt" } else { "Ready" }, pal().green)),
+    format!("{} — {} ({})", if fr { "ÉVOLUTION" } else { "TREND" }, r.title.to_uppercase(), if fr { "STOCK TOTAL" } else { "TOTAL STOCK" })
+}
+
+/// État d'un silo-couloir, tel que le mod l'exporte : FILL (remplissage), CLOSED (couvert, en fermentation), FERMENTED (prêt à ouvrir), DRAIN (ouvert).
+fn silo_state_label(lang: Lang, si: &Value) -> Option<(String, Color32)> {
+    let fr = lang == Lang::Fr;
+    if s(si, "kind") != "bunkerSilo" {
+        return None;
+    }
+    match s(si, "state") {
+        "FILL" => Some(((if fr { "Remplissage" } else { "Filling" }).to_string(), pal().accent)),
+        "CLOSED" => {
+            let pct = si.get("fermentingPct").and_then(Value::as_f64).map(|p| format!(" {:.0} %", p.clamp(0.0, 100.0))).unwrap_or_default();
+            Some((format!("{}{pct}", if fr { "Fermentation" } else { "Fermenting" }), pal().blue))
+        }
+        "FERMENTED" => Some(((if fr { "Prêt à ouvrir" } else { "Ready to open" }).to_string(), pal().green)),
+        "DRAIN" => Some(((if fr { "Prêt" } else { "Ready" }).to_string(), pal().green)),
         _ => None,
     }
+}
+
+/// Part remplie (0..1) pour la barre d'un stockage ; `None` sans capacité connue (silo-couloir : le mod n'en exporte pas), donc pas de barre.
+/// Une donnée incohérente (plus de 100 %) reste affichée pleine.
+fn fill_frac(si: &Value) -> Option<f32> {
+    if f(si, "capacity") <= 0.0 {
+        return None;
+    }
+    Some(silo_pct(si).map(|p| (p / 100.0) as f32).unwrap_or(1.0).clamp(0.0, 1.0))
 }
 
 fn sort_cmp(a: &Stock, b: &Stock, col: Col, units: &Units) -> std::cmp::Ordering {
@@ -359,7 +382,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.label(muted(format!("{n_silos} silos · {n_bunkers} bunkers · {n_heaps} {}", if fr { "tas de fumier" } else { "manure heaps" })));
                 ui.add_space(6.0);
                 if let Some(r) = sel {
-                    ui.label(RichText::new(format!("{} — {}", if fr { "ÉVOLUTION" } else { "TREND" }, display_name(lang, r).to_uppercase())).size(10.0).color(pal().faint).strong());
+                    ui.label(RichText::new(trend_title(lang, r)).size(10.0).color(pal().faint).strong());
                     let series: Vec<(f64, f64)> = hist.stock.get(&r.fill).map(|v| v.iter().map(|(h, l)| (*h, *l)).collect()).unwrap_or_default();
                     let fill = r.fill.clone();
                     crate::chart::line_chart(ui, lang, &series, 90.0, pal().green, &|v| units.qty(lang, &fill, v));
@@ -374,17 +397,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         let total: f64 = if is_obj { f(si, "stored") } else { contents.iter().map(|c| f(c, "level")).sum() };
                         // un seul produit : sa capacité propre (un bâtiment peut en avoir une par produit) ; sinon la capacité du stockage
                         let single_cap = if contents.len() == 1 && f(&contents[0], "capacity") > 0.0 { f(&contents[0], "capacity") } else { cap };
-                        let frac = silo_pct(si).map(|p| (p / 100.0) as f32).unwrap_or(1.0).clamp(0.0, 1.0);
+                        let frac = fill_frac(si);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(s(si, "name")).size(12.5));
                             if let Some((txt, col)) = silo_state_label(lang, si) {
-                                tag(ui, txt, col);
+                                tag(ui, &txt, col);
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let txt = if is_obj {
                                     format!("{} / {} {}", fmt_int(lang, total), fmt_int(lang, cap), if fr { "balles/palettes" } else { "items" })
                                 } else if total <= 0.0 {
                                     (if fr { "vide" } else { "empty" }).to_string()
+                                } else if contents.len() == 1 && single_cap <= 0.0 {
+                                    units.qty(lang, s(&contents[0], "fillType"), total)
                                 } else if contents.len() == 1 {
                                     format!("{} / {}", units.qty(lang, s(&contents[0], "fillType"), total), units.qty(lang, s(&contents[0], "fillType"), single_cap))
                                 } else {
@@ -393,8 +418,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                 ui.label(muted(txt));
                             });
                         });
-                        let col = if frac > 0.9 { pal().orange } else { pal().green };
-                        bar(ui, frac, col, ui.available_width());
+                        if let Some(frac) = frac {
+                            let col = if frac > 0.9 { pal().orange } else { pal().green };
+                            bar(ui, frac, col, ui.available_width());
+                        }
                         ui.add_space(6.0);
                     }
                     if !pallets.is_empty() {
@@ -421,6 +448,29 @@ mod tests {
         assert_eq!(category("GOATMILK"), Filter::Dairy);
         assert_eq!(category("DRYGRASS_WINDROW"), Filter::Fodder);
         assert_eq!(category("DIESEL"), Filter::All);
+    }
+
+    /// Silo-couloir tel que le mod l'exporte : pas de capacité, états FILL / CLOSED / FERMENTED / DRAIN.
+    #[test]
+    fn bunker_silo_has_no_bar_and_shows_its_state() {
+        let si = |state: &str| serde_json::json!({"kind": "bunkerSilo", "state": state, "fermentingPct": 42.4, "contents": [{"fillType": "SILAGE", "level": 900.0}]});
+        assert_eq!(fill_frac(&si("FILL")), None);
+        assert_eq!(fill_frac(&serde_json::json!({"kind": "bunkerSilo", "contents": []})), None, "vide : pas de barre pleine");
+        let label = |l: Lang, st: &str| silo_state_label(l, &si(st)).map(|x| x.0);
+        assert_eq!(label(Lang::Fr, "CLOSED").as_deref(), Some("Fermentation 42 %"));
+        assert_eq!(label(Lang::En, "FERMENTED").as_deref(), Some("Ready to open"));
+        assert_eq!(label(Lang::Fr, "FILL").as_deref(), Some("Remplissage"));
+        assert_eq!(label(Lang::Fr, "DRAIN").as_deref(), Some("Prêt"));
+        let silo = serde_json::json!({"kind": "silo", "state": "FILL", "capacity": 1000.0, "contents": [{"fillType": "WHEAT", "level": 250.0}]});
+        assert_eq!(fill_frac(&silo), Some(0.25));
+        assert!(silo_state_label(Lang::Fr, &silo).is_none());
+    }
+
+    #[test]
+    fn trend_title_says_it_is_the_total() {
+        let r = Stock { key: "WHEAT|1".into(), fill: "WHEAT".into(), title: "Blé".into(), source: Source::Bales, liters: 1.0, price: None, buyer: String::new(), trend: Trend::None, value: 0.0 };
+        assert_eq!(trend_title(Lang::Fr, &r), "ÉVOLUTION — BLÉ (STOCK TOTAL)");
+        assert_eq!(trend_title(Lang::En, &r), "TREND — BLÉ (TOTAL STOCK)");
     }
 
     #[test]

@@ -168,6 +168,21 @@ fn alert_tag(lang: Lang, key: &str) -> (&'static str, Color32) {
     }
 }
 
+/// Solde affiché ; « — » quand le mod ne l'exporte pas (joueur sans ferme en multijoueur), plutôt que 0 €.
+pub fn money_text(lang: Lang, farm: &Value) -> String {
+    farm.get("money").and_then(Value::as_f64).map(|m| format!("{} €", fmt_int(lang, m))).unwrap_or("—".into())
+}
+
+/// Prêt en cours et ligne du dessous. Avec « Bank And Credit », `farm.loan` reste à 0 : les prêts viennent de `bank.json`, comme sur l'écran Finances.
+fn loan_kpi(snap: &Snapshot, lang: Lang) -> (String, String) {
+    let farm = snap.data("farm");
+    let eur = |v: f64| format!("{} €", fmt_int(lang, v));
+    match super::bank::Bank::read(snap) {
+        Some(bank) => (eur(bank.outstanding), bank.effective_limit.filter(|v| *v > 0.0).map(|v| format!("{} {}", if lang == Lang::Fr { "empruntable" } else { "can borrow" }, eur(v))).unwrap_or_default()),
+        None => (eur(f(farm, "loan")), format!("{} {}", t(lang, "kpi.loan_max"), eur(f(farm, "loanMax")))),
+    }
+}
+
 fn money_chart(ui: &mut egui::Ui, lang: Lang, hist: &HistoryView) {
     crate::chart::line_chart(ui, lang, &hist.money, 190.0, pal().accent, &|v| format!("{} €", fmt_int(lang, v)));
 }
@@ -184,9 +199,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
         0 => {
             let delta = money_start.map(|m| money - m).unwrap_or(0.0);
             let (txt, col) = if delta >= 0.0 { (format!("+{} € {}", fmt_int(lang, delta), t(lang, "kpi.since_open")), pal().green) } else { (format!("{} € {}", fmt_int(lang, delta), t(lang, "kpi.since_open")), pal().red) };
-            kpi(ui, t(lang, "kpi.money"), &format!("{} €", fmt_int(lang, money)), &txt, col, pal().text);
+            kpi(ui, t(lang, "kpi.money"), &money_text(lang, farm), &txt, col, pal().text);
         }
-        1 => kpi(ui, t(lang, "kpi.loan"), &format!("{} €", fmt_int(lang, f(farm, "loan"))), &format!("{} {} €", t(lang, "kpi.loan_max"), fmt_int(lang, f(farm, "loanMax"))), pal().muted, pal().text),
+        1 => {
+            let (loan, sub) = loan_kpi(snap, lang);
+            kpi(ui, t(lang, "kpi.loan"), &loan, &sub, pal().muted, pal().text)
+        }
         2 => kpi(ui, t(lang, "kpi.area"), &format!("{} ha", fmt_dec(lang, f(counts, "areaHa"), 1)), &format!("{} {} · {} {}", f(counts, "fieldsOwned") as i64, t(lang, "kpi.fields"), f(counts, "farmlandsOwned") as i64, t(lang, "kpi.parcels")), pal().muted, pal().text),
         _ => {
             // entretien réel prélevé par le jeu : dernière entrée de l'historique (mois écoulé), pas la somme
@@ -414,4 +432,37 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
 
 fn list_len(v: &Value, key: &str) -> usize {
     arr(v, key).len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn snap(sections: &[(&str, Value)]) -> Snapshot {
+        let mut out = Snapshot::default();
+        for (name, data) in sections {
+            let j = json!({"seq": 1, "gameTime": null, "data": data});
+            out.sections.insert((*name).to_string(), std::sync::Arc::new(parse_section(&j.to_string(), std::time::SystemTime::now()).unwrap()));
+        }
+        out
+    }
+
+    #[test]
+    fn loan_comes_from_the_bank_mod_when_present() {
+        let farm = json!({"loan": 0.0, "loanMax": 500000.0});
+        let bank = json!({"outstanding": 190000.0, "effectiveLimit": 450000.0, "loans": []});
+        let with = snap(&[("farm", farm.clone()), ("rules", json!({"bank": {"present": true}})), ("bank", bank.clone())]);
+        assert_eq!(loan_kpi(&with, Lang::Fr), ("190 000 €".to_string(), "empruntable 450 000 €".to_string()));
+        // sans le mod (fichier resté d'une ancienne partie) : prêt du jeu de base
+        let without = snap(&[("farm", json!({"loan": 1000.0, "loanMax": 500000.0})), ("rules", json!({"bank": {"present": false}})), ("bank", bank)]);
+        assert_eq!(loan_kpi(&without, Lang::Fr), ("1 000 €".to_string(), "maximum autorisé 500 000 €".to_string()));
+    }
+
+    #[test]
+    fn missing_money_is_not_zero() {
+        assert_eq!(money_text(Lang::Fr, &json!({"loan": 0})), "—");
+        assert_eq!(money_text(Lang::Fr, &json!({"money": 0.0})), "0 €");
+        assert_eq!(money_text(Lang::En, &json!({"money": 1500.0})), "1,500 €");
+    }
 }

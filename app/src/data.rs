@@ -168,29 +168,156 @@ pub fn poll_with(dir: &PathBuf, snap: &Shared, gate: &mut Gate) -> bool {
     changed
 }
 
+/// Sections dont dépendent les alertes : au chargement d'une partie, `farm.json` arrive avant elles.
+const ALERT_SECTIONS: &[&str] = &["fields", "husbandries", "contracts", "vehicles", "storage", "productions", "market", "rules"];
+/// Délai après lequel les notifications sont permises même si une section n'est jamais arrivée (erreur du mod, joueur sans ferme).
+const ARM_DELAY: Duration = Duration::from_secs(90);
+/// Délai entre deux essais d'ouverture d'une base qui ne s'ouvre pas.
+const DB_RETRY: Duration = Duration::from_secs(5);
+
+fn bank_mod_present(snap: &Snapshot) -> bool {
+    snap.data("rules").get("bank").map(|x| b(x, "present")).unwrap_or(false)
+}
+
+/// Toutes les sections qui servent aux alertes ont été lues pour la partie en cours.
+fn alert_sections_ready(snap: &Snapshot) -> bool {
+    ALERT_SECTIONS.iter().all(|n| snap.sections.contains_key(*n)) && (!bank_mod_present(snap) || snap.sections.contains_key("bank"))
+}
+
+/// Les données d'où vient ce type d'alerte ont été lues : sinon, l'absence de l'alerte ne veut pas dire que le problème est réglé.
+fn alert_source_read(snap: &Snapshot, kind: &str) -> bool {
+    let has = |n: &str| snap.sections.contains_key(n);
+    match kind {
+        "harvest" | "ph" | "weeds" | "rain" => has("fields") && has("husbandries"),
+        "food" | "water" | "straw" | "fooddays" | "waterdays" => has("husbandries"),
+        "contract" => has("contracts"),
+        "fuel" => has("vehicles"),
+        "silo" | "bunker" => has("storage"),
+        "production" | "prodin" | "prodout" => has("productions"),
+        "demand" => has("market") && has("storage"),
+        "loan" => has("rules") && (has("bank") || !bank_mod_present(snap)),
+        _ => true,
+    }
+}
+
+/// Met le journal en accord avec les alertes du moment (`now`) et renvoie (titre, détail) des notifications à envoyer (aucune si `notify`
+/// est vide). `active` : clé -> (ligne du journal, gravité). Une alerte qui s'aggrave est traitée comme une nouvelle alerte ; une alerte
+/// absente n'est retirée que si ses données ont été lues.
+fn sync_alerts(
+    db: &crate::history::History,
+    snap: &Snapshot,
+    now: &[crate::alerts::Alert],
+    active: &mut HashMap<String, (i64, i64)>,
+    (day, clock, hour): (i64, &str, i64),
+    notify: Option<&crate::settings::Settings>,
+) -> Vec<(String, String)> {
+    let mut to_notify = Vec::new();
+    for a in now {
+        let (k, sev) = (a.key(), a.severity as i64);
+        let known = active.get(&k).copied();
+        if let Some((row, before)) = known {
+            if sev <= before {
+                if sev < before && db.update_alert(row, a).is_ok() {
+                    active.insert(k, (row, sev));
+                }
+                continue;
+            }
+        }
+        let Ok(row) = db.insert_alert(a, day, clock, hour, false) else { continue };
+        if let Some((old, _)) = known {
+            let _ = db.resolve_alert(old, hour);
+        }
+        active.insert(k, (row, sev));
+        if let Some(cfg) = notify {
+            if !cfg.notify_critical_only || a.severity == crate::alerts::Severity::Critical {
+                to_notify.push((a.title(cfg.lang), a.detail.clone()));
+            }
+        }
+    }
+    let live: std::collections::HashSet<String> = now.iter().map(|a| a.key()).collect();
+    let gone: Vec<String> = active.keys().filter(|k| !live.contains(*k) && alert_source_read(snap, k.split(':').next().unwrap_or(""))).cloned().collect();
+    for k in gone {
+        if let Some((row, _)) = active.remove(&k) {
+            let _ = db.resolve_alert(row, hour);
+        }
+    }
+    to_notify
+}
+
+/// Retour en arrière d'une partie, examiné une fois par chargement : la base contient des points plus récents que l'heure de jeu
+/// (sauvegarde plus ancienne rechargée, nouvelle carrière au même emplacement). Il faut deux `farm.json` d'accord avant d'agir, et la base
+/// est copiée d'abord. Client d'un serveur (ou rôle inconnu) : l'heure n'est pas forcément synchronisée, on ne supprime rien.
+#[derive(Default)]
+struct Rewind {
+    /// examen terminé : l'historique peut être complété
+    done: bool,
+    seen: Option<SystemTime>,
+    failed_at: Option<std::time::Instant>,
+}
+
+impl Rewind {
+    /// À n'appeler qu'avec une heure de jeu connue. Err = la copie de sécurité a échoué (nouvel essai une minute plus tard).
+    fn step(&mut self, db: &crate::history::History, backups: &std::path::Path, key: &str, farm: &Section, hour: i64, clock: &str) -> Result<(), String> {
+        if self.done {
+            return Ok(());
+        }
+        let Ok(last) = db.last_hour() else { return Ok(()) };
+        let Some(last) = last.filter(|l| *l > hour && matches!(farm.role.as_str(), "single" | "host")) else {
+            self.done = true;
+            return Ok(());
+        };
+        match self.seen {
+            None => self.seen = Some(farm.modified),
+            Some(t) if t != farm.modified && self.failed_at.map_or(true, |f| f.elapsed() >= Duration::from_secs(60)) => {
+                if let Err(e) = db.rewind(backups, key, last, hour, clock) {
+                    self.failed_at = Some(std::time::Instant::now());
+                    return Err(e);
+                }
+                self.done = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Points à montrer : rien de postérieur à l'heure de jeu.
+fn upto(mut pts: Vec<(f64, f64)>, to: f64) -> Vec<(f64, f64)> {
+    pts.retain(|p| p.0 <= to);
+    pts
+}
+
+fn upto_all(series: HashMap<String, Vec<(f64, f64)>>, to: f64) -> HashMap<String, Vec<(f64, f64)>> {
+    series.into_iter().map(|(k, v)| (k, upto(v, to))).filter(|(_, v)| !v.is_empty()).collect()
+}
+
 /// Thread de lecture : toutes les secondes, relit les JSON ; si quelque chose a changé, enregistre l'historique
 /// (argent), recalcule les alertes, tient le journal à jour dans la base de la sauvegarde en cours et envoie les
 /// notifications Windows des nouvelles alertes.
 pub fn spawn_loader(
     dir: Arc<RwLock<PathBuf>>,
     snap: Shared,
-    hist: Arc<RwLock<crate::history::HistoryView>>,
+    hist: crate::history::SharedView,
     settings: Arc<RwLock<crate::settings::Settings>>,
     ctx: eframe::egui::Context,
 ) {
+    use crate::history::{edit, HistoryView, Problem};
     std::thread::spawn(move || {
         let mut last_dir = PathBuf::new();
         let mut gate = Gate::default();
         let mut last_epoch = 0u64;
         let mut db: Option<crate::history::History> = None;
         let mut db_key = String::new();
+        let mut db_tried: Option<std::time::Instant> = None;
+        let mut rewind = Rewind::default();
+        let mut loaded_at = std::time::Instant::now();
         let mut last_written = (i64::MIN, f64::NAN);
         let mut last_stock_hour = i64::MIN;
         let mut last_level_hour = i64::MIN;
         let mut last_price_hour = i64::MIN;
         let mut fuel_acc: HashMap<String, (f64, u64)> = HashMap::new();
         let mut fuel_flush = std::time::Instant::now();
-        let mut active: HashMap<String, i64> = HashMap::new();
+        let mut active: HashMap<String, (i64, i64)> = HashMap::new();
         let mut armed = false;
         let mut last_rules = settings.read().unwrap().rules.clone();
         let mut force = true;
@@ -207,8 +334,12 @@ pub fn spawn_loader(
                 last_rules = cfg.rules.clone();
                 force = true;
             }
-            let dirty = std::mem::take(&mut hist.write().unwrap().dirty);
-            let recompute = changed || force || dirty;
+            let dirty = hist.read().unwrap().dirty;
+            if dirty {
+                edit(&hist, |h| h.dirty = false);
+            }
+            let reopen = db.is_none() && !db_key.is_empty() && db_tried.map_or(true, |t| t.elapsed() >= DB_RETRY);
+            let recompute = changed || force || dirty || reopen;
             if recompute {
                 let g = snap.read().unwrap().clone();
                 if let Some(farm) = g.sections.get("farm") {
@@ -224,13 +355,13 @@ pub fn spawn_loader(
                             }
                         }
                         fuel_acc.clear();
-                        if key.is_empty() {
+                        if key != db_key {
                             db = None;
-                            db_key.clear();
-                        } else if key != db_key {
-                            db = crate::history::History::open(&key).ok();
                             db_key = key.clone();
                         }
+                        db_tried = None;
+                        rewind = Rewind::default();
+                        loaded_at = std::time::Instant::now();
                         last_written = (i64::MIN, f64::NAN);
                         last_stock_hour = i64::MIN;
                         last_level_hour = i64::MIN;
@@ -238,21 +369,55 @@ pub fn spawn_loader(
                         active = db.as_ref().and_then(|d| d.open_alerts().ok()).unwrap_or_default();
                         armed = false;
                         force = true;
-                        *hist.write().unwrap() = crate::history::HistoryView { save_key: db_key.clone(), ..Default::default() };
+                        let save_key = if db.is_some() { db_key.clone() } else { String::new() };
+                        edit(&hist, |h| *h = HistoryView { save_key, ..Default::default() });
+                    }
+                    // base pas encore ouverte (autre sauvegarde), ou qui n'a pas pu l'être : (nouvel) essai
+                    if db.is_none() && !db_key.is_empty() && db_tried.map_or(true, |t| t.elapsed() >= DB_RETRY) {
+                        db_tried = Some(std::time::Instant::now());
+                        match crate::history::History::open(&db_key) {
+                            Ok(d) => {
+                                active = d.open_alerts().unwrap_or_default();
+                                db = Some(d);
+                                force = true;
+                                edit(&hist, |h| {
+                                    h.save_key = db_key.clone();
+                                    h.problem = None;
+                                });
+                            }
+                            Err(e) => edit(&hist, |h| h.problem = Some(Problem::Open(e.to_string()))),
+                        }
                     }
                     let gt = &farm.game_time;
                     let (day, hh, mm) = (f(gt, "monotonicDay") as i64, f(gt, "hour") as i64, f(gt, "minute") as i64);
                     let hour_index = day * 24 + hh;
-                    let money = f(&farm.data, "money");
+                    let clock = format!("{hh:02}:{mm:02}");
+                    // sans heure de jeu lisible, rien n'est écrit ni supprimé
+                    let time_known = day >= 1 && gt.get("hour").and_then(Value::as_f64).is_some();
+                    let view_to = if time_known { hour_index as f64 } else { f64::INFINITY };
                     if let Some(db) = &db {
-                        if changed && farm.data.get("running").and_then(Value::as_bool).unwrap_or(true) && (hour_index, money) != last_written {
-                            if db.record_money(hour_index, money).is_ok() {
-                                last_written = (hour_index, money);
+                        if time_known && !rewind.done {
+                            match rewind.step(db, &crate::history::base_dir().join("backups"), &db_key, farm, hour_index, &clock) {
+                                Err(e) => edit(&hist, |h| h.problem = Some(Problem::Backup(e))),
+                                Ok(()) if rewind.done => {
+                                    force = true;
+                                    edit(&hist, |h| h.problem = None);
+                                }
+                                Ok(()) => {}
+                            }
+                        }
+                        let record = changed && time_known && rewind.done;
+                        // `money` est absent pour un joueur sans ferme (multijoueur) : ce n'est pas 0 €
+                        if let Some(money) = farm.data.get("money").and_then(Value::as_f64) {
+                            if record && farm.data.get("running").and_then(Value::as_bool).unwrap_or(true) && (hour_index, money) != last_written {
+                                if db.record_money(hour_index, money).is_ok() {
+                                    last_written = (hour_index, money);
+                                }
                             }
                         }
                         if recompute {
                             if let Ok(series) = db.money_since(hour_index - 30 * 24) {
-                                hist.write().unwrap().money = series;
+                                edit(&hist, |h| h.money = upto(series, view_to));
                             }
                             // consommation : moteur allumé et qui consomme (L/h), cumulée puis écrite toutes les 60 s
                             if changed {
@@ -271,16 +436,16 @@ pub fn spawn_loader(
                                     fuel_acc.clear();
                                 }
                                 if let Ok(all) = db.fuel_all() {
-                                    hist.write().unwrap().fuel_avg = all;
+                                    edit(&hist, |h| h.fuel_avg = all);
                                 }
                             }
                             // stock par produit : un point par heure de jeu (ce que le jeu ne conserve pas)
                             if force {
                                 if let Ok(series) = db.stock_since(hour_index - 30 * 24) {
-                                    hist.write().unwrap().stock = series;
+                                    edit(&hist, |h| h.stock = upto_all(series, view_to));
                                 }
                             }
-                            if changed && hour_index != last_stock_hour && g.sections.contains_key("storage") {
+                            if record && hour_index != last_stock_hour && g.sections.contains_key("storage") {
                                 let mut totals: HashMap<String, f64> = HashMap::new();
                                 let st = g.data("storage");
                                 for si in arr(st, "silos") {
@@ -297,13 +462,13 @@ pub fn spawn_loader(
                                 if db.record_stock(hour_index, &totals).is_ok() {
                                     last_stock_hour = hour_index;
                                     if let Ok(series) = db.stock_since(hour_index - 30 * 24) {
-                                        hist.write().unwrap().stock = series;
+                                        edit(&hist, |h| h.stock = upto_all(series, view_to));
                                     }
                                 }
                             }
                             // meilleur prix de vente de chaque produit : un point par heure de jeu (courbe de l'écran Marché)
                             let mut reload_prices = force;
-                            if changed && hour_index != last_price_hour && g.sections.contains_key("market") {
+                            if record && hour_index != last_price_hour && g.sections.contains_key("market") {
                                 let best: HashMap<String, f64> = arr(g.data("market"), "fillTypes")
                                     .iter()
                                     .filter(|m| f(m, "bestPrice") > 0.0)
@@ -316,12 +481,12 @@ pub fn spawn_loader(
                             }
                             if reload_prices {
                                 if let Ok(pr) = db.prices_since(hour_index - 30 * 24) {
-                                    hist.write().unwrap().prices = pr;
+                                    edit(&hist, |h| h.prices = upto_all(pr, view_to));
                                 }
                             }
                             // niveaux des stocks d'usine, nourriture et paille : un point par heure de jeu (pour « tient N jours »)
                             let mut reload_levels = force;
-                            if changed && hour_index != last_level_hour {
+                            if record && hour_index != last_level_hour {
                                 let lv = crate::autonomy::tracked_levels(&g);
                                 if !lv.is_empty() && db.record_levels(hour_index, &lv).is_ok() {
                                     last_level_hour = hour_index;
@@ -330,7 +495,7 @@ pub fn spawn_loader(
                             }
                             if reload_levels {
                                 if let Ok(lv) = db.levels_since(hour_index - crate::autonomy::WINDOW_HOURS as i64) {
-                                    hist.write().unwrap().levels = lv;
+                                    edit(&hist, |h| h.levels = upto_all(lv, view_to));
                                 }
                             }
                             // alertes : nouvelles -> journal (+ notification), disparues -> résolues
@@ -340,26 +505,13 @@ pub fn spawn_loader(
                             // alertes en sourdine : retirées tant que leur jour de fin n'est pas atteint (elles reviennent ensuite si le problème dure)
                             let snoozed = db.snoozed_active(day).unwrap_or_default();
                             now.retain(|a| !snoozed.iter().any(|sn| sn.key == a.key()));
-                            {
-                                let mut h = hist.write().unwrap();
+                            edit(&hist, |h| {
                                 h.ignored = ignored;
                                 h.prod_thr = prod_thr;
                                 h.snoozed = snoozed;
                                 h.game_day = day;
-                            }
-                            let mut to_notify: Vec<(String, String)> = Vec::new();
-                            let clock = format!("{hh:02}:{mm:02}");
-                            for a in &now {
-                                let k = a.key();
-                                if !active.contains_key(&k) {
-                                    if let Ok(row) = db.insert_alert(a, day, &clock, hour_index, false) {
-                                        active.insert(k, row);
-                                        if armed && cfg.notify && (!cfg.notify_critical_only || a.severity == crate::alerts::Severity::Critical) {
-                                            to_notify.push((a.title(cfg.lang), a.detail.clone()));
-                                        }
-                                    }
-                                }
-                            }
+                            });
+                            let to_notify = sync_alerts(db, &g, &now, &mut active, (day, &clock, hour_index), (armed && cfg.notify).then_some(&cfg));
                             // une seule notification par lot : un toast s'il n'y en a qu'une, un résumé s'il y en a plusieurs
                             match to_notify.len() {
                                 0 => {}
@@ -370,21 +522,16 @@ pub fn spawn_loader(
                                     crate::notify::toast(&head, &body);
                                 }
                             }
-                            let live: std::collections::HashSet<String> = now.iter().map(|a| a.key()).collect();
-                            let gone: Vec<String> = active.keys().filter(|k| !live.contains(*k)).cloned().collect();
-                            for k in gone {
-                                if let Some(row) = active.remove(&k) {
-                                    let _ = db.resolve_alert(row, hour_index);
-                                }
-                            }
-                            armed = true;
-                            hist.write().unwrap().current = now;
+                            // les alertes déjà là au chargement ne notifient pas : on attend d'avoir lu toutes les sections
+                            armed = armed || alert_sections_ready(&g) || loaded_at.elapsed() >= ARM_DELAY;
+                            edit(&hist, |h| h.current = now);
                         }
                         let journal = db.journal(300).unwrap_or_default();
                         let unread = db.unread_count().unwrap_or(0);
-                        let mut h = hist.write().unwrap();
-                        h.journal = journal;
-                        h.unread = unread;
+                        edit(&hist, |h| {
+                            h.journal = journal;
+                            h.unread = unread;
+                        });
                     }
                 }
                 force = false;
@@ -425,7 +572,7 @@ mod tests {
 
     /// Écrit un fichier de section comme le mod, daté de « il y a `age_s` secondes ».
     fn put(dir: &Path, name: &str, session: Option<&str>, data: Value, age_s: u64) {
-        let mut v = serde_json::json!({"seq": 1, "gameTime": {"monotonicDay": 10, "hour": 8, "minute": 0}, "data": data});
+        let mut v = serde_json::json!({"seq": 1, "role": "single", "gameTime": {"monotonicDay": 10, "hour": 8, "minute": 0}, "data": data});
         if let Some(s) = session {
             v["session"] = Value::String(s.to_string());
         }
@@ -538,7 +685,7 @@ mod tests {
         put(&dir, "farm", Some("S1"), farm(4, 1_000_000.0, 60_000.0), 0);
         put(&dir, "storage", Some("S1"), storage, 0);
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
-        let hist = Arc::new(RwLock::new(crate::history::HistoryView::default()));
+        let hist = crate::history::SharedView::default();
         let settings = Arc::new(RwLock::new(crate::settings::Settings { notify: false, ..Default::default() }));
         spawn_loader(Arc::new(RwLock::new(dir.clone())), snap.clone(), hist.clone(), settings, eframe::egui::Context::default());
         std::thread::sleep(Duration::from_millis(2500));
@@ -564,6 +711,165 @@ mod tests {
         assert!(old.stock_since(0).unwrap().contains_key("WHEAT"));
         assert!(new.stock_since(0).unwrap().is_empty(), "le stockage de l'ancienne partie a été écrit dans l'historique de la nouvelle");
         assert_eq!(old.money_since(0).unwrap().iter().map(|m| m.1).collect::<Vec<_>>(), vec![1_000_000.0]);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    fn section(data: Value, role: &str, modified: SystemTime) -> Section {
+        Section { seq: 1, wall: String::new(), modified, game_time: Value::Null, data, mod_version: String::new(), role: role.into(), session: String::new() }
+    }
+
+    fn snap_of(sections: &[(&str, Value)]) -> Snapshot {
+        let mut snap = Snapshot::default();
+        for (n, d) in sections {
+            snap.sections.insert((*n).to_string(), Arc::new(section(d.clone(), "single", SystemTime::now())));
+        }
+        snap
+    }
+
+    fn alert(kind: &str, severity: crate::alerts::Severity, value: f64) -> crate::alerts::Alert {
+        crate::alerts::Alert { severity, kind: kind.into(), id: "a".into(), subject: "Étable".into(), value, detail: String::new() }
+    }
+
+    /// « Seulement les alertes graves » : une alerte orange qui devient rouge doit notifier, et le journal suivre la gravité dans les deux sens.
+    #[test]
+    fn worsening_alert_notifies_and_updates_the_journal() {
+        use crate::alerts::Severity::{Critical, Warn};
+        let dir = tmp_dir("sync_worse");
+        let db = crate::history::History::open_at(&dir.join("s.sqlite")).unwrap();
+        let g = snap_of(&[("husbandries", serde_json::json!([]))]);
+        let cfg = crate::settings::Settings { notify_critical_only: true, ..Default::default() };
+        let mut active = HashMap::new();
+        let mut run = |a: crate::alerts::Alert, hour: i64| sync_alerts(&db, &g, &[a], &mut active, (hour / 24, "08:00", hour), Some(&cfg)).len();
+        assert_eq!(run(alert("food", Warn, 29.0), 240), 0, "orange : pas de notification dans ce réglage");
+        db.mark_all_read().unwrap();
+        assert_eq!(run(alert("food", Critical, 14.0), 264), 1, "devient rouge : notification");
+        let j = db.journal(10).unwrap();
+        assert_eq!((j.len(), j[0].severity, j[0].value, j[0].day, j[0].read), (1, 2, 14.0, 11, false));
+        assert_eq!(run(alert("food", Critical, 10.0), 265), 0, "toujours rouge : une seule notification");
+        db.mark_all_read().unwrap();
+        assert_eq!(run(alert("food", Warn, 25.0), 266), 0);
+        let j = db.journal(10).unwrap();
+        assert_eq!((j.len(), j[0].severity, j[0].value, j[0].read), (1, 1, 25.0, true), "s'améliore : mise à jour discrète");
+        assert_eq!(run(alert("food", Critical, 12.0), 267), 1, "s'aggrave de nouveau");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Chargement partiel : une section pas encore lue n'efface pas ses alertes ; lue et sans problème, elle les efface.
+    #[test]
+    fn partial_load_keeps_alerts_until_their_section_is_read() {
+        use crate::alerts::Severity::Warn;
+        let dir = tmp_dir("sync_partial");
+        let db = crate::history::History::open_at(&dir.join("s.sqlite")).unwrap();
+        let mut active = HashMap::new();
+        let full = snap_of(&[("husbandries", serde_json::json!([])), ("storage", serde_json::json!({}))]);
+        sync_alerts(&db, &full, &[alert("food", Warn, 20.0), alert("silo", Warn, 95.0)], &mut active, (10, "08:00", 248), None);
+        let partial = snap_of(&[("farm", serde_json::json!({})), ("storage", serde_json::json!({}))]);
+        sync_alerts(&db, &partial, &[], &mut active, (10, "08:00", 248), None);
+        assert_eq!(active.keys().cloned().collect::<Vec<_>>(), vec!["food:a"], "le silo est lu (réglé), les animaux ne le sont pas");
+        assert_eq!(db.journal(10).unwrap().len(), 1);
+        sync_alerts(&db, &full, &[], &mut active, (10, "08:00", 248), None);
+        assert!(active.is_empty() && db.journal(10).unwrap().is_empty());
+        // notifications permises seulement quand tout est là ; les prêts comptent si leur mod est présent
+        let all: Vec<(&str, Value)> = ALERT_SECTIONS.iter().map(|n| (*n, serde_json::json!({}))).collect();
+        assert!(alert_sections_ready(&snap_of(&all)) && !alert_sections_ready(&snap_of(&all[1..])));
+        let mut bank = all.clone();
+        bank.push(("rules", serde_json::json!({"bank": {"present": true}})));
+        assert!(!alert_sections_ready(&snap_of(&bank)) && !alert_source_read(&snap_of(&bank), "loan"));
+        bank.push(("bank", serde_json::json!({})));
+        assert!(alert_sections_ready(&snap_of(&bank)) && alert_source_read(&snap_of(&bank), "loan"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Retour en arrière : jamais sur une seule lecture, jamais pour le client d'un serveur, et rien à faire quand la partie avance.
+    #[test]
+    fn rewind_needs_two_reads_and_a_trusted_clock() {
+        let dir = tmp_dir("rewind_step");
+        let db = crate::history::History::open_at(&dir.join("s.sqlite")).unwrap();
+        db.record_money(400, 1.0).unwrap();
+        let backups = dir.join("backups");
+        let t = SystemTime::now();
+        let farm = |role: &str, s: u64| section(Value::Null, role, t + Duration::from_secs(s));
+        let mut client = Rewind::default();
+        for s in 0..3 {
+            client.step(&db, &backups, "K", &farm("client", s), 248, "08:00").unwrap();
+        }
+        assert!(client.done && db.last_hour().unwrap() == Some(400) && !backups.exists());
+        let mut r = Rewind::default();
+        r.step(&db, &backups, "K", &farm("single", 0), 248, "08:00").unwrap();
+        r.step(&db, &backups, "K", &farm("single", 0), 248, "08:00").unwrap();
+        assert!(!r.done && db.last_hour().unwrap() == Some(400), "le même fichier relu ne confirme rien");
+        r.step(&db, &backups, "K", &farm("single", 2), 248, "08:00").unwrap();
+        assert!(r.done && db.last_hour().unwrap().is_none());
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+        let mut ahead = Rewind::default();
+        db.record_money(248, 1.0).unwrap();
+        ahead.step(&db, &backups, "K", &farm("single", 0), 249, "09:00").unwrap();
+        assert!(ahead.done && db.last_hour().unwrap() == Some(248));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// De bout en bout : la base va jusqu'à l'heure 400, la partie rechargée est à l'heure 248.
+    #[test]
+    fn loader_rewinds_history_after_a_copy() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tmp_dir("loader_rewind");
+        std::env::set_var("APPDATA", &tmp);
+        let dir = tmp.join("export");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = crate::history::History::open("Le_Mechet_4").unwrap();
+        old.record_money(247, 5.0).unwrap();
+        old.record_money(248, 6.0).unwrap();
+        old.record_money(400, 9.0).unwrap();
+        put(&dir, "farm", Some("S1"), farm(4, 7.0, 60_000.0), 2);
+        let hist = crate::history::SharedView::default();
+        let settings = Arc::new(RwLock::new(crate::settings::Settings { notify: false, ..Default::default() }));
+        spawn_loader(Arc::new(RwLock::new(dir.clone())), Arc::new(RwLock::new(Snapshot::default())), hist.clone(), settings, eframe::egui::Context::default());
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(hist.read().unwrap().money, vec![(247.0, 5.0), (248.0, 6.0)], "le futur n'est pas affiché");
+        assert_eq!(old.money_since(0).unwrap(), vec![(247.0, 5.0), (248.0, 6.0), (400.0, 9.0)], "une seule lecture : rien n'est écrit ni supprimé");
+        put(&dir, "farm", Some("S1"), farm(4, 7.0, 62_000.0), 0);
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(old.money_since(0).unwrap(), vec![(247.0, 5.0), (248.0, 7.0)]);
+        let copies: Vec<PathBuf> = std::fs::read_dir(crate::history::base_dir().join("backups")).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(crate::history::History::open_at(&copies[0]).unwrap().money_since(0).unwrap(), vec![(247.0, 5.0), (248.0, 6.0), (400.0, 9.0)]);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    /// Base impossible à ouvrir : le problème est signalé, puis l'historique repart tout seul. Joueur sans ferme (`money` absent) : pas de point à 0 €.
+    #[test]
+    fn loader_retries_a_locked_database_and_skips_missing_money() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tmp_dir("loader_retry");
+        std::env::set_var("APPDATA", &tmp);
+        let dir = tmp.join("export");
+        std::fs::create_dir_all(&dir).unwrap();
+        // un dossier à la place du fichier de la base
+        let blocker = crate::history::base_dir().join("Le_Mechet_4.sqlite");
+        std::fs::create_dir_all(&blocker).unwrap();
+        let mut data = farm(4, 0.0, 60_000.0);
+        data.as_object_mut().unwrap().remove("money");
+        put(&dir, "farm", Some("S1"), data, 0);
+        let hist = crate::history::SharedView::default();
+        let settings = Arc::new(RwLock::new(crate::settings::Settings { notify: false, ..Default::default() }));
+        spawn_loader(Arc::new(RwLock::new(dir.clone())), Arc::new(RwLock::new(Snapshot::default())), hist.clone(), settings, eframe::egui::Context::default());
+        std::thread::sleep(Duration::from_millis(1500));
+        {
+            let h = hist.read().unwrap();
+            assert!(matches!(h.problem, Some(crate::history::Problem::Open(_))) && h.save_key.is_empty());
+        }
+        std::fs::remove_dir(&blocker).unwrap();
+        std::thread::sleep(DB_RETRY + Duration::from_millis(2500));
+        {
+            let h = hist.read().unwrap();
+            assert_eq!((h.problem.clone(), h.save_key.as_str()), (None, "Le_Mechet_4"));
+        }
+        // une écriture de plus du mod, toujours sans argent
+        let mut data = farm(4, 0.0, 62_000.0);
+        data.as_object_mut().unwrap().remove("money");
+        put(&dir, "farm", Some("S1"), data, 0);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(crate::history::History::open("Le_Mechet_4").unwrap().money_since(0).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(tmp);
     }
 
@@ -602,7 +908,7 @@ mod tests {
         std::env::set_var("APPDATA", &tmp);
         let dir = Arc::new(RwLock::new(PathBuf::from(data_dir)));
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
-        let hist = Arc::new(RwLock::new(crate::history::HistoryView::default()));
+        let hist = crate::history::SharedView::default();
         let settings = Arc::new(RwLock::new(crate::settings::Settings { notify: false, ..Default::default() }));
         spawn_loader(dir, snap, hist.clone(), settings, eframe::egui::Context::default());
         std::thread::sleep(Duration::from_millis(2500));

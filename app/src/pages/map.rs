@@ -45,6 +45,11 @@ fn map_art(map_id: &str) -> Option<&'static MapArt> {
 }
 const MAX_ZOOM: f32 = 4.0;
 
+/// Zoom le plus fort : jamais sous le zoom « tout voir », qui dépasse 4 sur une petite carte dans une très grande fenêtre (`clamp` paniquerait).
+fn max_zoom(min_zoom: f32) -> f32 {
+    MAX_ZOOM.max(min_zoom)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Field,
@@ -858,11 +863,12 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
 
     // positions des bâtiments (placeables) par identifiant et par nom, pour la production et le stockage
     let placeables = arr(snap.data("placeables"), "placeables");
-    let by_id: HashMap<&str, (f32, f32)> = placeables.iter().map(|p| (s(p, "id"), xz(p))).collect();
+    let by_id: HashMap<&str, (f32, f32)> = placeables.iter().filter(|p| !s(p, "id").is_empty()).map(|p| (s(p, "id"), xz(p))).collect();
     let by_name: HashMap<&str, (f32, f32)> = placeables.iter().map(|p| (s(p, "name"), xz(p))).collect();
 
     if layers.storage {
-        let mut seen: HashMap<String, usize> = HashMap::new();
+        // bâtiment -> (repère, remplissage affiché)
+        let mut seen: HashMap<String, (usize, f64)> = HashMap::new();
         for si in &merged_silos(snap.data("storage")) {
             if s(si, "kind") == "manureHeap" {
                 continue;
@@ -876,15 +882,16 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
             };
             let sub = pct.map(|p| format!("{} {:.0} %", if fr { "rempli à" } else { "filled" }, p)).unwrap_or_default();
             // plusieurs stockages dans un même bâtiment : un seul repère, le plus rempli
-            match seen.get(&id) {
-                Some(&i) => {
-                    if pct.unwrap_or(0.0) > 0.0 && out[i].sub < sub {
-                        out[i].sub = sub;
-                        out[i].color = color;
+            match seen.get_mut(&id) {
+                Some((i, fullest)) => {
+                    if pct.unwrap_or(0.0) > *fullest {
+                        *fullest = pct.unwrap_or(0.0);
+                        out[*i].sub = sub;
+                        out[*i].color = color;
                     }
                 }
                 None => {
-                    seen.insert(id.clone(), out.len());
+                    seen.insert(id.clone(), (out.len(), pct.unwrap_or(0.0)));
                     out.push(Marker { kind: Kind::Storage, id, title: s(si, "name").to_string(), sub, pos, color, ring: false });
                 }
             }
@@ -893,7 +900,8 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
 
     if layers.production {
         for p in list(snap.data("productions")) {
-            let Some(&pos) = by_name.get(s(p, "name")) else { continue };
+            // par identifiant (deux usines peuvent porter le même nom) ; le nom ne sert que si l'identifiant est inconnu
+            let Some(&pos) = by_id.get(s(p, "id")).or_else(|| by_name.get(s(p, "name"))) else { continue };
             let (label, color) = match productions::site_state(p) {
                 productions::Site::Running => (if fr { "en marche" } else { "running" }, pal().green),
                 productions::Site::Blocked => (if fr { "bloquée" } else { "blocked" }, pal().red),
@@ -974,6 +982,7 @@ fn map_hints(snap: &Snapshot, settings: &Settings) -> mapimg::Hints {
         game_dir: text("gameDir"),
         docs_root,
         cache_dir: crate::history::base_dir().join("maps"),
+        max_side: None,
     }
 }
 
@@ -1254,7 +1263,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
         st.fit = true;
     }
     if st.tex.is_none() && st.loading.is_none() && !st.tex_failed && !map_id.is_empty() {
-        st.loading = Some(mapimg::spawn(hints.clone()));
+        // limite de la carte graphique : une texture plus grande arrêterait l'application
+        st.loading = Some(mapimg::spawn(mapimg::Hints { max_side: Some(ui.ctx().input(|i| i.max_texture_side)), ..hints.clone() }));
     }
     if let Some(rx) = &st.loading {
         use std::sync::mpsc::TryRecvError;
@@ -1347,12 +1357,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     // le point sous le curseur reste fixe pendant le zoom
                     let at = pointer.unwrap_or(rect.center());
                     let before = st.center + (at - rect.center()) / st.zoom;
-                    st.zoom = (st.zoom * factor).clamp(st.min_zoom, MAX_ZOOM);
+                    st.zoom = (st.zoom * factor).clamp(st.min_zoom, max_zoom(st.min_zoom));
                     st.center = before - (at - rect.center()) / st.zoom;
                     ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
                 }
             }
-            st.zoom = st.zoom.clamp(st.min_zoom, MAX_ZOOM);
+            st.zoom = st.zoom.clamp(st.min_zoom, max_zoom(st.min_zoom));
             st.center.x = st.center.x.clamp(bounds.min.x, bounds.max.x);
             st.center.y = st.center.y.clamp(bounds.min.y, bounds.max.y);
 
@@ -1639,7 +1649,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             st.zoom = (st.zoom / 1.4).max(st.min_zoom);
                         }
                         if icon_button(ui, crate::icons::ZOOM_IN, true).on_hover_text(if fr { "Zoomer" } else { "Zoom in" }).clicked() {
-                            st.zoom = (st.zoom * 1.4).min(MAX_ZOOM);
+                            st.zoom = (st.zoom * 1.4).min(max_zoom(st.min_zoom));
                         }
                         if icon_button(ui, crate::icons::MAXIMIZE, true).on_hover_text(if fr { "Tout voir" } else { "Fit all" }).clicked() {
                             st.fit = true;
@@ -1700,7 +1710,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                             if let Some(fr_) = vehicles::diesel_frac(v) {
                                                 kv(ui, "Diesel", format!("{:.0} %", fr_ * 100.0), if fr_ * 100.0 < vehicles::FUEL_LOW { pal().orange } else { pal().text });
                                             }
-                                            kv(ui, if fr { "État" } else { "Condition" }, format!("{:.0} %", vehicles::condition(v)), if vehicles::condition_low(v) { pal().orange } else { pal().text });
+                                            kv(ui, if fr { "État" } else { "Condition" }, vehicles::pct_text(lang, vehicles::condition_known(v), 0), if vehicles::condition_low(v) { pal().orange } else { pal().text });
                                             kv(ui, if fr { "Valeur" } else { "Value" }, format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().text);
                                         }
                                     }
@@ -1736,6 +1746,32 @@ mod tests {
         let snap: Shared = std::sync::Arc::new(std::sync::RwLock::new(Snapshot::default()));
         crate::data::poll_once(&std::path::PathBuf::from(dir), &snap);
         snap
+    }
+
+    /// Deux usines de même nom : chacune à sa place ; plusieurs stockages dans un bâtiment : le plus rempli (85 % devant 9 %).
+    #[test]
+    fn markers_use_ids_and_compare_numbers() {
+        let mut snap = Snapshot::default();
+        for (name, data) in [
+            ("placeables", json!({"placeables": [{"id": "a", "name": "Moulin", "x": 10.0, "z": 20.0}, {"id": "b", "name": "Moulin", "x": 300.0, "z": 400.0}, {"id": "s", "name": "Silo", "x": 1.0, "z": 2.0}]})),
+            ("productions", json!([{"id": "a", "name": "Moulin"}, {"id": "b", "name": "Moulin"}, {"id": "", "name": "Silo"}])),
+            ("storage", json!({"silos": [
+                {"id": "s", "kind": "silo", "name": "Silo", "capacity": 100.0, "contents": [{"fillType": "WHEAT", "level": 85.0}]},
+                {"id": "s", "kind": "siloExtension", "name": "Silo", "capacity": 100.0, "contents": [{"fillType": "WHEAT", "level": 9.0}]}]})),
+        ] {
+            snap.sections.insert(name.into(), std::sync::Arc::new(crate::data::parse_section(&json!({"seq": 1, "data": data}).to_string(), std::time::SystemTime::now()).unwrap()));
+        }
+        let ms = markers(&snap, Lang::Fr, &Settings::default(), &[], &Layers::default(), Mode::Crops, &HashMap::new(), false);
+        let prod: Vec<(f32, f32)> = ms.iter().filter(|m| m.kind == Kind::Production).map(|m| m.pos).collect();
+        assert_eq!(prod, vec![(10.0, 20.0), (300.0, 400.0), (1.0, 2.0)], "sans identifiant : repli sur le nom");
+        let st: Vec<&str> = ms.iter().filter(|m| m.kind == Kind::Storage).map(|m| m.sub.as_str()).collect();
+        assert_eq!(st, vec!["rempli à 85 %"]);
+    }
+
+    #[test]
+    fn zoom_range_is_never_inverted() {
+        assert_eq!(max_zoom(0.3), 4.0);
+        assert_eq!(max_zoom(5.5), 5.5);
     }
 
     #[test]

@@ -53,12 +53,17 @@ g_currentMission = {
   getIsClient = function() return true end,
   missionDynamicInfo = { isMultiplayer = MULTI, serverName = "Serveur test" },
   vehicleSystem = { vehicles = { veh(1, 1), veh(2, 2) } },
-  placeableSystem = { placeables = {} },
+  -- object storage as a client receives it: one sample object per group + numObjects; the host holds every object
+  placeableSystem = { placeables = { { ownerFarmId = 1, getUniqueId = function() return "os" end, getName = function() return "Hangar" end,
+    spec_objectStorage = { capacity = 250, objectInfos = ISSERVER
+      and { { numObjects = 3, objects = { { baleAttributes = { fillType = 2, fillLevel = 4000 } }, { baleAttributes = { fillType = 2, fillLevel = 4000 } }, { baleAttributes = { fillType = 2, fillLevel = 4000 } } } } }
+      or { { numObjects = 50, objects = { { baleAttributes = { fillType = 2, fillLevel = 4000 } } } }, { numObjects = 7, objects = { {} } } } } } } },
   environment = { currentDay = 1, currentMonotonicDay = 1, dayTime = 0, currentHour = 8, currentMinute = 0, currentPeriod = 1, currentDayInPeriod = 1, currentYear = 1, daysPerPeriod = 1 },
 }
 if DEDICATED then g_dedicatedServer = {} end
 dofile(MODPATH)
-function runUpdates(n, dt) for i = 1, n do for _, l in ipairs(listeners) do if l.update then l:update(dt) end end end end
+-- n x dt ms of play, in frames of 100 ms (one section at most runs per frame)
+function runUpdates(n, dt) for i = 1, n * dt / 100 do for _, l in ipairs(listeners) do if l.update then l:update(100) end end end end
 for _, l in ipairs(listeners) do if l.loadMap then l:loadMap("x") end end
 '''
 
@@ -119,7 +124,9 @@ check("mpdiag pass 2: density share grows after the maps arrive", md2["pass"] ==
 fin = rd(out, "finances")["data"]
 check("finances: money hook never fired on a client -> session totals flagged as not observed", fin["session"]["observed"] is False)
 lua.execute("Farm.changeBalance(theFarm, 500, { statistic = 'harvestIncome' }); runUpdates(3, 3000)")
-check("finances: observed once the hook fires", rd(out, "finances")["data"]["session"]["observed"] is True)
+check("finances: one movement seen by a client does not make the totals reliable", rd(out, "finances")["data"]["session"]["observed"] is False)
+so = [s for s in rd(out, "storage")["data"]["silos"] if s["kind"] == "objectStorage"][0]
+check("storage: 50 identical bales sent as one sample count for 50; an unreadable group still takes its 7 places", so["contents"] == [{"fillType": "WHEAT", "title": "Blé", "level": 200000, "count": 50}] and so["stored"] == 57)
 lua.execute("runUpdates(60, 3000)")  # 180 s more, 20 passes at most
 lua.execute("runUpdates(300, 3000)")
 check("mpdiag stops: 1 pass at prefill + 20 timed passes", lua.eval("Almanach.mpdiagPass") == 21)
@@ -132,6 +139,8 @@ lua.execute("Mission00.loadMission00Finished(); Mission00.onStartMission(); runU
 check("role = host, prefill forced as in single player", lua.eval("Almanach.role.name") == "host" and lua.eval("Almanach.prefilled") is True)
 check("mpdiag written on the host too (to compare with the client)", "mpdiag.json" in files(out))
 check("finances: observed on the server side", rd(out, "finances")["data"]["session"]["observed"] is True)
+so = [s for s in rd(out, "storage")["data"]["silos"] if s["kind"] == "objectStorage"][0]
+check("storage: the host counts its real objects, not multiplied", so["contents"][0]["count"] == 3 and so["contents"][0]["level"] == 12000 and so["stored"] == 3)
 shutil.rmtree(out)
 
 print("single player")

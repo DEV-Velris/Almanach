@@ -78,6 +78,15 @@ impl Units {
         format!("{} L", fmt_int(lang, liters))
     }
 
+    /// Quantité comparable d'un produit à l'autre, pour trier : tonnes si affichées en tonnes, sinon milliers de litres
+    /// (un liquide reste en litres même en mode tonnes, et 1 000 L pèsent à peu près 1 t).
+    pub fn qty_value(&self, fill: &str, liters: f64) -> f64 {
+        match self.mass_of(fill) {
+            Some(m) if self.tonnes => liters * m,
+            _ => liters / 1000.0,
+        }
+    }
+
     /// Valeur numérique du prix dans l'unité AFFICHÉE (€/t, €/100 kg ou €/1 000 L) : à utiliser pour trier,
     /// car le prix au litre du jeu ne suit pas l'ordre du prix à la tonne (masse par litre différente selon le produit).
     pub fn price_value(&self, fill: &str, per_liter: f64) -> f64 {

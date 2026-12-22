@@ -24,7 +24,7 @@ mod weather;
 
 use data::{Shared, Snapshot};
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke};
-use i18n::{fmt_int, t};
+use i18n::t;
 use settings::{Lang, PriceMode, QtyMode, Settings};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -68,7 +68,7 @@ struct App {
     snap: Shared,
     dir: Arc<RwLock<PathBuf>>,
     dir_edit: String,
-    hist: Arc<RwLock<history::HistoryView>>,
+    hist: history::SharedView,
     money_start: Option<f64>,
     /// partie à laquelle `money_start` et les états des écrans se rapportent (`Snapshot::epoch`)
     epoch: u64,
@@ -87,9 +87,16 @@ struct App {
     /// depuis quand l'écran Carte n'est plus affiché (pour libérer son fond de carte au bout d'un moment)
     map_left: Option<std::time::Instant>,
     shared_settings: Arc<RwLock<Settings>>,
+    /// réglages modifiés mais pas encore enregistrés (glissement en cours)
+    settings_unsaved: bool,
     db: Option<history::History>,
     db_key: String,
+    /// dernier essai d'ouverture de `db`
+    db_tried: Option<std::time::Instant>,
 }
+
+/// Bornes du zoom clavier (Ctrl + / Ctrl −) : egui permet 0,2 à 5, des tailles où les écrans ne tiennent plus.
+const UI_ZOOM: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -99,11 +106,11 @@ impl App {
         fonts::install(&cc.egui_ctx);
         let dir = Arc::new(RwLock::new(settings.resolved_data_dir()));
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
-        let hist = Arc::new(RwLock::new(history::HistoryView::default()));
+        let hist = history::SharedView::default();
         let shared_settings = Arc::new(RwLock::new(settings.clone()));
         data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), cc.egui_ctx.clone());
         let dir_edit = settings.data_dir.clone();
-        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, db: None, db_key: String::new() }
+        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, alert_count: usize) {
@@ -184,7 +191,7 @@ impl App {
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                chip(ui, t(lang, "top.money"), &format!("{} €", fmt_int(lang, data::f(farm, "money"))), true);
+                chip(ui, t(lang, "top.money"), &pages::farm::money_text(lang, farm), true);
                 if let Some(w) = farm.get("weather") {
                     let (label, _, _) = pages::farm::weather(lang, data::s(w, "type"));
                     chip(ui, &format!("{} °C", i18n::fmt_dec(lang, data::f(w, "temperature"), 0)), label, false);
@@ -200,8 +207,9 @@ impl App {
         });
     }
 
+    /// Applique les réglages tout de suite ; le fichier est écrit quand le bouton de la souris est relâché (voir la fin de `ui`).
     fn commit_settings(&mut self, ctx: &egui::Context) {
-        self.settings.save();
+        self.settings_unsaved = true;
         *self.shared_settings.write().unwrap() = self.settings.clone();
         // le thème change tout de suite, sans redémarrage
         let palette = self.settings.theme.palette();
@@ -282,8 +290,12 @@ impl eframe::App for App {
         }
         let snap: Snapshot = self.snap.read().unwrap().clone();
         let lang = self.settings.lang;
-        let hist = self.hist.read().unwrap().clone();
-        let alerts = hist.current.clone();
+        let zoom = ui.ctx().zoom_factor();
+        if !UI_ZOOM.contains(&zoom) {
+            ui.ctx().set_zoom_factor(zoom.clamp(*UI_ZOOM.start(), *UI_ZOOM.end()));
+        }
+        // un `Arc` : l'historique n'est pas recopié à chaque image
+        let hist: Arc<history::HistoryView> = self.hist.read().unwrap().clone();
         // une autre sauvegarde (ou la même rechargée) a pris la place : l'argent de départ, les sélections et les filtres de la précédente n'ont plus de sens
         if snap.epoch != self.epoch {
             self.epoch = snap.epoch;
@@ -299,13 +311,24 @@ impl eframe::App for App {
             self.market = Default::default();
             self.finances = Default::default();
         }
-        if self.money_start.is_none() && snap.sections.contains_key("farm") {
-            self.money_start = Some(data::f(snap.data("farm"), "money"));
+        if self.money_start.is_none() {
+            // absent pour un joueur sans ferme (multijoueur) : on attend d'avoir un vrai montant
+            self.money_start = snap.data("farm").get("money").and_then(serde_json::Value::as_f64);
         }
-        // connexion à la base de la sauvegarde en cours (pour « marquer comme lu »)
-        if hist.save_key != self.db_key && !hist.save_key.is_empty() {
-            self.db = history::History::open(&hist.save_key).ok();
-            self.db_key = hist.save_key.clone();
+        // connexion à la base de la sauvegarde en cours (pour « marquer comme lu ») ; retenue seulement si elle s'ouvre
+        if hist.save_key != self.db_key {
+            self.db = None;
+            self.db_key.clear();
+            if !hist.save_key.is_empty() && self.db_tried.map_or(true, |t| t.elapsed() > std::time::Duration::from_secs(5)) {
+                match history::History::open(&hist.save_key) {
+                    Ok(db) => {
+                        self.db = Some(db);
+                        self.db_key = hist.save_key.clone();
+                        self.db_tried = None;
+                    }
+                    Err(_) => self.db_tried = Some(std::time::Instant::now()),
+                }
+            }
         }
 
         egui::Panel::left("sidebar").exact_size(220.0).frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
@@ -322,8 +345,12 @@ impl eframe::App for App {
         let mut farm_go: Option<String> = None;
         let mut todo_go: Option<(&'static str, String)> = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+            if let Some(p) = &hist.problem {
+                ui.add(egui::Label::new(RichText::new(p.text(lang)).size(12.5).strong().color(pal().red)).wrap());
+                ui.add_space(6.0);
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.page {
-                Page::Farm => farm_go = pages::farm::show(ui, &snap, lang, &alerts, &hist, self.money_start),
+                Page::Farm => farm_go = pages::farm::show(ui, &snap, lang, &hist.current, &hist, self.money_start),
                 Page::Todo => todo_go = pages::todo::show(ui, &snap, lang, &self.settings, &hist, &mut self.todo),
                 Page::Contracts => pages::contracts::show(ui, &snap, lang, &mut self.contracts),
                 Page::Fields => fields_action = pages::fields::show(ui, &snap, lang, &self.settings, &hist, &mut self.fields),
@@ -356,6 +383,7 @@ impl eframe::App for App {
             None => None,
         };
 
+        drop(hist); // les demandes ci-dessous modifient la vue : sans ça, elle serait recopiée
         if action.test_toast {
             notify::toast(if lang == Lang::Fr { "Almanach : notification de test" } else { "Almanach: test notification" }, if lang == Lang::Fr { "Si tu vois ceci, les notifications fonctionnent." } else { "If you see this, notifications work." });
         }
@@ -371,7 +399,7 @@ impl eframe::App for App {
                     let _ = db.mark_read(*id);
                 }
             }
-            self.hist.write().unwrap().dirty = true;
+            history::edit(&self.hist, |h| h.dirty = true);
         }
         if action.snooze.is_some() || action.unsnooze.is_some() {
             if let Some(db) = &self.db {
@@ -383,37 +411,38 @@ impl eframe::App for App {
                     let _ = db.unsnooze(key);
                 }
             }
-            self.hist.write().unwrap().dirty = true;
+            history::edit(&self.hist, |h| h.dirty = true);
         }
         if let Some((key, on)) = animals_action.mute {
             if let Some(db) = &self.db {
                 let _ = db.set_ignored(&key, on);
             }
-            self.hist.write().unwrap().dirty = true;
+            history::edit(&self.hist, |h| h.dirty = true);
         }
         if let Some((key, on)) = productions_action.mute {
             if let Some(db) = &self.db {
                 let _ = db.set_ignored(&key, on);
             }
-            self.hist.write().unwrap().dirty = true;
+            history::edit(&self.hist, |h| h.dirty = true);
         }
         if let Some((key, pct)) = productions_action.threshold {
             if let Some(db) = &self.db {
                 let _ = db.set_prod_threshold(&key, pct);
             }
             // la valeur affichée vient de cette copie : on la met à jour tout de suite (le thread de données ne la relit que sous ~1 s), sinon un glissement « recolle » à l'ancienne valeur
-            let mut h = self.hist.write().unwrap();
-            match pct {
-                Some(p) => h.prod_thr.insert(key, p),
-                None => h.prod_thr.remove(&key),
-            };
-            h.dirty = true;
+            history::edit(&self.hist, |h| {
+                match pct {
+                    Some(p) => h.prod_thr.insert(key, p),
+                    None => h.prod_thr.remove(&key),
+                };
+                h.dirty = true;
+            });
         }
         if let Some((field, on)) = fields_action.set_pasture {
             if let Some(db) = &self.db {
                 let _ = db.set_ignored(&field, on);
             }
-            self.hist.write().unwrap().dirty = true;
+            history::edit(&self.hist, |h| h.dirty = true);
         }
         let go = action.go.or(map_action.go).or(todo_go).or(search_go).or(farm_go.map(|id| ("machines", id)));
         if let Some((cat, obj)) = go {
@@ -441,6 +470,17 @@ impl eframe::App for App {
                 "market" => Page::Market,
                 _ => self.page,
             };
+        }
+        // réglages : une seule écriture à la fin d'un glissement, pas une par cran
+        if self.settings_unsaved && !ui.ctx().input(|i| i.pointer.any_down()) {
+            self.settings_unsaved = false;
+            self.settings.save();
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.settings_unsaved {
+            self.settings.save();
         }
     }
 }

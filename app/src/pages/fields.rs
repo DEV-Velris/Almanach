@@ -91,7 +91,10 @@ impl Pf {
 pub struct Row<'a> {
     pub v: &'a Value,
     pub id: &'a str,
+    /// surface de la parcelle (ha)
     pub area: f64,
+    /// surface du champ lui-même (ha), souvent plus petite que la parcelle : c'est elle qu'on travaille
+    pub field_area: f64,
     pub crop_key: &'a str,
     pub crop: &'a str,
     pub gs: f64,
@@ -188,6 +191,7 @@ pub fn build_rows<'a>(snap: &'a Snapshot, ignored: &[String], settings: &Setting
                 v,
                 id,
                 area: f(v, "areaHa"),
+                field_area: if f(v, "fieldAreaHa") > 0.0 { f(v, "fieldAreaHa") } else { f(v, "areaHa") },
                 crop_key,
                 crop: s(v, "cropTitle"),
                 gs: f(v, "growthState"),

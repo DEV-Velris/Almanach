@@ -14,6 +14,7 @@ const ROW_H: f32 = 30.0;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Col {
     Name,
+    Owned,
     Price,
     Buyer,
     Trend,
@@ -163,6 +164,15 @@ fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
     }
 }
 
+/// Litres possédés par produit, toutes sources confondues (silos, balles, palettes) : mêmes chiffres que l'écran Stockage.
+fn owned_liters(stock: &[storage::Stock]) -> HashMap<&str, f64> {
+    let mut out = HashMap::new();
+    for r in stock {
+        *out.entry(r.fill.as_str()).or_insert(0.0) += r.liters;
+    }
+    out
+}
+
 /// Facteur saisonnier de la période (1..12) ; 1.0 si absent.
 pub fn season_factor(season: &[Value], period: i64) -> f64 {
     season.get(((period - 1).rem_euclid(12)) as usize).and_then(Value::as_f64).unwrap_or(1.0)
@@ -200,7 +210,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let all = rows(snap);
     let stations = arr(market, "stations");
     let stock = storage::build(snap);
-    let in_stock: std::collections::HashSet<&str> = stock.iter().map(|r| r.fill.as_str()).collect();
+    let owned = owned_liters(&stock);
     let mult = f(market, "priceMultiplier");
 
     // paires produit x acheteur en hausse / en baisse
@@ -254,7 +264,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     .iter()
                     .filter(|r| match st.filter {
                         Filter::All => true,
-                        Filter::MyStock => in_stock.contains(r.fill),
+                        Filter::MyStock => owned.contains_key(r.fill),
                         Filter::Rising => matches!(r.trend, Trend::Climbing | Trend::Demand),
                         Filter::Cereals => storage::category(r.fill) == storage::Filter::Cereals,
                         Filter::Fodder => storage::category(r.fill) == storage::Filter::Fodder,
@@ -264,6 +274,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 shown.sort_by(|a, b| {
                     let o = match st.sort {
                         Col::Name => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                        Col::Owned => {
+                            let q = |r: &Row| units.qty_value(r.fill, owned.get(r.fill).copied().unwrap_or(0.0));
+                            q(a).partial_cmp(&q(b)).unwrap_or(std::cmp::Ordering::Equal)
+                        }
                         Col::Price => units.price_value(a.fill, a.best).partial_cmp(&units.price_value(b.fill, b.best)).unwrap_or(std::cmp::Ordering::Equal),
                         Col::Buyer => a.buyer.to_lowercase().cmp(&b.buyer.to_lowercase()),
                         Col::Trend => a.trend.cmp(&b.trend),
@@ -274,11 +288,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 let per_page = if shown.len() <= fit { shown.len().max(1) } else { fit };
                 let pages = shown.len().div_ceil(per_page).max(1);
                 st.page = st.page.min(pages - 1);
-                let heads = [(Col::Name, if fr { "Produit" } else { "Product" }), (Col::Price, if fr { "Prix" } else { "Price" }), (Col::Buyer, if fr { "Meilleur acheteur" } else { "Best buyer" }), (Col::Trend, if fr { "Tendance" } else { "Trend" }), (Col::Name, if fr { "Saison (12 mois)" } else { "Season (12 months)" })];
-                let widths = col_widths(ui.available_width(), &[2.4, 1.8, 2.4, 1.1, 1.8]);
+                let heads = [(Col::Name, if fr { "Produit" } else { "Product" }), (Col::Owned, if fr { "Quantité possédée" } else { "Owned" }), (Col::Price, if fr { "Prix" } else { "Price" }), (Col::Buyer, if fr { "Meilleur acheteur" } else { "Best buyer" }), (Col::Trend, if fr { "Tendance" } else { "Trend" }), (Col::Name, if fr { "Saison (12 mois)" } else { "Season (12 months)" })];
+                let widths = col_widths(ui.available_width(), &[2.2, 1.8, 1.7, 2.2, 1.1, 1.6]);
                 table_header(ui, &widths, |i, ui| {
                     let (col, name) = heads[i];
-                    if i == 4 {
+                    if i == 5 {
                         ui.label(muted(name));
                         return;
                     }
@@ -296,9 +310,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let sel = st.selected.as_deref() == Some(r.fill);
                     let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match i {
                         0 => cell_text(ui, RichText::new(r.title).size(12.5).strong()),
-                        1 => cell_text(ui, RichText::new(units.price(lang, r.fill, r.best)).size(12.0).color(pal().accent)),
-                        2 => cell_text(ui, RichText::new(r.buyer).size(12.0)),
-                        3 => trend_tag(ui, lang, r.trend),
+                        1 => match owned.get(r.fill) {
+                            Some(l) => cell_text(ui, RichText::new(units.qty(lang, r.fill, *l)).size(12.0)),
+                            None => cell_text(ui, muted("—")),
+                        },
+                        2 => cell_text(ui, RichText::new(units.price(lang, r.fill, r.best)).size(12.0).color(pal().accent)),
+                        3 => cell_text(ui, RichText::new(r.buyer).size(12.0)),
+                        4 => trend_tag(ui, lang, r.trend),
                         _ => season_bars(ui, r.season, period),
                     });
                     if resp.clicked() {
@@ -324,7 +342,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
         } else {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let sel = st.selected.as_deref().and_then(|k| all.iter().find(|r| r.fill == k)).or_else(|| all.iter().find(|r| in_stock.contains(r.fill))).or_else(|| all.first());
+                let sel = st.selected.as_deref().and_then(|k| all.iter().find(|r| r.fill == k)).or_else(|| all.iter().find(|r| owned.contains_key(r.fill))).or_else(|| all.first());
                 let Some(r) = sel else {
                     ui.label(muted(if fr { "Aucun prix." } else { "No price." }));
                     return;
@@ -352,7 +370,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 if let Some((bp, bf)) = best_period(r.season) {
                     ui.label(muted(format!("{} {} · {} ×{} — {} {} · ×{}", if fr { "mois actuel" } else { "current month" }, period, if fr { "meilleur" } else { "best" }, fmt_dec(lang, bf, 2), if fr { "mois" } else { "month" }, bp, fmt_dec(lang, cur, 2))));
                     // « attendre ou vendre ? » : seulement si on a du stock de ce produit
-                    let owned: f64 = stock.iter().filter(|s| s.fill == r.fill).map(|s| s.liters).sum();
+                    let owned: f64 = owned.get(r.fill).copied().unwrap_or(0.0);
                     if owned > 0.0 && cur > 0.0 {
                         let now = owned * r.best;
                         let later = now / cur * bf;
@@ -465,6 +483,21 @@ mod tests {
         let d = great_demands(&demand_snap(false, 5000.0));
         assert_eq!((d[0].multiplier, d[0].duration), (None, None));
         assert_eq!(trend_of("GREAT_DEMAND"), Trend::Demand);
+    }
+
+    #[test]
+    fn owned_quantity_adds_every_source() {
+        let mut snap = Snapshot::default();
+        let storage = json!({
+            "silos": [{"id": "1", "kind": "silo", "contents": [{"fillType": "WHEAT", "level": 3000.0}]}],
+            "bales": [{"fillType": "STRAW", "level": 4000.0}],
+            "pallets": [{"fillType": "WHEAT", "level": 500.0}]
+        });
+        let j = json!({"seq": 1, "gameTime": null, "data": storage});
+        snap.sections.insert("storage".into(), std::sync::Arc::new(crate::data::parse_section(&j.to_string(), std::time::SystemTime::now()).unwrap()));
+        let stock = storage::build(&snap);
+        let owned = owned_liters(&stock);
+        assert_eq!((owned.get("WHEAT"), owned.get("STRAW"), owned.get("CANOLA")), (Some(&3500.0), Some(&4000.0), None));
     }
 
     #[test]

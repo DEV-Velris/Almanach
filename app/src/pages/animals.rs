@@ -175,6 +175,24 @@ pub fn water_pct(h: &Value) -> Option<f64> {
     stock_pct(h, "water")
 }
 
+/// Santé d'un bâtiment, pondérée par le nombre d'animaux de chaque groupe. La moyenne du mod (non pondérée avec un ancien mod) ne
+/// sert que si les groupes exportés ne couvrent pas tous les animaux (liste coupée à 40, santé inconnue).
+pub fn health(h: &Value) -> Option<f64> {
+    let known: Vec<(f64, f64)> = arr(h, "clusters").iter().filter_map(|c| Some((f(c, "animals"), c.get("health")?.as_f64()?))).collect();
+    let n: f64 = known.iter().map(|c| c.0).sum();
+    if n > 0.0 && n == f(h, "animals") {
+        return Some(known.iter().map(|c| c.0 * c.1).sum::<f64>() / n);
+    }
+    h.get("health").and_then(Value::as_f64)
+}
+
+/// Santé moyenne des animaux de ces bâtiments (ceux dont la santé est connue) ; `None` s'il n'y en a pas.
+fn average_health(buildings: &[&Value]) -> Option<f64> {
+    let known: Vec<(f64, f64)> = buildings.iter().filter_map(|h| Some((f(h, "animals"), health(h)?))).collect();
+    let n: f64 = known.iter().map(|x| x.0).sum();
+    (n > 0.0).then(|| known.iter().map(|x| x.0 * x.1).sum::<f64>() / n)
+}
+
 fn pct_cell(ui: &mut egui::Ui, v: Option<f64>, low: f64) {
     match v {
         Some(p) => {
@@ -191,7 +209,7 @@ fn sort_cmp(a: &Value, b: &Value, col: Col) -> std::cmp::Ordering {
     let key = |v: &Value| -> f64 {
         match col {
             Col::Animals => f(v, "animals"),
-            Col::Health => v.get("health").and_then(Value::as_f64).unwrap_or(-1.0),
+            Col::Health => health(v).unwrap_or(-1.0),
             Col::Productivity => v.get("productivity").and_then(Value::as_f64).unwrap_or(-1.0),
             Col::Food => food_pct(v).unwrap_or(-1.0),
             Col::Straw => straw_pct(v).unwrap_or(-1.0),
@@ -220,8 +238,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let all: Vec<&Value> = list(snap.data("husbandries")).iter().collect();
     let with_animals: Vec<&Value> = all.iter().copied().filter(|h| f(h, "animals") > 0.0 && !is_muted(hist, s(h, "id"))).collect();
     let total: f64 = all.iter().map(|h| f(h, "animals")).sum();
-    let health_w: f64 = with_animals.iter().map(|h| f(h, "animals") * f(h, "health")).sum();
-    let health_avg = if total > 0.0 { health_w / total } else { 0.0 };
+    let health_avg = average_health(&with_animals);
+    let (health_txt, health_ok) = (health_avg.map(|v| format!("{} %", fmt_dec(lang, v, 0))).unwrap_or("—".into()), health_avg.map(|v| v >= 99.5).unwrap_or(true));
     let min_prod = with_animals.iter().filter_map(|h| h.get("productivity").and_then(Value::as_f64).map(|p| (p, s(h, "name")))).min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let food_min = settings.rules.food_min;
     let critical: Vec<(&str, f64)> = with_animals.iter().filter_map(|h| food_pct(h).filter(|p| *p < food_min).map(|p| (s(h, "name"), p))).collect();
@@ -230,7 +248,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
         0 => kpi(ui, if fr { "Animaux" } else { "Animals" }, &fmt_int(lang, total), &format!("{} {} {}", if fr { "dans" } else { "in" }, all.len(), if fr { "bâtiments" } else { "buildings" }), pal().muted, pal().text),
-        1 => kpi(ui, if fr { "Santé moyenne" } else { "Average health" }, &format!("{} %", fmt_dec(lang, health_avg, 0)), if health_avg >= 99.5 { if fr { "aucun animal malade" } else { "no sick animal" } } else if fr { "à surveiller" } else { "keep an eye" }, if health_avg >= 99.5 { pal().green } else { pal().orange }, pal().text),
+        1 => kpi(ui, if fr { "Santé moyenne" } else { "Average health" }, &health_txt, if health_avg.is_none() { "" } else if health_ok { if fr { "aucun animal malade" } else { "no sick animal" } } else if fr { "à surveiller" } else { "keep an eye" }, if health_ok { pal().green } else { pal().orange }, pal().text),
         2 => kpi(ui, if fr { "Productivité minimale" } else { "Lowest productivity" }, &min_prod.map(|(p, _)| format!("{p:.0} %")).unwrap_or("—".into()), &min_prod.map(|(_, n)| n.to_string()).unwrap_or_default(), pal().orange, pal().text),
         _ => kpi(
             ui,
@@ -304,7 +322,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             bar(ui, (n / max.max(1.0)) as f32, pal().accent, 56.0);
                             ui.label(muted(format!("{} / {}", n as i64, max as i64)));
                         }
-                        2 => match h.get("health").and_then(Value::as_f64) {
+                        2 => match health(h) {
                             Some(v) if n > 0.0 => {
                                 ui.label(RichText::new(format!("{v:.0} %")).size(12.0));
                             }
@@ -469,6 +487,21 @@ mod tests {
         assert_eq!(building_label(Lang::Fr, &json!({"animalType": "SHEEP"})), "Moutons");
         assert_eq!(building_label(Lang::Fr, &json!({"animalType": "COW", "clusters": [{"subType": "GOAT"}]})), "Vaches");
         assert_eq!(species(&h(&["GOAT"])), vec!["GOAT"]);
+    }
+
+    #[test]
+    fn average_health_counts_the_same_animals_on_both_sides() {
+        let a = json!({"animals": 100.0, "health": 100.0});
+        let unknown = json!({"animals": 50.0});
+        assert_eq!(average_health(&[&a, &unknown]), Some(100.0), "santé inconnue : hors du calcul");
+        assert_eq!(average_health(&[&a, &json!({"animals": 100.0, "health": 50.0})]), Some(75.0));
+        assert_eq!(average_health(&[]), None);
+        // groupes de tailles différentes : pondérés (la moyenne par groupe du mod donnerait 50)
+        let groups = json!({"animals": 100.0, "health": 50.0, "clusters": [{"animals": 90.0, "health": 100.0}, {"animals": 10.0, "health": 0.0}]});
+        assert_eq!(health(&groups), Some(90.0));
+        // groupes incomplets : valeur du mod
+        let cut = json!({"animals": 200.0, "health": 50.0, "clusters": [{"animals": 90.0, "health": 100.0}]});
+        assert_eq!(health(&cut), Some(50.0));
     }
 
     #[test]

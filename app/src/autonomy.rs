@@ -4,7 +4,7 @@
 //! - observée : on relit les niveaux enregistrés (un point par heure de jeu, table `levels` de la sauvegarde) et on additionne
 //!   les BAISSES entre deux points (les remplissages ne comptent pas) ; consommation par jour = baisses / durée couverte ;
 //! - théorique (usines seulement) : chaînes activées × quantité par cycle × cycles par heure, à plein régime, donc une durée
-//!   MAXIMALE de consommation, c'est-à-dire un minimum de temps restant (« au plus »). Utilisée tant qu'on n'a pas de mesure.
+//!   MINIMALE : consommation maximale, donc le stock tient « au moins » ce temps-là. Utilisée tant qu'on n'a pas de mesure.
 //!
 //! Les durées sont en jours de jeu.
 use crate::data::*;
@@ -20,8 +20,8 @@ const MIN_SPAN_HOURS: f64 = 6.0;
 pub enum Estimate {
     /// mesure sur l'historique : durée en jours
     Observed(f64),
-    /// plein régime : le stock tient AU PLUS cette durée (jours)
-    AtMost(f64),
+    /// plein régime : le stock tient AU MOINS cette durée (jours)
+    AtLeast(f64),
     /// niveau mesuré sans aucune baisse sur la fenêtre : rien ne s'use
     Steady,
 }
@@ -71,7 +71,7 @@ pub fn theoretical_input(site: &Value, fill: &str, level: f64) -> Option<Estimat
     if per_hour <= 0.0 {
         return None;
     }
-    Some(Estimate::AtMost(level / (per_hour * 24.0)))
+    Some(Estimate::AtLeast(level / (per_hour * 24.0)))
 }
 
 /// Mesure si on en a une, sinon plein régime.
@@ -79,7 +79,7 @@ pub fn input_estimate(points: Option<&Vec<(f64, f64)>>, site: &Value, fill: &str
     points.and_then(|p| from_points(p, level)).or_else(|| theoretical_input(site, fill, level))
 }
 
-/// « ≈ 12 j », « ≈ 5 h », « au plus ≈ 3 j (plein régime) », « stable »…
+/// « ≈ 12 j », « ≈ 5 h », « au moins ≈ 3 j (plein régime) », « stable »…
 pub fn describe(lang: Lang, e: Estimate) -> String {
     let fr = lang == Lang::Fr;
     let span = |days: f64| -> String {
@@ -94,10 +94,10 @@ pub fn describe(lang: Lang, e: Estimate) -> String {
         }
     };
     match e {
-        // déjà vide : « vide » tout court (« tient vide » n'a pas de sens, ni « tient au plus vide »)
-        Estimate::Observed(d) | Estimate::AtMost(d) if d < 0.05 => span(d),
+        // déjà vide : « vide » tout court (« tient vide » n'a pas de sens, ni « tient au moins vide »)
+        Estimate::Observed(d) | Estimate::AtLeast(d) if d < 0.05 => span(d),
         Estimate::Observed(d) => format!("{} {}", if fr { "tient" } else { "lasts" }, span(d)),
-        Estimate::AtMost(d) => format!("{} {} ({})", if fr { "tient au plus" } else { "lasts at most" }, span(d), if fr { "plein régime" } else { "full speed" }),
+        Estimate::AtLeast(d) => format!("{} {} ({})", if fr { "tient au moins" } else { "lasts at least" }, span(d), if fr { "plein régime" } else { "full speed" }),
         Estimate::Steady => if fr { "consommation nulle observée".to_string() } else { "no consumption observed".to_string() },
     }
 }
@@ -208,7 +208,7 @@ pub fn describe_fill(lang: Lang, free: f64, per_day: f64) -> Option<String> {
 /// Durée en jours quand elle est connue (pour colorer : moins de 3 jours = orange).
 pub fn days(e: Estimate) -> Option<f64> {
     match e {
-        Estimate::Observed(d) | Estimate::AtMost(d) => Some(d),
+        Estimate::Observed(d) | Estimate::AtLeast(d) => Some(d),
         Estimate::Steady => None,
     }
 }
@@ -306,10 +306,11 @@ mod tests {
         assert_eq!(describe(Lang::Fr, Estimate::Observed(12.4)), "tient ≈ 12 j");
         assert_eq!(describe(Lang::Fr, Estimate::Observed(0.25)), "tient ≈ 6 h");
         assert_eq!(describe(Lang::En, Estimate::Observed(150.0)), "lasts > 100 d");
-        assert_eq!(describe(Lang::Fr, Estimate::AtMost(3.0)), "tient au plus ≈ 3 j (plein régime)");
+        assert_eq!(describe(Lang::Fr, Estimate::AtLeast(3.0)), "tient au moins ≈ 3 j (plein régime)");
+        assert_eq!(describe(Lang::En, Estimate::AtLeast(3.0)), "lasts at least ≈ 3 d (full speed)");
         assert_eq!(describe(Lang::Fr, Estimate::Observed(0.0)), "vide");
         assert_eq!(describe(Lang::En, Estimate::Observed(0.0)), "empty");
-        assert_eq!(describe(Lang::Fr, Estimate::AtMost(0.0)), "vide");
+        assert_eq!(describe(Lang::Fr, Estimate::AtLeast(0.0)), "vide");
     }
 
     #[test]
@@ -322,13 +323,13 @@ mod tests {
         ]});
         // 10 × 6 × 1/2 = 30 par heure = 720 par jour → 1440 L tiennent 2 jours
         match theoretical_input(&site, "FLOUR", 1440.0).unwrap() {
-            Estimate::AtMost(d) => assert!((d - 2.0).abs() < 1e-9),
+            Estimate::AtLeast(d) => assert!((d - 2.0).abs() < 1e-9),
             e => panic!("{e:?}"),
         }
         assert!(theoretical_input(&site, "SUGAR", 10.0).is_none());
         // la mesure passe devant le plein régime
         let pts = vec![(0.0, 100.0), (24.0, 90.0)];
         assert!(matches!(input_estimate(Some(&pts), &site, "FLOUR", 90.0), Some(Estimate::Observed(_))));
-        assert!(matches!(input_estimate(None, &site, "FLOUR", 1440.0), Some(Estimate::AtMost(_))));
+        assert!(matches!(input_estimate(None, &site, "FLOUR", 1440.0), Some(Estimate::AtLeast(_))));
     }
 }

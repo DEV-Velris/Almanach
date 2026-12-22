@@ -22,7 +22,8 @@ function getUserProfileAppPath() return OUT end
 function createFolder(p) os.execute("mkdir -p '" .. p .. "'") end
 function getDate(f) return "2026-12-06T20:00:00" end
 local _t = 0
-function getTimeSec() _t = _t + 0.002; return _t end
+CLOCK_STEP = 0.00002 -- seconds per clock read: the time budgets (4 ms / 150 ms) are counted in clock reads here
+function getTimeSec() _t = _t + CLOCK_STEP; return _t end
 function getWorldTranslation(n) return n*1.5, 10, n*2.5 end
 MathUtil = { round = function(v) return math.floor(v+0.5) end }
 Utils = { isBitSet = function(v, b) return v == b end, appendedFunction = function(old, new) return function(...) local r = old(...); new(...); return r end end }
@@ -36,7 +37,8 @@ VehiclePropertyState = { OWNED=1, LEASED=2, MISSION=3 }
 
 -- fill types
 local fts = { [1]={name="UNKNOWN",title="?"}, [2]={name="DIESEL",title="Diesel"}, [3]={name="WHEAT",title="Blé \"test\"", pricePerLiter=0.3, massPerLiter=0.0008, economy={factors={1,1,1,1,1.2,1,1,1,1,1,1,1}}},
-  [4]={name="WATER",title="Eau"}, [5]={name="STRAW",title="Paille"}, [6]={name="MILK",title="Lait"}, [7]={name="DEF",title="AdBlue"}, [8]={name="SILAGE",title="Ensilage"}, [9]={name="CHAFF",title="Hachis"}, [10]={name="MANURE",title="Fumier"} }
+  [4]={name="WATER",title="Eau"}, [5]={name="STRAW",title="Paille"}, [6]={name="MILK",title="Lait"}, [7]={name="DEF",title="AdBlue"}, [8]={name="SILAGE",title="Ensilage"}, [9]={name="CHAFF",title="Hachis"}, [10]={name="MANURE",title="Fumier"},
+  [11]={name="SUNFLOWER",title="Tournesol", massPerLiter=0.00035}, [12]={name="CANOLA",title="Colza", massPerLiter=0.0006123} }
 for i,f in ipairs(fts) do f.index = i end
 g_fillTypeManager = {
   fillTypes = fts,
@@ -149,7 +151,7 @@ local bale = setmetatable({ ownerFarmId=1, fillType=3, fillLevel=4000, getIsFerm
 
 local mission1 = { farmId=1, status=2, getUniqueId=function() return "m1" end, getMissionTypeName=function() return "harvestMission" end, getTitle=function() return "Moisson" end,
   getIsInProgress=function() return true end, getIsFinished=function() return false end, getReward=function() return 8000 end, getReimbursement=function() return 0 end,
-  getVehicleCosts=function() return 500 end, getActualVehicleCosts=function() return 0 end, getTotalReward=function() return 7500 end, getCompletion=function() return 0.35 end, getMinutesLeft=function() return 1200 end, field={ farmland={id=1} } }
+  getVehicleCosts=function() return 500 end, getActualVehicleCosts=function() return 0 end, getTotalReward=function() return 7500 end, completion=0.35, getMinutesLeft=function() return 1200 end, field={ farmland={id=1} } }
 
 g_currentMission = {
   isMissionStarted = true, time = 123456,
@@ -177,7 +179,8 @@ local function fieldMission(id, withModifier, partitions)
   local m = { farmId=1, status=1, getUniqueId=function() return id end, getMissionTypeName=function() return "harvestMission" end, getTitle=function() return id end,
     getIsInProgress=function() return false end, getIsFinished=function() return false end, getReward=function() return 100 end, getReimbursement=function() return 0 end,
     getVehicleCosts=function() return 0 end, getActualVehicleCosts=function() return 0 end, getTotalReward=function() return 100 end, getMinutesLeft=function() return 60 end,
-    field={ farmland={id=2} }, completionModifier = withModifier and {} or nil, completionPartitions = partitions, engineErrors = 0 }
+    field={ farmland={id=2} }, completionModifier = withModifier and {} or nil, completionPartitions = partitions, engineErrors = 0, getterCalls = 0,
+    completion = withModifier and 0.5 or 0 } -- refreshed by the server's updateTick, sent to the clients
   m.getFieldCompletion = function(self)
     if not self.isFieldCompletionInitialized then
       if self.completionModifier ~= nil then self.completionPartitions = { { wasCalculated=false } } end
@@ -187,13 +190,15 @@ local function fieldMission(id, withModifier, partitions)
     if not ok then self.engineErrors = self.engineErrors + 1; error("AbstractFieldMission.lua:472: attempt to index nil with number") end
     return 0.5
   end
-  m.getCompletion = function(self) return self:getFieldCompletion() / 1 end
+  m.getCompletion = function(self) self.getterCalls = self.getterCalls + 1; return self:getFieldCompletion() / 1 end
   return m
 end
 missionNotStarted = fieldMission("m_idle", false, nil)
 missionStarted    = fieldMission("m_run", true, nil)
 missionRunning    = fieldMission("m_run2", true, { { wasCalculated=true } })
-g_missionManager = { getMissions = function() return { mission1, missionNotStarted, missionStarted, missionRunning } end }
+missionLateClient = fieldMission("m_late", false, nil) -- joined after the start: no modifier here, the completion comes from the server
+missionLateClient.completion = 0.42
+g_missionManager = { getMissions = function() return { mission1, missionNotStarted, missionStarted, missionRunning, missionLateClient } end }
 g_currentMission.fieldGroundSystem = { getMaxValue = function(s, v) return ({[1]=3,[2]=2,[3]=1,[4]=3})[v] end }
 FieldDensityMap = { SPRAY_LEVEL = 1, LIME_LEVEL = 2, PLOW_LEVEL = 3, STONE_LEVEL = 4, TOTAL = "x" }
 Platform = { gameplay = { useLimeCounter = true, usePlowCounter = true } }
@@ -229,7 +234,8 @@ local bankSvc = { getTotalCapacity=function() return 3000000 end, getAvailableCa
   getLossProvision=function() return 4000 end, getCoverageRatio=function() return 125 end }
 local bankCredit = { getLiquidatedAssets=function() return 800000 end, getBorrowerLimit=function() return 600000 end, getEffectiveLimit=function() return 450000 end }
 local bankIncome = { getSafeAvgIncome=function() return 52000 end, hasHistory=function() return true end }
-local bankRepo = { getByFarm=function(s, id) local r = {} for _, l in ipairs(bankLoans) do if l.farmId == id then r[#r+1] = l end end return r end }
+BANK_LIST = { bankLoans[1], bankLoans[2], bankLoans[3] } -- the repository hands out its own list
+local bankRepo = { getByFarm=function(s, id) if id == 1 then return BANK_LIST end return {} end }
 local bankAnnual = { data = { [1] = { [1] = { interestPaid=900, principalPaid=8000, loansOpened=2, loansClosed=1 } } } }
 BANK_MANAGER = { rateModel=bankRates, ledger=bankLedger, bankService=bankSvc, creditService=bankCredit, incomeTracker=bankIncome, repository=bankRepo, annualReport=bankAnnual }
 FS25_ChangeLiter2Tonnes = { LiterInTonnenSettings = { pricePerTonne = true } }
@@ -252,6 +258,7 @@ FieldState = {}
 FieldState.__index = FieldState
 function FieldState.new() return setmetatable({ isValid=true, fruitTypeIndex=0, growthState=0, sprayLevel=0, limeLevel=0, plowLevel=0, stubbleShredLevel=0, rollerLevel=0, weedState=0, stoneLevel=0, waterLevel=0, sprayType=0, groundType=0 }, FieldState) end
 function FieldState:update(x, z)
+  FIELD_READS = (FIELD_READS or 0) + 1
   if x >= 700 and x <= 800 and z >= 700 and z <= 760 then
     -- coffee plantation (farmland 40, no Field object): rows leave gaps, the exact centre of a 16 m cell (x, z = 8 mod 16) is empty
     self.farmlandId = 40; self.groundType = 15
@@ -260,11 +267,11 @@ function FieldState:update(x, z)
   end
   if x >= 600 and x <= 700 and z >= 500 and z <= 560 then self.farmlandId = 43; if x < 604 then self.fruitTypeIndex = 28; self.growthState = 5 else self.fruitTypeIndex = 26; self.growthState = 3 end return end
   if x >= 500 and x <= 596 and z >= 500 and z <= 560 then self.farmlandId = 44; if x < 548 then self.fruitTypeIndex = 28; self.growthState = 5 else self.fruitTypeIndex = 26; self.growthState = 3 end return end
-  if x >= 300 and x <= 400 and z >= 300 and z <= 360 then self.farmlandId = 42; self.fruitTypeIndex = 26; self.growthState = 3; return end
+  if x >= 300 and x <= 400 and z >= 300 and z <= 360 then self.farmlandId = 42; self.fruitTypeIndex = MEADOW_PLANTED and 28 or 26; self.growthState = 3; return end
   if x >= -300 and x <= -200 and z >= -300 and z <= -200 then self.farmlandId = 41; self.fruitTypeIndex = 0; self.growthState = 0; return end
   self.farmlandId = 0
   self.fruitTypeIndex = 1; self.growthState = 7; self.sprayLevel = 2; self.limeLevel = 3; self.plowLevel = 1; self.groundType = 5; self.weedState = 4 end
-local f1 = { areaHa=2.5, getCenterOfFieldWorldPosition=function() return 100.5, 200.5 end,
+f1 = { areaHa=2.5, getCenterOfFieldWorldPosition=function() return 100.5, 200.5 end,
   densityMapPolygon={ pointsX={0,200,200,0}, pointsZ={0,0,400,400} }, fieldState = FieldState.new() }
 g_farmlandManager = { farmlands = { [1]={id=1, name="10", farmId=1, areaInHa=2.5, field=f1, price=50000, showOnFarmlandsScreen=true}, [2]={id=2, name="2", farmId=0, areaInHa=1, field=f1, price=30000},
    [3]={id=3,name="3",farmId=2,field=f1} }, getPricePerHa=function() return 60000 end }
@@ -285,9 +292,26 @@ g_farmlandManager.getFarmlandIdAtWorldPosition = function(self, x, z)
 end
 g_gui = { open = true, getIsGuiVisible = function(s) return s.open end }
 dofile(MODPATH)
-function runUpdates(n, dt)
-  for i=1,n do for _,l in ipairs(listeners) do if l.update then l:update(dt) end end end
+function frame(dt) for _,l in ipairs(listeners) do if l.update then l:update(dt) end end end
+-- n x dt ms of play, in frames of 100 ms (one section at most runs per frame)
+function runUpdates(n, dt) for i=1,n*dt/100 do frame(100) end end
+-- helpers of the audit tests
+function addOwnedFields(from, to)
+  for i = from, to do g_farmlandManager.farmlands[i] = { id = i, name = tostring(i), farmId = 1, areaInHa = 1, field = { areaHa = 1,
+    getCenterOfFieldWorldPosition = f1.getCenterOfFieldWorldPosition, densityMapPolygon = f1.densityMapPolygon } } end
 end
+function fieldPasses() -- passes of the fields section until it returns data: number of passes, ids, most fields read in one pass
+  local most = 0
+  for i = 1, 60 do
+    local before = Almanach.fieldScan and #Almanach.fieldScan.queue or 0
+    local d = Almanach:collectFields()
+    if i > 1 then most = math.max(most, before - #Almanach.fieldScan.queue) end
+    if d ~= nil then local ids = {}; for _, e in ipairs(d) do ids[#ids + 1] = e.id end; return i, table.concat(ids, ","), most end
+  end
+end
+realOpen = io.open
+function failOpen(pattern) io.open = function(p, m) if p:find(pattern) then return nil end return realOpen(p, m) end end
+function sectionOf(name) for _, s in ipairs(Almanach.sections) do if s.name == name then return s end end end
 for _,l in ipairs(listeners) do if l.loadMap then l:loadMap("x") end end
 function stop() for _,l in ipairs(listeners) do if l.deleteMap then l:deleteMap() end end end
 function start() for _,l in ipairs(listeners) do if l.loadMap then l:loadMap("x") end end end
@@ -390,6 +414,7 @@ if not missing:
     bk = J["bank"]["data"]
     check("bank: mod version + rules.bank", bk["version"] == "1.1.0.1" and J["rules"]["data"]["bank"] == {"present": True, "version": "1.1.0.1"})
     check("bank: only this farm's loans, ordered by id", [l["id"] for l in bk["loans"]] == [1, 2, 3])
+    check("bank: the mod's own list keeps its order", lua.eval("BANK_LIST[1].id == 2 and BANK_LIST[2].id == 1 and BANK_LIST[3].id == 3"))
     check("bank: loan fields", bk["loans"][0]["type"] == 1 and bk["loans"][0]["restAmount"] == 150000.46 and bk["loans"][0]["monthlyPayment"] == 3660.5 and bk["loans"][1]["type"] == 3 and bk["loans"][2]["paidOff"] is True)
     check("bank: infinite DSCR is left out (absent = unknown)", "dscr" not in bk["loans"][2])
     check("bank: outstanding = non paid-off rest amounts", bk["outstanding"] == 190000.46)
@@ -412,6 +437,7 @@ if not missing:
     check("productions: output mode sell", p["outputs"][0]["mode"] == "sell")
     h = J["husbandries"]["data"][0]
     check("husbandries: type + clusters", h["animalType"] == "COW" and len(h["clusters"]) == 2 and h["clusters"][0]["subType"] == "COW_HOLSTEIN")
+    check("husbandries: health weighted by the animals (5 at 80, 3 at 60)", h["health"] == 72.5)
     check("husbandries: productivity + conditions + food", h["productivity"] == 72 and len(h["conditions"]) == 2 and h["food"][0]["title"].startswith("RTM"))
     check("husbandries: cluster raw fields (no tables)", h["clusters"][0]["fields"].get("reproduction") == 0.4 and "visual" not in h["clusters"][0]["fields"])
     fl = J["fields"]["data"]
@@ -449,11 +475,12 @@ if not missing:
     check("market: great demands exported raw (station, product, multiplier, duration, running; strings dropped)", len(gd) == 1 and gd[0]["station"] == "Moulin" and gd[0]["fillTypeIndex"] == 3 and gd[0]["demandMultiplier"] == 1.4 and gd[0]["demandDuration"] == 12 and gd[0]["isRunning"] is True and "label" not in gd[0] and m["greatDemandsListFound"] is True)
     check("market: seasonal factors", m["fillTypes"][0]["seasonFactors"][4] == 1.2 and m["priceMultiplier"] == 1.5)
     c = J["contracts"]["data"]
-    check("contracts", len(c) == 4 and c[0]["mine"] and c[0]["completion"] == 35 and c[0]["field"] == 1)
+    check("contracts", len(c) == 5 and c[0]["mine"] and c[0]["completion"] == 35 and c[0]["field"] == 1)
     check("contracts: field contract never started is not touched (completion 0, engine state left uninitialised)",
           c[1]["completion"] == 0 and lua.eval("missionNotStarted.engineErrors") == 0 and lua.eval("missionNotStarted.isFieldCompletionInitialized") is None)
-    check("contracts: started field contract (modifier present) still reports its completion",
-          c[2]["completion"] == 50 and c[3]["completion"] == 50 and lua.eval("missionStarted.engineErrors") == 0 and lua.eval("missionRunning.engineErrors") == 0)
+    check("contracts: started field contract reports its completion", c[2]["completion"] == 50 and c[3]["completion"] == 50)
+    check("contracts: client that joined late reads the completion sent by the server", c[4]["completion"] == 42)
+    check("contracts: getCompletion() is never called", lua.eval("missionNotStarted.getterCalls + missionStarted.getterCalls + missionRunning.getterCalls + missionLateClient.getterCalls") == 0)
     sh = J["fieldshapes"]["data"]
     check("fieldshapes: all fields with outline + map id", len(sh["fields"]) == 15 and sh["mapId"] == "FS25_Deutschland" and sh["fields"][0]["poly"] == [0, 0, 200, 0, 200, 400, 0, 400])
     of = J["otherfields"]["data"]
@@ -466,6 +493,9 @@ if not missing:
     check("placeables: totals", pl["totalDailyUpkeep"] == 70 and len(pl["placeables"]) == 7)
     cat = J["catalog"]["data"]
     check("catalog", any(x["name"] == "WHEAT" for x in cat["fillTypes"]) and cat["fruitTypes"][0]["name"] == "WHEAT")
+    mass = {x["name"]: x.get("massPerLiter") for x in cat["fillTypes"]}
+    check("catalog: mass per litre keeps its digits", mass["SUNFLOWER"] == 0.00035 and mass["CANOLA"] == 0.0006123 and mass["WHEAT"] == 0.0008)
+    check("json: values from 1 up keep 4 decimals, tiny ones are not 0", lua.eval("Almanach.toJSON(1234567.891)") == "1234567.8910" and json.loads(lua.eval("Almanach.toJSON(-0.00004)")) == -0.00004)
     check("catalog: crop map colour from the engine", cat["fruitTypes"][0]["mapColor"] == [0.6172, 0.4072, 0.0782])
     pr = J["probe"]["data"]
     check("probe: describes engine objects", "farm" in pr and "environment" in pr and "husbandry.cluster" in pr and "field.fieldState" in pr)
@@ -497,6 +527,126 @@ if not missing:
     J2 = {n: json.load(open(d + n + ".json")) for n in ("farm", "finances", "catalog", "fieldshapes", "status")}
     check("second mission: every file rewritten under the new session (catalog and field outlines included)", all(J2[n].get("session") == s2 for n in J2))
     check("second mission: money is the new savegame's, session income starts from zero", J2["farm"]["data"]["money"] == 200000 and J2["finances"]["data"]["session"]["income"] == 0)
+
+# fixes of the 21 Dec audit
+if not missing:
+    print("audit fixes")
+    live = lambda n: json.load(open(d + n + ".json"))
+    check("engine methods: no error reported in a healthy game (PF name search included)", lua.eval("next(Almanach.methodErrors) == nil") and live("status").get("methodErrors") == {})
+
+    # 1. one section per frame
+    lua.execute("""
+      COUNT, MOST, NAMES = 0, 0, {}
+      local orig = Almanach.runSection
+      Almanach.runSection = function(s) COUNT = COUNT + 1; NAMES[s.name] = true; return orig(s) end
+      for _, s in ipairs(Almanach.sections) do s.timer = s.every end
+      for i = 1, 40 do COUNT = 0; frame(16); MOST = math.max(MOST, COUNT) end
+      Almanach.runSection = orig
+      NRUN, NLIVE = 0, 0
+      for _ in pairs(NAMES) do NRUN = NRUN + 1 end
+      for _, s in ipairs(Almanach.sections) do if not s.done then NLIVE = NLIVE + 1 end end""")
+    check("update: every section due at once -> one per frame, none forgotten", lua.eval("MOST") == 1 and lua.eval("NRUN >= NLIVE and NLIVE > 10"))
+
+    # 3. fields read a few at a time
+    lua.execute("addOwnedFields(50, 60); Almanach.fieldScan = nil")
+    n, ids, most = lua.globals().fieldPasses()
+    check("fields: 12 fields read over several passes (%s), at most 4 per pass, file only when complete" % n, n == 3 and most == 4 and ids == "10," + ",".join(str(i) for i in range(50, 61)))
+    check("fields: nothing read again before the next cycle", lua.eval("Almanach:collectFields() == nil and #Almanach.fieldScan.queue == 0"))
+    lua.execute("addOwnedFields(61, 61); g_farmlandManager.farmlands[50].farmId = 0")
+    n, ids, most = lua.globals().fieldPasses()
+    check("fields: a field just bought is exported at once, a sold one leaves", n == 1 and ids == "10," + ",".join(str(i) for i in range(51, 62)))
+    lua.execute("Almanach.fieldScan = nil; CLOCK_STEP = 0.005")
+    n, ids, most = lua.globals().fieldPasses()
+    check("fields: a slow read stops the pass after one field", most == 1 and n == 12)
+    lua.execute("CLOCK_STEP = 0.00002; Almanach.fieldScan = nil; BROKEN = g_farmlandManager.farmlands[55].field; g_farmlandManager.farmlands[55].field = { areaHa = 1, getCenterOfFieldWorldPosition = f1.getCenterOfFieldWorldPosition, densityMapPolygon = { pointsX = {1, 2, 3}, pointsZ = {} } }")
+    n, ids, most = lua.globals().fieldPasses()
+    check("fields: one unreadable field does not hide the others, and is reported", "55" not in ids.split(",") and "56" in ids.split(",") and lua.eval("Almanach.failed['fields:read'] ~= nil"))
+    lua.execute("g_farmlandManager.farmlands[55].field = BROKEN; Almanach.fieldScan.passes = 100")
+    n, ids, most = lua.globals().fieldPasses()
+    check("fields: the error is cleared once the field reads again", "55" in ids.split(",") and lua.eval("Almanach.failed['fields:read'] == nil"))
+    lua.execute("for i = 50, 61 do g_farmlandManager.farmlands[i] = nil end")
+
+    # 4. crop planted on grass, found by the 10 min rescan
+    lua.execute("""
+      function scanAll() Almanach.pfForceAll = true; for i = 1, 80 do local r = Almanach:collectPlantations(); if r ~= nil then PLANT_D = r end end Almanach.pfForceAll = false end
+      function parcel(id) for _, e in ipairs(PLANT_D.plantations) do if e.farmlandId == id then return e end end end
+      Almanach.plant = nil; scanAll(); BEFORE = parcel(42)
+      MEADOW_PLANTED = true; Almanach.plant.rescanAt = 0; Almanach.plant.lastWrite = -1000; scanAll()
+      Almanach.plant.lastWrite = -1000; Almanach.plant.dirty = true; scanAll()
+      local e, pos = parcel(42), {}
+      DUP = false
+      if e then for i = 1, #e.cells, 2 do local k = e.cells[i] .. "/" .. e.cells[i + 1]; DUP = DUP or pos[k] ~= nil; pos[k] = true end end""")
+    check("plantations: coffee planted on a meadow is found by the rescan", lua.eval("BEFORE == nil and parcel(42) ~= nil and parcel(42).fruit == 28 and #parcel(42).cells >= 40"))
+    check("plantations: its cells are listed once, the seen counts follow", lua.eval("DUP == false and Almanach.plant.seen[42].fruit[26] == 0 and #Almanach.plant.idle[42] == 0"))
+
+    # 5. time budget checked at every cell, silent passes timed
+    lua.execute("Almanach.plant = nil; CLOCK_STEP = 0.0015; Almanach.timing = {}; Almanach.runSection(sectionOf('plantations')); CLOCK_STEP = 0.00002")
+    check("plantations: the pass stops as soon as 4 ms are spent", lua.eval("Almanach.plant.idx") <= 3)
+    check("plantations: a pass that writes nothing is timed", lua.eval("Almanach.timing.plantations.runs") == 1)
+    lua.execute("MEADOW_PLANTED = nil; Almanach.plant = nil")
+
+    # 10. a getter that throws: value left out, logged once, listed in status.json
+    lua.execute("""
+      LOG = {}; realPrint = print; print = function(s) LOG[#LOG + 1] = tostring(s) end
+      local function boom() error("engine boom") end
+      veh1 = g_currentMission.vehicleSystem.vehicles[1]
+      KEEP = { veh1.getDamageAmount }
+      veh1.getDamageAmount = boom
+      for _, p in ipairs(g_currentMission.placeableSystem.placeables) do
+        if p.spec_husbandry then HUSB = p; KEEP[2], KEEP[3] = p.getHusbandryFillLevel, p.getTotalFood; p.getHusbandryFillLevel = boom; p.getTotalFood = boom end
+        if p.spec_productionPoint then PP = p.spec_productionPoint.productionPoint; KEEP[4] = PP.getFillLevel; PP.getFillLevel = boom end
+      end
+      runUpdates(12, 3000)
+      print = realPrint
+      NLOG = 0
+      for _, l in ipairs(LOG) do if l:find("getDamageAmount", 1, true) then NLOG = NLOG + 1 end end""")
+    v1 = [x for x in live("vehicles")["data"] if x["id"] == "veh1"][0]
+    h1, p1, st1 = live("husbandries")["data"][0], live("productions")["data"][0], live("status")
+    check("broken getter: damage left out, wear still there", "damage" not in v1 and v1["wear"] == 50)
+    check("broken getter: no empty tank, no empty trough", "water" not in h1 and h1["outputs"] == [] and "foodTotal" not in h1 and "foodCapacity" not in h1 and p1["inputs"] == [] and p1["outputs"] == [])
+    check("broken getter: logged once, listed in status.json", lua.eval("NLOG") == 1 and {"getDamageAmount", "getHusbandryFillLevel", "getTotalFood", "getFillLevel"} <= set(st1["methodErrors"]) and "vehicles" not in st1["errors"])
+    lua.execute("veh1.getDamageAmount = KEEP[1]; HUSB.getHusbandryFillLevel = KEEP[2]; HUSB.getTotalFood = KEEP[3]; PP.getFillLevel = KEEP[4]")
+    lua.execute("local fs = FieldState.new(); FieldState.new = (function(old) return function() local s = old(); s.stoneLevel = nil; return s end end)(FieldState.new); Almanach.fieldScan = nil; SOIL = nil; for i = 1, 5 do local r = Almanach:collectFields(); if r then SOIL = r[1].soil; break end end")
+    check("fields: a soil level the engine does not give is left out", lua.eval("SOIL.stone == nil and SOIL.lime == 3"))
+
+    # 11 + low severity: failed writes, new mission
+    lua.globals().stop()
+    lua.execute("VehiclePropertyState = { OWNED=2, LEASED=1, MISSION=3 }; g_gui.open = false; PF_API = Almanach.pfApi")
+    lua.globals().start()
+    check("second mission: PF method names searched again", lua.eval("PF_API ~= nil and Almanach.pfApi == nil"))
+    lua.execute("failOpen('%.json$')")  # every file refused
+    lua.execute("Mission00.loadMission00Finished(); Mission00.onStartMission(); runUpdates(12, 3000)")
+    check("write refused: one-shot sections are not marked as done", lua.eval("Almanach.shapesDone == nil and not sectionOf('catalog').done and Almanach.failed['io:catalog'] ~= nil"))
+    lua.execute("io.open = realOpen; runUpdates(25, 3000)")  # the slowest sections come back every 60 s
+    left = set(live("status")["errors"])
+    check("write possible again: only the plantations still wait for their 8 s (the mock clock hardly moves), got %s" % left, left <= {"io:plantations"} and lua.eval("Almanach.plant.dirty") is True)
+    lua.execute("Almanach.plant.lastWrite = -1000; runUpdates(4, 3000)")
+    s3 = lua.eval("Almanach.session")
+    check("write possible again: catalog and outlines written, errors cleared", live("catalog")["session"] == s3 and live("fieldshapes")["session"] == s3 and lua.eval("Almanach.shapesDone == true and sectionOf('catalog').done == true") and live("status")["errors"] == {})
+    check("second mission: enum names read again", [x for x in live("vehicles")["data"] if x["id"] == "veh1"][0]["propertyName"] == "LEASED")
+    before = open(d + "farm.json").read()
+    ok_calls = lua.eval("""(function()
+      local g, j = Almanach.gameTime, Almanach.toJSON
+      Almanach.gameTime = function() error("header boom") end
+      local a = pcall(Almanach.runSection, sectionOf("farm"))
+      local e1 = Almanach.failed.farm ~= nil
+      Almanach.gameTime = g
+      Almanach.toJSON = function() error("encode boom") end
+      local b = pcall(Almanach.runSection, sectionOf("farm"))
+      local e2 = Almanach.failed["io:farm"] ~= nil
+      Almanach.toJSON = j
+      io.open = function() return { write = function() error("disk boom") end, close = function() end } end
+      local c = pcall(Almanach.runSection, sectionOf("storage"))
+      local e3 = Almanach.failed["io:storage"] ~= nil
+      io.open = realOpen
+      return a and b and c and e1 and e2 and e3
+    end)()""")
+    check("header / encoding / write that throws: reported, never thrown at the game", ok_calls is True)
+    check("failed encoding: the previous file is left intact", open(d + "farm.json").read() == before)
+    lua.execute("Almanach.runSection(sectionOf('farm')); Almanach.runSection(sectionOf('storage'))")
+    check("a passing error does not stay displayed", lua.eval("next(Almanach.failed) == nil"))
+    lua.execute("local s = sectionOf('bank'); Almanach.failed.bank = 'old'; g_modIsLoaded.FS25_BankCredit = false; Almanach.runSection(s)")
+    check("an error is cleared by a section that has nothing to write any more", lua.eval("Almanach.failed.bank == nil"))
 
 # error path: break sections; must log once per streak, keep other sections alive and report in status.json
 lua.execute("g_currentMission.vehicleSystem = { vehicles = 5 }; g_currentMission.placeableSystem = 7")

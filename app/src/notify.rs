@@ -13,16 +13,41 @@ fn b64(data: &[u8]) -> String {
     out
 }
 
+/// Apostrophes typographiques (U+2018 à U+201B) : PowerShell les traite comme `'`, elles ferment donc une chaîne '...'.
+fn is_curly_quote(c: char) -> bool {
+    ('\u{2018}'..='\u{201B}').contains(&c)
+}
+
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if is_curly_quote(c) => out.push_str(&format!("&#{};", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Identité Windows d'Almanach pour les notifications (nom + icône dans l'en-tête du toast et dans Paramètres > Notifications).
 pub const APP_ID: &str = "Almanach.Desktop";
 
-/// Chaîne PowerShell entre apostrophes simples : les apostrophes du contenu sont doublées.
+/// Chaîne PowerShell entre apostrophes simples : les apostrophes du contenu (droites ou typographiques) sont doublées.
 fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
+    let mut out = String::from("'");
+    for c in s.chars() {
+        out.push(c);
+        if c == '\'' || is_curly_quote(c) {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// Script PowerShell du toast (titre et texte échappés pour XML ; plus aucune apostrophe brute, donc sûr dans '...').
@@ -68,6 +93,24 @@ pub fn log_path() -> std::path::PathBuf {
     base.join("Almanach").join("notify.log")
 }
 
+/// Taille au-delà de laquelle `notify.log` est mis de côté (`notify.old.log`, un seul gardé).
+#[cfg(any(windows, test))]
+const LOG_MAX: u64 = 256 * 1024;
+
+#[cfg(any(windows, test))]
+fn append_log(path: &std::path::Path, line: &str) {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::metadata(path).map(|m| m.len() > LOG_MAX).unwrap_or(false) {
+        let _ = std::fs::rename(path, path.with_extension("old.log"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 /// Plusieurs nouvelles alertes arrivées en même temps : un seul message au lieu d'un toast par alerte.
 /// Renvoie (titre, texte) : « 4 nouvelles alertes » + les 3 premières, puis « … et N autres ».
 pub fn digest(titles: &[String], lang: crate::settings::Lang) -> (String, String) {
@@ -83,7 +126,6 @@ pub fn digest(titles: &[String], lang: crate::settings::Lang) -> (String, String
 
 #[cfg(windows)]
 pub fn toast(title: &str, body: &str) {
-    use std::io::Write;
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
     let icon = crate::brand::notification_icon_path();
@@ -103,12 +145,7 @@ pub fn toast(title: &str, body: &str) {
             },
             Err(e) => format!("{title} -> lancement impossible : {e}"),
         };
-        if let Some(dir) = log_path().parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_path()) {
-            let _ = writeln!(f, "{line}");
-        }
+        append_log(&log_path(), &line);
     });
 }
 
@@ -142,6 +179,30 @@ mod tests {
         assert!(s.contains("pH &lt;bas&gt; &amp; l&apos;eau"));
         assert!(!s.contains("l'eau"));
     }
+    /// PowerShell ferme une chaîne '...' sur les quatre apostrophes typographiques comme sur ' : aucune ne doit rester brute, sauf doublée dans un chemin.
+    #[test]
+    fn typographic_quotes_cannot_close_the_powershell_string() {
+        let s = script("L\u{2019}étable\u{2018}; calc; \u{201A}", "\u{201B}x", None);
+        assert!(!s.chars().any(is_curly_quote), "{s}");
+        assert!(s.contains("L&#8217;étable&#8216;; calc; &#8218;") && s.contains("&#8219;x"));
+        assert_eq!(ps_quote("D\u{2019}Artagnan\\l'icône"), "'D\u{2019}\u{2019}Artagnan\\l''icône'");
+    }
+
+    #[test]
+    fn log_is_rotated_when_too_big() {
+        let dir = std::env::temp_dir().join(format!("almanach_log_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("notify.log");
+        append_log(&path, "a");
+        append_log(&path, "b");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\n");
+        std::fs::write(&path, vec![b'x'; LOG_MAX as usize + 1]).unwrap();
+        append_log(&path, "c");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "c\n");
+        assert_eq!(std::fs::metadata(dir.join("notify.old.log")).unwrap().len(), LOG_MAX + 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn registers_own_identity_with_fallback() {
         let s = script("t", "b", Some(r"C:\Users\O'Brien\AppData\Roaming\Almanach\icon.png"));
