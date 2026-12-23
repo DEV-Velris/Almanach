@@ -46,12 +46,14 @@ L'application n'embarque pas les cartes du jeu. Elle lit l'image de la carte (l'
 - **cartes de mods** : l'image d'ensemble dans le zip du mod, lue sans le décompresser ;
 - **cartes de DLC officiels** : le DLC est une archive chiffrée que seul le jeu sait ouvrir, l'image ne peut donc pas être lue. **Catuaí** et **Kinlaig** ont une image intégrée à l'exécutable (un recadrage de l'image d'aperçu de la carte que GIANTS a publiée sur le blog de Farming Simulator pour l'extension). Pour tout autre DLC, l'écran Carte affiche un quadrillage avec les contours et les repères, et un message qui dit pourquoi. Tu peux fournir ta propre image : une image carrée déjà recadrée sur le terrain, enregistrée sous `<identifiant de la carte>.custom.png` dans `%APPDATA%\Almanach\maps` (dans l'identifiant, tout caractère autre qu'une lettre, un chiffre, `_` ou `-` devient `_` ; pour Catuaí : `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
 
-Le Mechet et Deutschland sont aussi intégrées, en secours. La taille du terrain vient du mod (mod Almanach 1.2 ou plus récent). La lecture des fichiers a été vérifiée côté décodage (identique à une bibliothèque d'images sur un `overview.dds` de carte de base, et lue depuis un zip) mais **n'a pas encore tourné en jeu sur une carte de base ou de mod**.
+La taille du terrain vient du mod (mod Almanach 1.2 ou plus récent). La lecture des fichiers a été vérifiée en jeu sur une carte de mod (Le Mechet) et une carte de base (Riverbend Springs).
 
 ### Champs
 Cultures en cours, champs prêts à récolter, pâturages (détectés près des bâtiments d'animaux, ou désignés par toi), mauvaises herbes (d'après les états de herbes du jeu, pas une moyenne), chaux et engrais. Avec **Precision Farming** : azote face à la cible de la culture, pH, type de sol, dernier rendement et taux de semis, affichés seulement une fois le champ analysé (comme dans le jeu).
 
 ![Champs](docs/screenshots/05-fields.png)
+
+Tes plantations sans champ (vignes, café…) sont listées avec tes champs et déclenchent les alertes de récolte.
 
 ### Véhicules
 Tous les véhicules avec carburant, état, heures, valeur et statut. Filtres réparation, carburant, **lavage** et **peinture** ; consommation moyenne mesurée par l'app. Les machines gérées par **Advanced Damage System** montrent leur vrai état et les pannes connues (le jeu y lit 0 dégât).
@@ -72,7 +74,7 @@ Santé, productivité, nourriture et paille par bâtiment, avec **« tient N jou
 ![Animaux](docs/screenshots/08-animals.png)
 
 ### Marché
-Tous les points de vente et les produits, tendances, meilleur acheteur, un **facteur saisonnier** sur 12 mois, une courbe de prix sur 30 jours et une vue « attendre ou vendre ». Les **grandes demandes** ont un bandeau, une étiquette et une alerte si tu as le produit en stock.
+Tous les points de vente et les produits, tendances, meilleur acheteur, un **facteur saisonnier** sur 12 mois, une courbe de prix sur 30 jours et une vue « attendre ou vendre ». Les **grandes demandes** ont un bandeau, une étiquette et une alerte si tu as le produit en stock. La quantité que tu possèdes de chaque produit a sa colonne.
 
 ![Marché](docs/screenshots/09-market.png)
 
@@ -127,7 +129,7 @@ Le mod est conçu pour ne jamais se sentir : chaque section a son propre interva
 | Mod litres → tonnes (`FS25_ChangeLiter2Tonnes`) | Détecté ; les unités le suivent. |
 | GreatDemandNotification | Pas nécessaire : la grande demande est lue dans le jeu lui-même. |
 | Multijoueur | **Expérimental et non testé.** Chaque joueur ferait tourner le mod et lirait sa propre ferme ; rien n'a encore tourné sur un serveur. |
-| Autres cartes | Les données se lisent sur toutes les cartes. Vérifié en jeu sur **Le Mechet**, **Catuaí** (contours des champs, positions, fond, plantations de café) et **Kinlaig** (contours des champs, fond). Le fond des cartes de base et des cartes de mods est lu dans tes fichiers du jeu (pas encore essayé en jeu) ; les DLC autres que Catuaí et Kinlaig n'ont pas de fond (voir *Fonds de carte*). Deutschland : son image intégrée n'a été vérifiée que sur la position des bâtiments ; les contours de ses champs n'ont jamais été exportés en jeu. |
+| Autres cartes | Les données se lisent sur toutes les cartes. Vérifié en jeu sur **Le Mechet**, **Catuaí** (contours des champs, positions, fond, plantations de café) et **Kinlaig** (contours des champs, fond). Le fond des cartes de base et des cartes de mods est lu dans tes fichiers du jeu ; les DLC autres que Catuaí et Kinlaig n'ont pas de fond (voir *Fonds de carte*). Deutschland : les contours de ses champs n'ont jamais été exportés en jeu. |
 
 ## État du projet
 
@@ -158,7 +160,7 @@ cargo build --release                 # Windows : target\release\almanach.exe
 ALMANACH_TEST_DATA=<dossier de JSON exportés> cargo test --release
 ```
 
-Le projet est compilé en croisé depuis Linux (`app/build.sh`, MinGW) par son auteur ; une compilation native sous Windows avec la chaîne GNU devrait fonctionner, mais n'a pas été essayée. Les fonds de carte de Le Mechet, Deutschland, Catuaí et Kinlaig sont intégrés à l'exécutable en secours (`app/assets/*_map.png`).
+Le projet est compilé en croisé depuis Linux (`app/build.sh`, MinGW) par son auteur ; une compilation native sous Windows avec la chaîne GNU devrait fonctionner, mais n'a pas été essayée. Les fonds de carte de Catuaí et Kinlaig sont intégrés à l'exécutable en secours (`app/assets/*_map.png`).
 
 Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le paquet `lupa`.
 
@@ -167,7 +169,7 @@ Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le
 - Icônes : [Lucide](https://lucide.dev) (licence ISC, `app/assets/LUCIDE-LICENSE.txt`).
 - Police : [Inter](https://rsms.me/inter/) (licence SIL Open Font 1.1, `app/assets/INTER-LICENSE.txt`).
 - Interface : [egui / eframe](https://github.com/emilk/egui). Stockage : SQLite via `rusqlite`.
-- Fonds de carte : recadrages des images d'ensemble des cartes *Le Mechet* et *Deutschland*, qui appartiennent à leurs auteurs, des recadrages des images d'aperçu des cartes *Catuaí* (extension Beans & Alpacas) et *Kinlaig* (extension Highlands Fishing) que GIANTS Software a publiées sur le blog de Farming Simulator, et qui appartiennent à GIANTS Software.
+- Fonds de carte : recadrages des images d'aperçu des cartes *Catuaí* (extension Beans & Alpacas) et *Kinlaig* (extension Highlands Fishing) que GIANTS Software a publiées sur le blog de Farming Simulator, et qui appartiennent à GIANTS Software.
 
 ## Licence
 
