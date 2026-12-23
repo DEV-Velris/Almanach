@@ -195,6 +195,12 @@ fn money(lang: Lang, v: f64) -> String {
     format!("{}{} €", if v > 0.0 { "+" } else { "" }, fmt_int(lang, v))
 }
 
+/// Les totaux de session sont-ils fiables ? Chez un client multijoueur, le mod ne voit pas tous les mouvements (`observed` = false).
+/// Champ absent (ancien mod) : on les affiche comme avant.
+fn session_reliable(fin: &Value) -> bool {
+    fin.get("session").and_then(|s_| s_.get("observed")).and_then(Value::as_bool).unwrap_or(true)
+}
+
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, st: &mut FinancesState) {
     let fr = lang == Lang::Fr;
     let fin = snap.data("finances");
@@ -209,6 +215,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     let money_now = f(fin, "money");
     let session = fin.get("session");
     let (inc, exp, net) = session.map(|s_| (f(s_, "income"), f(s_, "expense"), f(s_, "net"))).unwrap_or_default();
+    let reliable = session_reliable(fin);
+    let session_money = |v: f64| if reliable { money(lang, v) } else { "—".to_string() };
+    let session_sub = |text: &'static str| if reliable { text } else if fr { "indisponible en multijoueur (client)" } else { "not available in multiplayer (client)" };
+    let session_col = |c: egui::Color32| if reliable { c } else { pal().muted };
     let stats = fin.get("stats");
     let history = stats.map(|s_| arr(s_, "history")).unwrap_or(&[]);
     let cumulative = stats.and_then(|s_| s_.get("finances"));
@@ -217,9 +227,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
         0 => kpi(ui, if fr { "Solde" } else { "Balance" }, &format!("{} €", fmt_int(lang, f(fin, "money"))), &format!("{} {} €", if bank.is_some() { if fr { "dette" } else { "debt" } } else if fr { "prêt" } else { "loan" }, fmt_int(lang, loan)), if loan > 0.0 { pal().orange } else { pal().muted }, pal().text),
-        1 => kpi(ui, if fr { "Revenus (session)" } else { "Income (session)" }, &money(lang, inc), if fr { "depuis le lancement" } else { "since launch" }, pal().green, pal().green),
-        2 => kpi(ui, if fr { "Dépenses (session)" } else { "Expenses (session)" }, &money(lang, -exp.abs()), if fr { "salaires, eau, production" } else { "wages, water, production" }, pal().red, pal().red),
-        _ => kpi(ui, if fr { "Net (session)" } else { "Net (session)" }, &money(lang, net), &if loan_max > 0.0 { format!("{} {} €", if bank.is_some() { if fr { "empruntable" } else { "can borrow" } } else if fr { "prêt max." } else { "max loan" }, fmt_int(lang, loan_max)) } else { String::new() }, pal().muted, if net >= 0.0 { pal().green } else { pal().red }),
+        1 => kpi(ui, if fr { "Revenus (session)" } else { "Income (session)" }, &session_money(inc), session_sub(if fr { "depuis le lancement" } else { "since launch" }), session_col(pal().green), session_col(pal().green)),
+        2 => kpi(ui, if fr { "Dépenses (session)" } else { "Expenses (session)" }, &session_money(-exp.abs()), session_sub(if fr { "salaires, eau, production" } else { "wages, water, production" }), session_col(pal().red), session_col(pal().red)),
+        _ => kpi(ui, if fr { "Net (session)" } else { "Net (session)" }, &session_money(net), &if loan_max > 0.0 { format!("{} {} €", if bank.is_some() { if fr { "empruntable" } else { "can borrow" } } else if fr { "prêt max." } else { "max loan" }, fmt_int(lang, loan_max)) } else { String::new() }, pal().muted, session_col(if net >= 0.0 { pal().green } else { pal().red })),
     });
     ui.add_space(16.0);
 
@@ -478,6 +488,13 @@ fn periods_card(ui: &mut egui::Ui, rows: &[PeriodRow], st: &mut FinancesState, l
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn session_totals_of_a_multiplayer_client_are_not_shown() {
+        assert!(!session_reliable(&json!({"session": {"income": 0, "expense": 100, "observed": false}})));
+        assert!(session_reliable(&json!({"session": {"income": 0, "observed": true}})));
+        assert!(session_reliable(&json!({"session": {"income": 0}})), "ancien mod");
+    }
 
     #[test]
     fn latest_period_is_the_last_history_entry() {

@@ -85,6 +85,20 @@ pub fn condition(v: &Value) -> f64 {
     (100.0 - f(v, "damage")).clamp(0.0, 100.0)
 }
 
+/// État pour l'affichage : `None` quand le mod n'a pas pu lire les dégâts (champ absent), à ne pas montrer comme « 100 % ».
+pub fn condition_known(v: &Value) -> Option<f64> {
+    let from_ads = ads(v).and_then(|a| a.get("condition")).and_then(Value::as_f64).is_some();
+    (from_ads || known(v, "damage").is_some()).then(|| condition(v))
+}
+
+fn known(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(Value::as_f64)
+}
+
+pub fn pct_text(lang: Lang, v: Option<f64>, dec: usize) -> String {
+    v.map(|x| format!("{} %", fmt_dec(lang, x, dec))).unwrap_or_else(|| "—".into())
+}
+
 /// Pannes découvertes par le joueur (ADS) : « engine_overheat » -> « Engine overheat ».
 pub fn breakdowns(v: &Value) -> Vec<(String, Option<f64>)> {
     ads(v)
@@ -380,9 +394,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                                 ui.label(muted("—"));
                             }
                         },
-                        Col::Condition => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, condition(v), 0))).size(12.0).color(if condition_low(v) { pal().orange } else { pal().text })),
-                        Col::Paint => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, f(v, "wear"), 0))).size(12.0).color(if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().text })),
-                        Col::Dirt => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, f(v, "dirt"), 0))).size(12.0).color(if f(v, "dirt") >= DIRT_FROM { pal().orange } else { pal().text })),
+                        Col::Condition => cell_text(ui, RichText::new(pct_text(lang, condition_known(v), 0)).size(12.0).color(if condition_low(v) { pal().orange } else { pal().text })),
+                        Col::Paint => cell_text(ui, RichText::new(pct_text(lang, known(v, "wear"), 0)).size(12.0).color(if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().text })),
+                        Col::Dirt => cell_text(ui, RichText::new(pct_text(lang, known(v, "dirt"), 0)).size(12.0).color(if f(v, "dirt") >= DIRT_FROM { pal().orange } else { pal().text })),
                         Col::Hours => cell_text(ui, RichText::new(format!("{} h", fmt_dec(lang, f(v, "hours"), 1))).size(12.0)),
                         Col::Value => cell_text(ui, RichText::new(format!("{} €", fmt_int(lang, f(v, "sellValue")))).size(12.0).strong()),
                         Col::State => state_tag(ui, lang, state(v)),
@@ -446,12 +460,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                 }
                 ui.label(RichText::new(if fr { "ÉTAT" } else { "CONDITION" }).size(10.0).color(pal().faint).strong());
                 let ads_on = ads(v).is_some();
-                meter(ui, if ads_on { if fr { "État (ADS)" } else { "Condition (ADS)" } } else if fr { "État" } else { "Condition" }, format!("{} %", fmt_dec(lang, condition(v), 0)), (condition(v) / 100.0) as f32, if condition_low(v) { pal().orange } else { pal().green });
+                meter(ui, if ads_on { if fr { "État (ADS)" } else { "Condition (ADS)" } } else if fr { "État" } else { "Condition" }, pct_text(lang, condition_known(v), 0), (condition_known(v).unwrap_or(0.0) / 100.0) as f32, if condition_low(v) { pal().orange } else { pal().green });
                 if !ads_on {
-                    meter(ui, if fr { "Dégâts" } else { "Damage" }, format!("{} %", fmt_dec(lang, f(v, "damage"), 1)), (f(v, "damage") / 100.0) as f32, if f(v, "damage") >= REPAIR_FROM { pal().orange } else { pal().green });
+                    meter(ui, if fr { "Dégâts" } else { "Damage" }, pct_text(lang, known(v, "damage"), 1), (f(v, "damage") / 100.0) as f32, if f(v, "damage") >= REPAIR_FROM { pal().orange } else { pal().green });
                 }
-                meter(ui, if fr { "Peinture (usure visuelle)" } else { "Paint (visual wear)" }, format!("{} %", fmt_dec(lang, f(v, "wear"), 0)), (f(v, "wear") / 100.0) as f32, if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().muted });
-                meter(ui, if fr { "Saleté" } else { "Dirt" }, format!("{} %", fmt_dec(lang, f(v, "dirt"), 0)), (f(v, "dirt") / 100.0) as f32, pal().orange);
+                meter(ui, if fr { "Peinture (usure visuelle)" } else { "Paint (visual wear)" }, pct_text(lang, known(v, "wear"), 0), (f(v, "wear") / 100.0) as f32, if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().muted });
+                meter(ui, if fr { "Saleté" } else { "Dirt" }, pct_text(lang, known(v, "dirt"), 0), (f(v, "dirt") / 100.0) as f32, pal().orange);
                 let bds = breakdowns(v);
                 if ads_on {
                     ui.label(RichText::new(if fr { "PANNES (ADS)" } else { "BREAKDOWNS (ADS)" }).size(10.0).color(pal().faint).strong());
@@ -518,6 +532,16 @@ mod tests {
         assert_eq!(state(&json!({"ads": {"excluded": false, "status": "broken"}, "motorOn": true})), St::Broken);
         assert_eq!(state(&json!({"ads": {"excluded": false, "status": "overhaul"}})), St::Workshop);
         assert_eq!(state(&json!({"ads": {"excluded": false, "status": "repair"}, "motorOn": true})), St::Engine);
+    }
+
+    #[test]
+    fn unreadable_damage_is_not_a_perfect_condition() {
+        assert_eq!(condition_known(&json!({"wear": 10.0})), None);
+        assert_eq!(condition_known(&json!({"damage": 30.0})), Some(70.0));
+        assert_eq!(condition_known(&json!({"ads": {"excluded": false, "condition": 62.0, "status": "ready"}})), Some(62.0));
+        assert_eq!(pct_text(Lang::Fr, None, 0), "—");
+        assert_eq!(pct_text(Lang::Fr, Some(0.0), 0), "0 %");
+        assert!(!needs_repair(&json!({})));
     }
 
     #[test]

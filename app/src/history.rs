@@ -45,7 +45,10 @@ pub struct HistoryView {
     pub prices: std::collections::HashMap<String, Vec<(f64, f64)>>,
     /// consommation moyenne de carburant par machine (id -> litres par heure moteur allumé en charge, nombre de mesures)
     pub fuel_avg: std::collections::HashMap<String, (f64, u64)>,
+    /// base ouverte par le thread de lecture ; vide tant qu'elle ne l'est pas
     pub save_key: String,
+    /// problème à montrer au joueur : base impossible à ouvrir ou à copier
+    pub problem: Option<Problem>,
     /// alertes actuellement actives (pour « À surveiller »)
     pub current: Vec<crate::alerts::Alert>,
     /// journal (le plus récent d'abord)
@@ -58,6 +61,40 @@ pub struct HistoryView {
     /// seuils d'alerte personnalisés des usines (voir `pages::productions::threshold_key`) : clé -> pourcentage
     pub prod_thr: std::collections::HashMap<String, f64>,
 }
+
+/// Vue partagée entre le thread de lecture et l'interface : l'interface n'en prend qu'un `Arc` par image (pas de copie de l'historique).
+pub type SharedView = std::sync::Arc<std::sync::RwLock<std::sync::Arc<HistoryView>>>;
+
+/// Modifie la vue partagée (elle n'est copiée que si l'interface est en train de dessiner l'ancienne).
+pub fn edit(view: &SharedView, f: impl FnOnce(&mut HistoryView)) {
+    f(std::sync::Arc::make_mut(&mut view.write().unwrap()))
+}
+
+/// Ce qui empêche l'historique de fonctionner (avec le texte d'erreur technique).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Problem {
+    /// la base ne s'ouvre pas (verrouillée, abîmée) : ni historique ni alertes
+    Open(String),
+    /// retour en arrière de la partie : la copie de sécurité a échoué, donc rien n'est supprimé ni enregistré
+    Backup(String),
+}
+
+impl Problem {
+    pub fn text(&self, lang: crate::settings::Lang) -> String {
+        let fr = lang == crate::settings::Lang::Fr;
+        match (self, fr) {
+            (Problem::Open(e), true) => format!("Historique et alertes indisponibles : la base de cette sauvegarde ne s'ouvre pas ({e}). Nouvel essai automatique."),
+            (Problem::Open(e), false) => format!("History and alerts unavailable: this savegame's database cannot be opened ({e}). Retrying automatically."),
+            (Problem::Backup(e), true) => format!("Historique en pause : la partie est revenue en arrière et la copie de sécurité a échoué ({e}). Nouvel essai automatique."),
+            (Problem::Backup(e), false) => format!("History paused: the game went back in time and the safety copy failed ({e}). Retrying automatically."),
+        }
+    }
+}
+
+/// Recul de la partie (en heures de jeu) à partir duquel la copie de sécurité n'est jamais supprimée : nouvelle carrière au même
+/// emplacement, vieille sauvegarde. En dessous (partie rechargée sans avoir enregistré), on garde les `SHORT_BACKUPS` dernières.
+const LONG_REWIND: i64 = 3 * 24;
+const SHORT_BACKUPS: usize = 10;
 
 pub struct History {
     conn: Connection,
@@ -106,6 +143,60 @@ impl History {
         Self::open_at(&base_dir().join(format!("{key}.sqlite")))
     }
 
+    /// Heure de jeu du point le plus récent, toutes courbes confondues ; `None` si la base est vide.
+    pub fn last_hour(&self) -> rusqlite::Result<Option<i64>> {
+        self.conn.query_row(
+            "SELECT MAX(h) FROM (SELECT MAX(hour) AS h FROM money UNION ALL SELECT MAX(hour) FROM stock UNION ALL SELECT MAX(hour) FROM prices UNION ALL SELECT MAX(hour) FROM levels)",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    /// Copie complète et cohérente de la base (journal WAL compris). N'écrase jamais un fichier existant.
+    fn backup_to(&self, path: &std::path::Path) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        if path.exists() {
+            return Err("copie déjà présente".to_string());
+        }
+        self.conn.execute("VACUUM INTO ?1", params![path.to_string_lossy()]).map(|_| ()).map_err(|e| {
+            let _ = std::fs::remove_file(path); // copie incomplète
+            e.to_string()
+        })
+    }
+
+    /// La partie est revenue de l'heure de jeu `last` à `hour` (sauvegarde plus ancienne rechargée, nouvelle carrière) : la base est
+    /// d'abord copiée dans `dir`, puis les points postérieurs à `hour` sont supprimés. Si la copie échoue, rien n'est touché.
+    /// Les sourdines gardent la durée qui leur restait ; les alertes ouvertes « dans le futur » prennent la date courante.
+    pub fn rewind(&self, dir: &std::path::Path, key: &str, last: i64, hour: i64, clock: &str) -> Result<(), String> {
+        let kind = if last - hour >= LONG_REWIND { "long" } else { "short" };
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        self.backup_to(&dir.join(format!("{key}.{kind}.{stamp}.j{}-j{}.sqlite", last / 24, hour / 24)))?;
+        self.drop_after(last, hour, clock).map_err(|e| e.to_string())?;
+        // les copies des petits reculs ne s'accumulent pas (la date est dans le nom : l'ordre des noms est celui des copies)
+        let prefix = format!("{key}.short.");
+        let mut old: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with(&prefix)).unwrap_or(false)).collect())
+            .unwrap_or_default();
+        old.sort();
+        for p in old.iter().rev().skip(SHORT_BACKUPS) {
+            let _ = std::fs::remove_file(p);
+        }
+        Ok(())
+    }
+
+    fn drop_after(&self, last: i64, hour: i64, clock: &str) -> rusqlite::Result<()> {
+        let (old_day, day) = (last / 24, hour / 24);
+        let tx = self.conn.unchecked_transaction()?;
+        for table in ["money", "stock", "prices", "levels"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE hour > ?1"), params![hour])?;
+        }
+        tx.execute("UPDATE snoozed SET until_day = MIN(until_day, ?1 + MAX(until_day - ?2, 0))", params![day, old_day])?;
+        tx.execute("UPDATE alerts SET day = ?1, clock = ?2, raised_hour = ?3 WHERE raised_hour > ?3", params![day, clock, hour])?;
+        tx.commit()
+    }
+
     /// Un point par heure de jeu et par produit : le meilleur prix de vente du moment (60 jours gardés).
     pub fn record_prices(&self, hour: i64, best: &std::collections::HashMap<String, f64>) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;
@@ -127,17 +218,28 @@ impl History {
         Ok(out)
     }
 
-    /// Un point par heure de jeu (la dernière valeur de l'heure remplace la précédente).
+    /// Un point par heure de jeu (la dernière valeur de l'heure remplace la précédente). Au-delà de 60 jours il ne reste que le
+    /// dernier point de chaque jour : l'argent est gardé pour toute la partie, sans grossir vite.
     pub fn record_money(&self, hour_index: i64, amount: f64) -> rusqlite::Result<()> {
         self.conn.execute("INSERT OR REPLACE INTO money(hour, amount) VALUES (?1, ?2)", params![hour_index, amount])?;
+        self.conn.execute(
+            "DELETE FROM money WHERE hour < ?1 AND EXISTS (SELECT 1 FROM money AS m WHERE m.hour > money.hour AND m.hour < (money.hour / 24 + 1) * 24)",
+            params![hour_index - 60 * 24],
+        )?;
         Ok(())
     }
 
-    /// Alertes encore ouvertes : clé -> id de ligne
-    pub fn open_alerts(&self) -> rusqlite::Result<std::collections::HashMap<String, i64>> {
-        let mut st = self.conn.prepare("SELECT key, id FROM alerts WHERE resolved_hour IS NULL")?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    /// Alertes encore ouvertes : clé -> (id de ligne, gravité enregistrée)
+    pub fn open_alerts(&self) -> rusqlite::Result<std::collections::HashMap<String, (i64, i64)>> {
+        let mut st = self.conn.prepare("SELECT key, id, severity FROM alerts WHERE resolved_hour IS NULL")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))))?;
         rows.collect()
+    }
+
+    /// Gravité, valeur et texte d'une alerte déjà au journal (sa date et son état « lu » ne changent pas).
+    pub fn update_alert(&self, row: i64, a: &crate::alerts::Alert) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE alerts SET subject = ?2, detail = ?3, value = ?4, severity = ?5 WHERE id = ?1", params![row, a.subject, a.detail, a.value, a.severity as i64])?;
+        Ok(())
     }
 
     pub fn insert_alert(&self, a: &crate::alerts::Alert, day: i64, clock: &str, hour: i64, read: bool) -> rusqlite::Result<i64> {
@@ -264,12 +366,29 @@ impl History {
         self.conn.query_row("SELECT COUNT(*) FROM alerts WHERE read = 0", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)
     }
 
-    /// Stock total (toutes sources) de chaque produit à cette heure de jeu.
+    /// Stock total (toutes sources) de chaque produit à cette heure de jeu (60 jours gardés). Le mod n'exporte pas un produit épuisé :
+    /// on écrit alors 0 une fois, puis un second 0 juste avant son retour, pour que la courbe reste à plat entre les deux.
     pub fn record_stock(&self, hour: i64, totals: &std::collections::HashMap<String, f64>) -> rusqlite::Result<()> {
+        const PUT: &str = "INSERT OR REPLACE INTO stock(hour, fill, liters) VALUES (?1, ?2, ?3)";
         let tx = self.conn.unchecked_transaction()?;
-        for (fill, liters) in totals {
-            tx.execute("INSERT OR REPLACE INTO stock(hour, fill, liters) VALUES (?1, ?2, ?3)", params![hour, fill, liters])?;
+        // dernier point de chaque produit (SQLite prend `liters` sur la ligne du MAX)
+        let last: Vec<(String, i64, f64)> = {
+            let mut st = tx.prepare("SELECT fill, MAX(hour), liters FROM stock WHERE hour <= ?1 GROUP BY fill")?;
+            let rows = st.query_map(params![hour], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (fill, h, liters) in &last {
+            let in_stock = totals.get(fill).map(|l| *l > 0.0).unwrap_or(false);
+            if !in_stock && *liters > 0.0 {
+                tx.execute(PUT, params![hour, fill, 0.0])?;
+            } else if in_stock && *liters <= 0.0 && *h < hour - 1 {
+                tx.execute(PUT, params![hour - 1, fill, 0.0])?;
+            }
         }
+        for (fill, liters) in totals {
+            tx.execute(PUT, params![hour, fill, liters])?;
+        }
+        tx.execute("DELETE FROM stock WHERE hour < ?1", params![hour - 60 * 24])?;
         tx.commit()
     }
 
@@ -349,7 +468,7 @@ mod tests {
         let h = History::open_at(&dir.join("j.sqlite")).unwrap();
         let a = crate::alerts::Alert { severity: crate::alerts::Severity::Warn, kind: "ph".into(), id: "115".into(), subject: "115".into(), value: 6.03, detail: "Luzerne".into() };
         let row = h.insert_alert(&a, 165, "18:30", 3960, false).unwrap();
-        assert_eq!(h.open_alerts().unwrap().get("ph:115"), Some(&row));
+        assert_eq!(h.open_alerts().unwrap().get("ph:115"), Some(&(row, 1)));
         assert_eq!(h.unread_count().unwrap(), 1);
         h.mark_read(row).unwrap();
         assert_eq!(h.unread_count().unwrap(), 0);
@@ -402,6 +521,116 @@ mod tests {
         h.resolve_alert(row, 3970).unwrap();
         assert!(h.open_alerts().unwrap().is_empty());
         assert!(h.journal(10).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tmp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("almanach_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn one(fill: &str, v: f64) -> std::collections::HashMap<String, f64> {
+        std::iter::once((fill.to_string(), v)).collect()
+    }
+
+    /// Retour en arrière : copie complète d'abord, puis les points « futurs » disparaissent et les sourdines gardent leur durée restante.
+    #[test]
+    fn rewind_copies_the_database_before_dropping_future_points() {
+        let dir = tmp("rewind");
+        let h = History::open_at(&dir.join("s.sqlite")).unwrap();
+        assert_eq!(h.last_hour().unwrap(), None);
+        let (old, now) = (165 * 24 + 5, 24 + 8);
+        for hour in [now - 2, now, now + 1, old] {
+            h.record_prices(hour, &one("WHEAT", 1.0)).unwrap();
+            h.record_levels(hour, &one("food:a", 1.0)).unwrap();
+        }
+        for hour in [old - 2, old - 1, old] {
+            h.record_money(hour, hour as f64).unwrap();
+        }
+        h.record_money(now, 7.0).unwrap();
+        h.record_stock(old, &one("WHEAT", 9.0)).unwrap();
+        h.snooze("fuel:7", "fuel", "Tracteur", 1.0, 170).unwrap();
+        let a = crate::alerts::Alert { severity: crate::alerts::Severity::Warn, kind: "ph".into(), id: "1".into(), subject: "1".into(), value: 6.0, detail: String::new() };
+        h.insert_alert(&a, 165, "05:00", old, true).unwrap();
+        assert_eq!(h.last_hour().unwrap(), Some(old));
+        let backups = dir.join("backups");
+        h.rewind(&backups, "K_4", old, now, "08:00").unwrap();
+        assert_eq!(h.last_hour().unwrap(), Some(now));
+        assert_eq!(h.money_since(0).unwrap(), vec![(now as f64, 7.0)]);
+        assert!(h.stock_since(0).unwrap().is_empty());
+        assert_eq!(h.snoozed_active(1).unwrap()[0].until_day, 6, "5 jours restaient au jour 165 : 5 jours restent au jour 1");
+        let j = h.journal(10).unwrap();
+        assert_eq!((j[0].day, j[0].clock.as_str(), j[0].read), (1, "08:00", true));
+        // la copie contient tout, et son nom la protège du tri des petits reculs
+        let files: Vec<PathBuf> = std::fs::read_dir(&backups).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(files.len(), 1);
+        let name = files[0].file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("K_4.long.") && name.ends_with(".j165-j1.sqlite"), "{name}");
+        let copy = History::open_at(&files[0]).unwrap();
+        assert_eq!((copy.last_hour().unwrap(), copy.money_since(0).unwrap().len()), (Some(old), 4));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_backup_deletes_nothing() {
+        let dir = tmp("rewind_fail");
+        let h = History::open_at(&dir.join("s.sqlite")).unwrap();
+        h.record_money(100, 1.0).unwrap();
+        // le dossier des copies est un fichier : la copie est impossible
+        std::fs::write(dir.join("backups"), b"x").unwrap();
+        assert!(h.rewind(&dir.join("backups"), "K_4", 100, 50, "02:00").is_err());
+        assert_eq!(h.last_hour().unwrap(), Some(100));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn small_rewinds_keep_a_limited_number_of_copies_and_long_ones_are_kept() {
+        let dir = tmp("rewind_many");
+        let backups = dir.join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        for i in 0..SHORT_BACKUPS + 3 {
+            std::fs::write(backups.join(format!("K_4.short.{}.j2-j1.sqlite", 1000 + i)), b"x").unwrap();
+        }
+        std::fs::write(backups.join("K_4.long.1.j165-j1.sqlite"), b"x").unwrap();
+        std::fs::write(backups.join("K_40.short.1.j2-j1.sqlite"), b"x").unwrap();
+        let h = History::open_at(&dir.join("s.sqlite")).unwrap();
+        h.record_money(100, 1.0).unwrap();
+        h.rewind(&backups, "K_4", 100, 98, "02:00").unwrap();
+        let names: Vec<String> = std::fs::read_dir(&backups).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(names.iter().filter(|n| n.starts_with("K_4.short.")).count(), SHORT_BACKUPS);
+        assert!(names.iter().any(|n| n.starts_with("K_4.long.")) && names.iter().any(|n| n.starts_with("K_40.")));
+        assert!(!names.iter().any(|n| n.contains(".1000.")), "les plus anciennes partent");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exhausted_product_draws_a_flat_zero() {
+        let dir = tmp("stock_zero");
+        let h = History::open_at(&dir.join("s.sqlite")).unwrap();
+        h.record_stock(10, &one("WHEAT", 500.0)).unwrap();
+        for hour in 11..15 {
+            h.record_stock(hour, &Default::default()).unwrap();
+        }
+        h.record_stock(15, &one("WHEAT", 300.0)).unwrap();
+        assert_eq!(h.stock_since(0).unwrap()["WHEAT"], vec![(10.0, 500.0), (11.0, 0.0), (14.0, 0.0), (15.0, 300.0)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_points_are_trimmed() {
+        let dir = tmp("trim");
+        let h = History::open_at(&dir.join("s.sqlite")).unwrap();
+        for hour in 0..48 {
+            h.record_money(hour, hour as f64).unwrap();
+        }
+        h.record_stock(5, &one("WHEAT", 1.0)).unwrap();
+        assert_eq!(h.money_since(0).unwrap().len(), 48);
+        let far = 200 * 24;
+        h.record_money(far, 1.0).unwrap();
+        h.record_stock(far, &one("BARLEY", 1.0)).unwrap();
+        assert_eq!(h.money_since(0).unwrap(), vec![(23.0, 23.0), (47.0, 47.0), (far as f64, 1.0)], "un point par jour au-delà de 60 jours");
+        assert_eq!(h.stock_since(0).unwrap()["WHEAT"], vec![(far as f64, 0.0)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

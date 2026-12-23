@@ -206,13 +206,23 @@ impl Settings {
 
     pub fn save(&self) {
         if let Some(p) = settings_path() {
-            if let Some(dir) = p.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Ok(s) = serde_json::to_string_pretty(self) {
-                let _ = std::fs::write(p, s);
-            }
+            let _ = self.save_to(&p);
         }
+    }
+
+    /// Écrit à côté puis renomme : une coupure pendant l'écriture laisse l'ancien fichier intact.
+    fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = serde_json::to_string_pretty(self)?;
+        let tmp = path.with_extension("json.tmp");
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
     }
 
     /// Dossier où le mod Almanach écrit ses JSON (`FS25_Almanach`). Avant la 1.1.0 le mod s'appelait
@@ -257,6 +267,23 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"lang":"En","notify":false}"#).unwrap();
         assert_eq!(old.theme.palette(), Palette::forest());
         assert_eq!(old.lang, Lang::En);
+    }
+
+    #[test]
+    fn saving_replaces_the_file_only_once_complete() {
+        let dir = std::env::temp_dir().join(format!("almanach_settings_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        let read = || serde_json::from_str::<Settings>(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        Settings::default().save_to(&path).unwrap();
+        Settings { lang: Lang::En, ..Default::default() }.save_to(&path).unwrap();
+        assert_eq!(read().lang, Lang::En);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "pas de fichier temporaire oublié");
+        // écriture impossible (le fichier temporaire est un dossier) : l'ancien fichier reste entier
+        std::fs::create_dir(dir.join("settings.json.tmp")).unwrap();
+        assert!(Settings::default().save_to(&path).is_err());
+        assert_eq!(read().lang, Lang::En);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

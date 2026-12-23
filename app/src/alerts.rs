@@ -282,6 +282,10 @@ pub fn weed_level_name(lang: Lang, dominant: u8) -> &'static str {
 
 /// Un champ est un pâturage s'il est à moins de 60 m d'un bâtiment d'animaux (règle validée avec l'auteur, champ 136).
 pub fn is_pasture(field: &Value, husbandries: &[Value]) -> bool {
+    // une plantation n'a pas de position et n'est jamais un pâturage
+    if b(field, "plantation") {
+        return false;
+    }
     let (x, z) = (f(field, "x"), f(field, "z"));
     husbandries.iter().any(|h| {
         let (hx, hz) = (f(h, "x"), f(h, "z"));
@@ -354,7 +358,7 @@ pub fn silo_pct(si: &Value) -> Option<f64> {
 
 pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_thr: &std::collections::HashMap<String, f64>) -> Vec<Alert> {
     let mut out = Vec::new();
-    let fields = list(snap.data("fields"));
+    let fields = snap.fields();
     let husb = list(snap.data("husbandries"));
 
     for fl in fields {

@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Version du mod que cette version de l'application attend (à relever à chaque nouvelle version du mod utile à l'application).
-pub const EXPECTED_MOD: &str = "1.3.5.0";
+pub const EXPECTED_MOD: &str = "1.3.6.0";
 
 /// Fonctions de l'application qui demandent une version minimale du mod : (version, français, anglais).
 const FEATURES: &[(&str, &str, &str)] = &[
@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn up_to_date_mod_has_nothing_missing() {
         let mut snap = Snapshot::default();
-        put(&mut snap, "status", serde_json::json!({"mod": "1.3.5.0", "errors": {}, "timingMs": {}}));
+        put(&mut snap, "status", serde_json::json!({"mod": "1.3.6.0", "errors": {}, "timingMs": {}}));
         let r = report(&snap, Lang::En);
         assert!(r.missing.is_empty() && r.errors.is_empty());
         assert!(text(&r, Lang::En, "x").contains("Mod errors: none"));

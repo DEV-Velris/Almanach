@@ -46,12 +46,14 @@ The app does not ship the game's maps. It reads the picture of the map (the in-g
 - **map mods**: the overview image inside the mod's zip, read without unzipping it;
 - **official DLC maps**: the DLC is an encrypted archive that only the game can open, so the picture cannot be read. **Catuaí** and **Kinlaig** have a picture built into the executable (a crop of the preview image of the map that GIANTS published on the Farming Simulator blog for the expansion). For any other DLC map the map screen shows a grid with the outlines and markers, and a message saying why. You can supply your own picture: a square image already cropped to the terrain, saved as `<map id>.custom.png` in `%APPDATA%\Almanach\maps` (in the map id, every character other than letters, digits, `_` and `-` becomes `_`; for Catuaí: `pdlc_beansAndAlpacasPack_beansAndAlpacasMap.custom.png`).
 
-Le Mechet and Deutschland are also built in, as a fallback. The terrain size comes from the mod (Almanach mod 1.2 or later). Reading the files was checked on the decoding side (identical to an image library on a base-game `overview.dds`, and read from a zip) but **has not been run in game on base-game or mod maps yet**.
+The terrain size comes from the mod (Almanach mod 1.2 or later). Reading the files was checked in game on a map mod (Le Mechet) and a base-game map (Riverbend Springs).
 
 ### Fields
 Crops in progress, harvest-ready fields, pastures (detected near animal buildings, or marked by you), weeds (using the game's weed states, not an average), lime and fertiliser. With **Precision Farming**: nitrogen against the crop's target, pH, soil type, last yield and seeding rate, shown only once a field has been soil-sampled (as in the game).
 
 ![Fields](docs/screenshots/05-fields.png)
+
+Plantations you own that have no field (vineyards, coffee…) are listed with your fields and raise the harvest alerts.
 
 ### Vehicles
 Every vehicle with fuel, condition, hours, value and status. Filters for repairs, fuel, **washing** and **repainting**; average fuel consumption measured by the app. Machines managed by **Advanced Damage System** show their real condition and known breakdowns (the game itself reports 0 damage on them).
@@ -72,7 +74,7 @@ Health, productivity, food, water (for buildings with a manual trough) and straw
 ![Animals](docs/screenshots/08-animals.png)
 
 ### Market
-All selling points and products, trends, the best buyer, a **seasonal factor** over 12 months, a 30-day price curve and a "wait or sell" view. **Great demand** events get a banner, a label and an alert if you hold the product.
+All selling points and products, the quantity you own, trends, the best buyer, a **seasonal factor** over 12 months, a 30-day price curve and a "wait or sell" view. **Great demand** events get a banner, a label and an alert if you hold the product.
 
 ![Market](docs/screenshots/09-market.png)
 
@@ -127,7 +129,7 @@ The mod is built so that you never feel it: each section runs on its own interva
 | Litres to tonnes mod (`FS25_ChangeLiter2Tonnes`) | Detected; units follow it. |
 | GreatDemandNotification | Not required: great demand is read from the game itself. |
 | Multiplayer | **Experimental and untested.** Each player would run the mod and read their own farm; nothing has been run on a server yet. |
-| Other maps | The data is read on any map. Checked in game on **Le Mechet**, **Catuaí** (field outlines, positions, background, coffee plantations) and **Kinlaig** (field outlines, background). The background of base-game maps and map mods is read from your game files (not run in game yet); DLC maps other than Catuaí and Kinlaig have no background (see *Map backgrounds*). Deutschland: its built-in picture was only checked against building positions; its field outlines were never exported in game. |
+| Other maps | The data is read on any map. Checked in game on **Le Mechet**, **Catuaí** (field outlines, positions, background, coffee plantations) and **Kinlaig** (field outlines, background). The background of base-game maps and map mods is read from your game files; DLC maps other than Catuaí and Kinlaig have no background (see *Map backgrounds*). Deutschland: its field outlines were never exported in game. |
 
 ## Status
 
@@ -158,7 +160,7 @@ cargo build --release                 # Windows: target\release\almanach.exe
 ALMANACH_TEST_DATA=<folder with exported JSON files> cargo test --release
 ```
 
-The project is cross-compiled from Linux (`app/build.sh`, MinGW) by its author; a native Windows build with the GNU toolchain should work, but it has not been tried. The map backgrounds of Le Mechet, Deutschland, Catuaí and Kinlaig are embedded in the executable as a fallback (`app/assets/*_map.png`).
+The project is cross-compiled from Linux (`app/build.sh`, MinGW) by its author; a native Windows build with the GNU toolchain should work, but it has not been tried. The map backgrounds of Catuaí and Kinlaig are embedded in the executable as a fallback (`app/assets/*_map.png`).
 
 The Lua tests (`tools/test_farmexport.py`, `test_farmexport_mp.py`) need the `lupa` package.
 
@@ -167,7 +169,7 @@ The Lua tests (`tools/test_farmexport.py`, `test_farmexport_mp.py`) need the `lu
 - Icons: [Lucide](https://lucide.dev) (ISC licence, `app/assets/LUCIDE-LICENSE.txt`).
 - Font: [Inter](https://rsms.me/inter/) (SIL Open Font License 1.1, `app/assets/INTER-LICENSE.txt`).
 - Interface: [egui / eframe](https://github.com/emilk/egui). Storage: SQLite through `rusqlite`.
-- Map backgrounds: crops of the overview images of the *Le Mechet* and *Deutschland* maps, which belong to their authors, crops of the preview images of the *Catuaí* map (Beans & Alpacas expansion) and of the *Kinlaig* map (Highlands Fishing expansion) that GIANTS Software published on the Farming Simulator blog, which belong to GIANTS Software.
+- Map backgrounds: crops of the preview images of the *Catuaí* map (Beans & Alpacas expansion) and of the *Kinlaig* map (Highlands Fishing expansion) that GIANTS Software published on the Farming Simulator blog, which belong to GIANTS Software.
 
 ## Licence
 

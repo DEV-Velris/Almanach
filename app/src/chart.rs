@@ -3,6 +3,15 @@ use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Color32, Stroke};
 
+/// Centre d'une étiquette de l'axe, gardé à 20 px des bords ; au milieu si le graphique est trop étroit pour ça (`clamp` paniquerait).
+fn label_x(x: f32, left: f32, right: f32) -> f32 {
+    if right - left < 40.0 {
+        (left + right) / 2.0
+    } else {
+        x.clamp(left + 20.0, right - 20.0)
+    }
+}
+
 /// `pts` = (heure de jeu absolue = jour*24+heure, valeur). `value_fmt` formate les valeurs des extrêmes (affichées en légende).
 pub fn line_chart(ui: &mut egui::Ui, lang: Lang, pts: &[(f64, f64)], height: f32, color: Color32, value_fmt: &dyn Fn(f64) -> String) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
@@ -34,6 +43,19 @@ pub fn line_chart(ui: &mut egui::Ui, lang: Lang, pts: &[(f64, f64)], height: f32
     for k in 0..5 {
         let x = x0 + (x1 - x0) * k as f64 / 4.0;
         let day = (x / 24.0).floor() as i64;
-        ui.painter().text(egui::pos2(sx(x).clamp(plot.left() + 20.0, plot.right() - 20.0), rect.bottom() - 6.0), egui::Align2::CENTER_CENTER, format!("{} {}", if lang == Lang::Fr { "Jour" } else { "Day" }, day), egui::FontId::proportional(11.0), pal().faint);
+        ui.painter().text(egui::pos2(label_x(sx(x), plot.left(), plot.right()), rect.bottom() - 6.0), egui::Align2::CENTER_CENTER, format!("{} {}", if lang == Lang::Fr { "Jour" } else { "Day" }, day), egui::FontId::proportional(11.0), pal().faint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_never_panic_on_a_narrow_chart() {
+        assert_eq!(label_x(0.0, 0.0, 100.0), 20.0);
+        assert_eq!(label_x(99.0, 0.0, 100.0), 80.0);
+        assert_eq!(label_x(50.0, 0.0, 100.0), 50.0);
+        assert_eq!(label_x(5.0, 10.0, 30.0), 20.0);
     }
 }

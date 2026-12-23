@@ -82,7 +82,7 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
         kind,
         field: r.id.to_string(),
         crop: r.crop.to_string(),
-        area: r.area,
+        area: r.field_area,
         // l'urgence (0..1) départage les travaux du même type : les plus pressants d'abord
         score: kind.rank() * 10.0 + (1.0 - urgency.clamp(0.0, 1.0)) * 9.0,
         a,
@@ -96,7 +96,7 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
             out.push(mk(Kind::Withered, r, 1.0, 0.0, 0.0));
         }
         if r.ready {
-            out.push(mk(Kind::Harvest, r, (r.area / 8.0).min(1.0), 0.0, 0.0));
+            out.push(mk(Kind::Harvest, r, (r.field_area / 8.0).min(1.0), 0.0, 0.0));
         }
         let growing = !r.empty && !r.ready && !r.withered;
         if growing && !r.weeds_na && rules.weeds_hit(&r.wd) {
@@ -104,7 +104,7 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
             t.c = r.wd.treated;
             out.push(t);
         }
-        if !r.ready && !r.withered {
+        if !r.ready && !r.withered && !r.plantation {
             match &r.pf {
                 Some(pf) if pf.analysed() => {
                     if pf.ph > 0.0 && pf.ph < rules.ph_min {
@@ -143,7 +143,7 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
     for c in list(snap.data("contracts")).iter().filter(|c| b(c, "mine") && !b(c, "finished")) {
         let fid = (f(c, "field") as i64).to_string();
         let left = f(c, "minutesLeft").max(0.0);
-        let (crop, area) = rows.iter().find(|r| r.id == fid).map(|r| (r.crop.to_string(), r.area)).unwrap_or_default();
+        let (crop, area) = rows.iter().find(|r| r.id == fid).map(|r| (r.crop.to_string(), r.field_area)).unwrap_or_default();
         out.push(Task {
             kind: Kind::Contract,
             field: fid,
@@ -607,6 +607,19 @@ mod tests {
         // détail lisible
         let n = tasks.iter().find(|t| t.kind == Kind::Nitrogen).unwrap();
         assert_eq!(detail(Lang::Fr, n), "Azote 60 / 200 kg/ha");
+    }
+
+    /// Parcelle plus grande que son champ : on compte le champ ; export sans `fieldAreaHa` (ou à 0) : la parcelle.
+    #[test]
+    fn job_area_is_the_field_not_the_parcel() {
+        let fields = serde_json::json!([
+            {"id": "1", "areaHa": 5.0, "fieldAreaHa": 3.2, "crop": "WHEAT", "cropTitle": "Blé", "harvestReady": true, "soil": {"lime": 2.0}},
+            {"id": "2", "areaHa": 1.5, "fieldAreaHa": 0.0, "crop": "WHEAT", "cropTitle": "Blé", "harvestReady": true, "soil": {"lime": 2.0}},
+        ]);
+        let contracts = serde_json::json!([{"id": "c1", "title": "Moisson", "field": 1, "minutesLeft": 300.0, "mine": true, "finished": false}]);
+        let tasks = compute(&snap_with(fields, contracts, weather(&[])), &[], &Settings::default());
+        let area = |k: Kind, id: &str| tasks.iter().find(|t| t.kind == k && t.field == id).unwrap().area;
+        assert_eq!((area(Kind::Harvest, "1"), area(Kind::Harvest, "2"), area(Kind::Contract, "1")), (3.2, 1.5, 3.2));
     }
 
     #[test]

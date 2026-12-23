@@ -76,7 +76,7 @@ pub fn hits(snap: &Snapshot, lang: Lang, pages: &[(&'static str, &str)], query: 
         out.push(Hit { cat, id, title, sub, rank: if exact { 0 } else { base } });
     };
 
-    for v in list(snap.data("fields")) {
+    for v in snap.fields() {
         let area = f(v, "areaHa");
         let crop = s(v, "cropTitle");
         push(

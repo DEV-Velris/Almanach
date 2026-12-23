@@ -91,7 +91,10 @@ impl Pf {
 pub struct Row<'a> {
     pub v: &'a Value,
     pub id: &'a str,
+    /// surface de la parcelle (ha)
     pub area: f64,
+    /// surface du champ lui-même (ha), souvent plus petite que la parcelle : c'est elle qu'on travaille
+    pub field_area: f64,
     pub crop_key: &'a str,
     pub crop: &'a str,
     pub gs: f64,
@@ -102,6 +105,8 @@ pub struct Row<'a> {
     pub cut: bool,
     pub pasture: bool,
     pub forced: bool,
+    /// parcelle plantée sans objet champ (vigne, caféiers…) : culture et stade seulement, aucune donnée de sol
+    pub plantation: bool,
     pub wd: Weeds,
     /// false = la culture ne plante pas de mauvaises herbes (herbe de prairie) : colonne « sans objet »
     pub weeds_na: bool,
@@ -175,12 +180,13 @@ pub fn past_harvest(v: &Value) -> bool {
 
 pub fn build_rows<'a>(snap: &'a Snapshot, ignored: &[String], settings: &Settings) -> Vec<Row<'a>> {
     let husb = list(snap.data("husbandries"));
-    list(snap.data("fields"))
+    snap.fields()
         .iter()
         .map(|v| {
             let id = s(v, "id");
             let forced = ignored.iter().any(|i| i == id);
-            let pasture = forced || is_pasture(v, husb);
+            let plantation = b(v, "plantation");
+            let pasture = !plantation && (forced || is_pasture(v, husb));
             let soil = v.get("soil").unwrap_or(&Value::Null);
             let crop_key = s(v, "crop");
             let pf = v.get("pf").map(|p| Pf { nitrogen: f(p, "nitrogen"), ph: f(p, "ph"), soil: f(p, "soilType") as i64, sampled: f(p, "sampled") });
@@ -188,6 +194,7 @@ pub fn build_rows<'a>(snap: &'a Snapshot, ignored: &[String], settings: &Setting
                 v,
                 id,
                 area: f(v, "areaHa"),
+                field_area: if f(v, "fieldAreaHa") > 0.0 { f(v, "fieldAreaHa") } else { f(v, "areaHa") },
                 crop_key,
                 crop: s(v, "cropTitle"),
                 gs: f(v, "growthState"),
@@ -198,8 +205,9 @@ pub fn build_rows<'a>(snap: &'a Snapshot, ignored: &[String], settings: &Setting
                 cut: past_harvest(v),
                 pasture,
                 forced,
+                plantation,
                 wd: weeds(v),
-                weeds_na: !weeds_apply(v),
+                weeds_na: plantation || !weeds_apply(v),
                 lime: f(soil, "lime"),
                 spray: f(soil, "spray"),
                 pf,
@@ -223,6 +231,8 @@ pub fn classify(r: &Row, settings: &Settings) -> St {
         St::Empty
     } else if r.cut {
         St::Harvested
+    } else if r.plantation {
+        St::Growing
     } else if rules.weeds_hit(&r.wd) {
         St::Weeds
     } else if let Some(pf) = &r.pf {
@@ -317,7 +327,7 @@ fn matches(r: &Row, f: Filter, rules: &crate::settings::Rules) -> bool {
         Filter::Empty => (r.empty || r.cut) && !r.pasture,
         Filter::Ready => r.state == St::Ready,
         Filter::Pasture => r.pasture,
-        Filter::NeedLime => r.state == St::Lime || (r.pf.is_none() && !r.pasture && r.lime < LIME_LOW),
+        Filter::NeedLime => r.state == St::Lime || (r.pf.is_none() && !r.pasture && !r.plantation && r.lime < LIME_LOW),
         Filter::LowPh => !r.pasture && r.pf.as_ref().map(|p| p.analysed() && p.ph > 0.0 && p.ph < rules.ph_min).unwrap_or(false),
         Filter::Weeds => !r.pasture && rules.weeds_hit(&r.wd),
         Filter::Unanalysed => r.pf.as_ref().map(|p| !p.analysed()).unwrap_or(false) && !r.pasture,
@@ -505,8 +515,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let weeds_n = rows.iter().filter(|r| !r.pasture && rules.weeds_hit(&r.wd)).count();
     let analysed = rows.iter().filter(|r| r.pf.as_ref().map(|p| p.analysed()).unwrap_or(false)).count();
     let low_ph = rows.iter().filter(|r| !r.pasture && r.pf.as_ref().map(|p| p.analysed() && p.ph > 0.0 && p.ph < rules.ph_min).unwrap_or(false)).count();
-    let need_lime = rows.iter().filter(|r| !r.pasture && r.pf.is_none() && r.lime < LIME_LOW).count();
-    let lime_avg = if total > 0 { rows.iter().filter(|r| !r.pasture).map(|r| r.lime).sum::<f64>() / rows.iter().filter(|r| !r.pasture).count().max(1) as f64 } else { 0.0 };
+    let need_lime = rows.iter().filter(|r| !r.pasture && !r.plantation && r.pf.is_none() && r.lime < LIME_LOW).count();
+    let soiled = || rows.iter().filter(|r| !r.pasture && !r.plantation);
+    let lime_avg = if total > 0 { soiled().map(|r| r.lime).sum::<f64>() / soiled().count().max(1) as f64 } else { 0.0 };
 
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
         0 => kpi(ui, if fr { "Cultures en cours" } else { "Crops growing" }, &format!("{growing} / {total}"), &format!("{empty} {} · {pastures} {}", if fr { "vides" } else { "empty" }, if fr { "pâturage(s)" } else { "pasture(s)" }), pal().muted, pal().text),
@@ -521,7 +532,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
         _ => {
             if pf_mode {
                 let unanalysed = rows.iter().filter(|r| !r.pasture && r.pf.as_ref().map(|p| !p.analysed()).unwrap_or(false)).count();
-                kpi(ui, if fr { "Champs analysés" } else { "Analysed fields" }, &format!("{analysed} / {total}"), &if unanalysed > 0 { format!("{unanalysed} {}", if fr { "sans échantillon : valeurs masquées" } else { "without sample: values hidden" }) } else { if fr { "tous analysés" } else { "all analysed" }.to_string() }, pal().orange, pal().text)
+                kpi(ui, if fr { "Champs analysés" } else { "Analysed fields" }, &format!("{analysed} / {}", rows.iter().filter(|r| !r.plantation).count()), &if unanalysed > 0 { format!("{unanalysed} {}", if fr { "sans échantillon : valeurs masquées" } else { "without sample: values hidden" }) } else { if fr { "tous analysés" } else { "all analysed" }.to_string() }, pal().orange, pal().text)
             } else {
                 kpi(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, &format!("{weeds_n} {}", if fr { "champs" } else { "fields" }), &format!("{} {:.0} %", if fr { "au-dessus de" } else { "above" }, rules.weeds_pct), pal().orange, if weeds_n > 0 { pal().orange } else { pal().text })
             }
@@ -605,6 +616,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let sel = st.selected.as_deref() == Some(r.id);
                     let pfv = r.pf.as_ref().filter(|p| p.analysed() && (!r.pasture || p.nitrogen > 0.0));
                     let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match kinds[i] {
+                        Col::Nitrogen | Col::Ph | Col::Soil | Col::Lime | Col::Spray if r.plantation => {
+                            ui.label(muted("—"));
+                        }
                         Col::Id => cell_text(ui, RichText::new(r.id).size(12.5).strong()),
                         Col::Area => cell_text(ui, RichText::new(format!("{} ha", fmt_dec(lang, r.area, 2))).size(12.0)),
                         Col::Crop => cell_text(ui, RichText::new(if r.empty { if fr { "— (vide)" } else { "— (empty)" } } else { r.crop }).size(12.0).color(if r.empty { pal().muted } else { pal().text })),
@@ -689,7 +703,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     return;
                 };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} {}{}", if fr { "Champ" } else { "Field" }, r.id, if r.empty { String::new() } else { format!(" · {}", r.crop) })).strong());
+                    ui.label(RichText::new(format!("{} {}{}", if r.plantation { "Plantation" } else if fr { "Champ" } else { "Field" }, r.id, if r.empty { String::new() } else { format!(" · {}", r.crop) })).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, r.state));
                 });
                 ui.add_space(6.0);
@@ -702,6 +716,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     });
                     bar(ui, (r.gs / r.gmax).min(1.0) as f32, if r.ready { pal().green } else { pal().accent }, ui.available_width());
                     ui.add_space(4.0);
+                }
+                if r.plantation {
+                    kv(ui, if fr { "Surface (parcelle)" } else { "Area (parcel)" }, format!("{} ha", fmt_dec(lang, r.area, 2)), pal().text);
+                    ui.add_space(6.0);
+                    ui.label(muted(if fr { "Plantation : culture et stade seulement, pas de données de sol." } else { "Plantation: crop and stage only, no soil data." }));
+                    return;
                 }
                 kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha ({} {} ha)", fmt_dec(lang, r.area, 2), if fr { "champ" } else { "field" }, fmt_dec(lang, f(r.v, "fieldAreaHa"), 2)), pal().text);
                 let soil = r.v.get("soil").unwrap_or(&Value::Null);
@@ -815,6 +835,30 @@ mod tests {
     }
 
     #[test]
+    fn owned_vines_are_ready_to_harvest_without_soil_work() {
+        let mut snap = Snapshot::default();
+        let mut put = |name: &str, data: Value| {
+            let json = serde_json::json!({"seq": 1, "data": data});
+            snap.sections.insert(name.into(), std::sync::Arc::new(crate::data::parse_section(&json.to_string(), std::time::SystemTime::now()).unwrap()));
+        };
+        put("fields", serde_json::json!([{"id": "1", "areaHa": 1.0, "crop": "WHEAT", "growthState": 2, "maxHarvestState": 8, "soil": {"lime": 2.0}}]));
+        put("farmlands", serde_json::json!({"farmlands": [{"id": 246, "areaHa": 1.22, "owned": true}, {"id": 247, "areaHa": 1.11, "owned": true}, {"id": 250, "areaHa": 1.0, "owned": false}]}));
+        put("catalog", serde_json::json!({"fruitTypes": [{"index": 15, "name": "GRAPE", "title": "Raisin", "minHarvestState": 10, "maxHarvestState": 11, "cutState": 13, "witheredState": 14}]}));
+        put("plantations", serde_json::json!({"plantations": [{"farmlandId": 246, "id": "246", "fruit": 15, "gs": 10}, {"farmlandId": 247, "id": "247", "fruit": 15, "gs": 13}, {"farmlandId": 250, "id": "250", "fruit": 15, "gs": 10}]}));
+        crate::data::merge_plantations(&mut snap);
+        let settings = Settings::default();
+        let state: Vec<(String, St)> = build_rows(&snap, &[], &settings).iter().map(|r| (r.id.to_string(), r.state)).collect();
+        assert_eq!(state.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["1", "246", "247"], "pas la parcelle d'un autre");
+        assert_eq!((state[1].1, state[2].1), (St::Ready, St::Harvested));
+        let alerts = crate::alerts::compute(&snap, &settings.rules, &[], &Default::default());
+        assert_eq!(alerts.iter().filter(|a| a.kind == "harvest").map(|a| a.id.as_str()).collect::<Vec<_>>(), ["246"]);
+        let tasks = crate::pages::todo::compute(&snap, &[], &settings);
+        let vines: Vec<_> = tasks.iter().filter(|t| t.field == "246" || t.field == "247").collect();
+        assert_eq!(vines.len(), 1, "ni chaux ni semis sur une vigne");
+        assert!(vines[0].kind == crate::pages::todo::Kind::Harvest);
+    }
+
+    #[test]
     fn harvested_field_is_not_growing() {
         // champ 23 de l'export réel après la récolte : stade 11 sur un maximum de 8, `cut` vrai
         let snap: Shared = std::sync::Arc::new(std::sync::RwLock::new(Snapshot::default()));
@@ -854,7 +898,10 @@ mod tests {
         crate::data::poll_once(&std::path::PathBuf::from(dir), &snap);
         let g = snap.read().unwrap();
         let rows = build_rows(&g, &[], &Settings::default());
-        assert_eq!(rows.len(), 30);
+        assert_eq!(rows.iter().filter(|r| !r.plantation).count(), 30);
+        for r in rows.iter().filter(|r| r.plantation) {
+            println!("plantation {} {} {:.2} ha stade {} état {:?}", r.id, r.crop, r.area, r.gs, r.state);
+        }
         let by = |st: St| rows.iter().filter(|r| r.state == st).count();
         println!("prêts {} pâturages {} vides {} herbes {} pH bas {} non analysés {} pousse {}", by(St::Ready), by(St::Pasture), by(St::Empty), by(St::Weeds), by(St::LowPh), by(St::Unanalysed), by(St::Growing));
         assert_eq!(by(St::Pasture), 1);

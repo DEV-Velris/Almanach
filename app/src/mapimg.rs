@@ -30,6 +30,8 @@ pub struct Hints {
     /// `…/Documents/My Games/FarmingSimulator2025` : on y cherche `mods*/` quand le mod ne donne pas le zip
     pub docs_root: Option<PathBuf>,
     pub cache_dir: PathBuf,
+    /// côté maximal d'une texture sur cette carte graphique ; une image plus grande est réduite
+    pub max_side: Option<usize>,
 }
 
 /// Image prête à être envoyée au GPU.
@@ -365,11 +367,44 @@ pub fn decode_center(d: &[u8]) -> Result<([usize; 2], Vec<u8>), String> {
 // PNG de cache
 // ---------------------------------------------------------------------------------------------------------------------------
 
+/// Au-delà, l'image (posée à la main) est refusée sans être décodée : plus d'un gigaoctet en mémoire.
+const PNG_MAX_SIDE: u32 = 16384;
+
+/// Réduit l'image par un facteur entier (moyenne des pixels) pour que ses deux côtés tiennent dans `max`.
+fn shrink(size: [usize; 2], rgb: Vec<u8>, max: usize) -> ([usize; 2], Vec<u8>) {
+    let [w, h] = size;
+    let k = w.max(h).div_ceil(max.max(1));
+    if k <= 1 {
+        return (size, rgb);
+    }
+    let (nw, nh) = (w.div_ceil(k), h.div_ceil(k));
+    let mut out = Vec::with_capacity(nw * nh * 3);
+    for y in 0..nh {
+        for x in 0..nw {
+            let (mut acc, mut n) = ([0u32; 3], 0u32);
+            for sy in y * k..((y + 1) * k).min(h) {
+                for sx in x * k..((x + 1) * k).min(w) {
+                    let o = (sy * w + sx) * 3;
+                    for c in 0..3 {
+                        acc[c] += rgb[o + c] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            out.extend(acc.map(|a| (a / n) as u8));
+        }
+    }
+    ([nw, nh], out)
+}
+
 fn read_png(path: &Path) -> Option<([usize; 2], Vec<u8>)> {
     let f = std::fs::File::open(path).ok()?;
     let mut dec = png::Decoder::new(std::io::BufReader::new(f));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut r = dec.read_info().ok()?;
+    if r.info().width.max(r.info().height) > PNG_MAX_SIDE {
+        return None;
+    }
     let mut buf = vec![0u8; r.output_buffer_size()?];
     let info = r.next_frame(&mut buf).ok()?;
     let (w, h) = (info.width as usize, info.height as usize);
@@ -425,6 +460,14 @@ fn read_source(src: &Source) -> Result<Vec<u8>, String> {
 }
 
 pub fn load(h: &Hints) -> Result<Loaded, Missing> {
+    let mut l = load_full(h)?;
+    if let Some(max) = h.max_side {
+        (l.size, l.rgb) = shrink(l.size, l.rgb, max);
+    }
+    Ok(l)
+}
+
+fn load_full(h: &Hints) -> Result<Loaded, Missing> {
     let name = safe_name(&h.map_id);
     let extent = h.terrain.or_else(|| known_extent(&h.map_id));
     // image posée à la main (déjà recadrée sur le terrain)
@@ -544,6 +587,25 @@ mod tests {
         assert_eq!(load(&h2).err(), Some(Missing::NoTerrain));
         // une image posée à la main prime
         std::fs::write(dir.join("cache/MapUS.custom.png"), b"pas un png").unwrap();
+        assert!(matches!(load(&h), Err(Missing::Unreadable(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Image posée à la main plus grande que la limite du GPU : réduite ; démesurée : refusée sans décodage.
+    #[test]
+    fn custom_image_fits_the_gpu_limit() {
+        let dir = std::env::temp_dir().join(format!("almanach_mapimg_big_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 100×100, moitié gauche blanche, moitié droite noire
+        let rgb: Vec<u8> = (0..100 * 100).flat_map(|i| [if i % 100 < 50 { 255u8 } else { 0 }; 3]).collect();
+        assert!(write_png(&dir.join("X.custom.png"), [100, 100], &rgb));
+        let h = Hints { map_id: "X".into(), terrain: Some(2048.0), cache_dir: dir.clone(), max_side: Some(100), ..Default::default() };
+        assert_eq!(load(&h).unwrap().size, [100, 100], "à la limite : intacte");
+        let l = load(&Hints { max_side: Some(40), ..h.clone() }).unwrap();
+        assert_eq!((l.size, l.rgb.len(), l.extent), ([34, 34], 34 * 34 * 3, 2048.0));
+        assert_eq!((l.rgb[0], l.rgb[33 * 3]), (255, 0));
+        assert!(write_png(&dir.join("X.custom.png"), [PNG_MAX_SIDE as usize + 1, 1], &vec![0u8; (PNG_MAX_SIDE as usize + 1) * 3]));
         assert!(matches!(load(&h), Err(Missing::Unreadable(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
