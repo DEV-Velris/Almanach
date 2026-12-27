@@ -39,6 +39,8 @@ pub struct Rules {
     pub weeds_pct: f64,
     /// stade le plus petit compté pour l'alerte : 3 petites, 4 moyennes, 5 grandes, 6 affaiblies
     pub weeds_min_stage: u8,
+    /// signaler aussi les herbes des champs récoltés ou vides
+    pub weeds_idle: bool,
     pub food: bool,
     pub food_min: f64,
     pub straw: bool,
@@ -91,6 +93,11 @@ impl Rules {
     pub fn weeds_hit(&self, w: &crate::alerts::Weeds) -> bool {
         self.weeds_share(w) >= self.weeds_pct / 100.0
     }
+
+    /// Les herbes de ce champ sont à signaler : seuil dépassé, et champ en culture sauf si `weeds_idle`.
+    pub fn weeds_warn(&self, field: &serde_json::Value, w: &crate::alerts::Weeds) -> bool {
+        self.weeds_hit(w) && (self.weeds_idle || !crate::alerts::is_idle(field))
+    }
 }
 
 impl Default for Rules {
@@ -102,6 +109,7 @@ impl Default for Rules {
             weeds: true,
             weeds_pct: 20.0,
             weeds_min_stage: 3,
+            weeds_idle: false,
             food: true,
             food_min: 30.0,
             straw: true,

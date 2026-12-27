@@ -226,6 +226,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                             }
                         }
                     });
+                    ch |= checkbox(ui, &mut r.weeds_idle, if fr { "aussi les champs récoltés ou vides" } else { "harvested and empty fields too" }).changed();
                     ch |= rule_row(ui, if fr { "Nourriture d'un bâtiment sous" } else { "Building food below" }, &mut r.food, Some((&mut r.food_min, 5.0, 90.0, " %")));
                     ch |= rule_row(ui, if fr { "Eau d'un bâtiment (abreuvoir manuel) sous" } else { "Building water (manual trough) below" }, &mut r.water, Some((&mut r.water_min, 5.0, 90.0, " %")));
                     ch |= rule_row(ui, if fr { "Nourriture ou eau d'un bâtiment pour moins de (consommation du jeu)" } else { "Building food or water for less than (game consumption)" }, &mut r.days_left, Some((&mut r.days_min, 0.25, 10.0, if fr { " j" } else { " d" })));

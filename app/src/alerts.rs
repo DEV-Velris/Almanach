@@ -287,6 +287,11 @@ pub fn weeds(field: &Value) -> Weeds {
     }
 }
 
+/// Aucune culture à protéger : champ vide ou déjà récolté. Un champ flétri n'en fait pas partie.
+pub fn is_idle(field: &Value) -> bool {
+    !b(field, "withered") && (s(field, "crop").is_empty() || crate::pages::fields::past_harvest(field))
+}
+
 pub fn weed_level_name(lang: Lang, dominant: u8) -> &'static str {
     match (dominant, lang) {
         (3, Lang::Fr) => "petites",
@@ -392,7 +397,7 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
             out.push(Alert { severity: Severity::Info, kind: "harvest".into(), id: id.into(), subject: id.into(), value: 0.0, detail: crop.clone() });
         }
         let w = weeds(fl);
-        if rules.weeds && rules.weeds_hit(&w) {
+        if rules.weeds && rules.weeds_warn(fl, &w) {
             out.push(Alert { severity: Severity::Warn, kind: "weeds".into(), id: id.into(), subject: id.into(), value: rules.weeds_share(&w) * 100.0, detail: crop.clone() });
         }
         // pH bas : seulement si Precision Farming a analysé le champ (≥ 0,99), sinon la valeur est masquée dans le jeu
@@ -877,6 +882,29 @@ mod tests {
         let old = weeds(&json!({"soil": {"weed": 4.0}}));
         assert_eq!(old.active_from(4), 1.0);
         assert_eq!(old.active_from(5), 0.0);
+    }
+
+    #[test]
+    fn weeds_on_harvested_or_empty_fields_are_optional() {
+        use serde_json::json;
+        let h = [0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let wheat = |id: &str, gs: u32, extra: Value| {
+            let mut v = json!({"id": id, "crop": "WHEAT", "growthState": gs, "maxHarvestState": 8, "weedStates": h, "x": 900.0, "z": 900.0});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        // 1 en culture, 2 coupé, 3 chaumes broyés (`cut` faux, état au-dessus du maximum), 4 vide, 5 flétri
+        let fields = json!([wheat("1", 3, json!({})), wheat("2", 11, json!({"cut": true})), wheat("3", 10, json!({"cut": false})),
+            {"id": "4", "weedStates": h, "x": 900.0, "z": 900.0}, wheat("5", 9, json!({"withered": true}))]);
+        let mut snap = crate::data::Snapshot::default();
+        let section = json!({"seq": 1, "gameTime": {}, "data": fields});
+        snap.sections.insert("fields".into(), std::sync::Arc::new(crate::data::parse_section(&section.to_string(), std::time::SystemTime::now()).unwrap()));
+        let ids = |r: &Rules| -> Vec<String> { compute(&snap, r, &[], &Default::default()).into_iter().filter(|a| a.kind == "weeds").map(|a| a.id).collect() };
+        let mut rules = Rules::default();
+        assert!(!rules.weeds_idle);
+        assert_eq!(ids(&rules), ["1", "5"]);
+        rules.weeds_idle = true;
+        assert_eq!(ids(&rules), ["1", "2", "3", "4", "5"]);
     }
 
     #[test]

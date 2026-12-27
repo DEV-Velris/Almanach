@@ -331,7 +331,7 @@ fn matches(r: &Row, f: Filter, rules: &crate::settings::Rules) -> bool {
         Filter::Pasture => r.pasture,
         Filter::NeedLime => r.state == St::Lime || (r.pf.is_none() && !r.pasture && !r.plantation && r.lime < LIME_LOW),
         Filter::LowPh => !r.pasture && r.pf.as_ref().map(|p| p.analysed() && rules.ph_low(p.ph, p.ph_target)).unwrap_or(false),
-        Filter::Weeds => !r.pasture && rules.weeds_hit(&r.wd),
+        Filter::Weeds => !r.pasture && rules.weeds_warn(r.v, &r.wd),
         Filter::Unanalysed => r.pf.as_ref().map(|p| !p.analysed()).unwrap_or(false) && !r.pasture,
     }
 }
@@ -514,7 +514,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let empty = rows.iter().filter(|r| (r.empty || r.cut) && !r.pasture).count();
     let pastures = rows.iter().filter(|r| r.pasture).count();
     let ready = rows.iter().filter(|r| r.state == St::Ready).count();
-    let weeds_n = rows.iter().filter(|r| !r.pasture && rules.weeds_hit(&r.wd)).count();
+    let weeds_n = rows.iter().filter(|r| matches(r, Filter::Weeds, rules)).count();
     let analysed = rows.iter().filter(|r| r.pf.as_ref().map(|p| p.analysed()).unwrap_or(false)).count();
     let low_ph = rows.iter().filter(|r| matches(r, Filter::LowPh, rules)).count();
     let need_lime = rows.iter().filter(|r| !r.pasture && !r.plantation && r.pf.is_none() && r.lime < LIME_LOW).count();
@@ -662,7 +662,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             if r.weeds_na {
                                 ui.label(muted("—"));
                             } else if r.wd.active >= 0.05 {
-                                weed_bar(ui, lang, &r.wd, 84.0, 10.0, rules.weeds_hit(&r.wd));
+                                weed_bar(ui, lang, &r.wd, 84.0, 10.0, rules.weeds_warn(r.v, &r.wd));
                             } else if r.wd.treated >= 0.5 {
                                 weed_bar(ui, lang, &r.wd, 84.0, 10.0, false);
                             } else {
@@ -758,7 +758,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 if r.weeds_na {
                     kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, if fr { "sans objet (culture sans herbes)" } else { "n/a (crop plants no weeds)" }, pal().muted);
                 } else if r.wd.active >= 0.05 {
-                    kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant)), if rules.weeds_hit(&r.wd) { pal().orange } else { pal().text });
+                    kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant)), if rules.weeds_warn(r.v, &r.wd) { pal().orange } else { pal().text });
                 } else if r.wd.treated < 0.05 {
                     kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, if fr { "aucune" } else { "none" }, pal().green);
                 }
