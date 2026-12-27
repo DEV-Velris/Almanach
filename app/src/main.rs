@@ -210,6 +210,10 @@ impl App {
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+                if screen_button(ui, lang, fullscreen).clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                }
                 chip(ui, t(lang, "top.money"), &pages::farm::money_text(lang, farm), true);
                 if let Some(w) = farm.get("weather") {
                     let (label, _, _) = pages::farm::weather(lang, data::s(w, "type"));
@@ -298,6 +302,21 @@ impl App {
             self.commit_settings(ui.ctx());
         }
     }
+}
+
+/// Bouton « plein écran » de la barre du haut, à la hauteur des pastilles voisines ; en plein écran il sert à en sortir.
+fn screen_button(ui: &mut egui::Ui, lang: Lang, fullscreen: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
+    let hovered = resp.hovered();
+    ui.painter().rect(rect, CornerRadius::same(8), if hovered { pal().hover } else { pal().panel }, Stroke::new(1.0, pal().border), egui::StrokeKind::Inside);
+    icons::paint(ui, rect.center(), if fullscreen { icons::MINIMIZE } else { icons::MONITOR }, 16.0, if hovered { pal().accent } else { pal().text });
+    let tip = match (fullscreen, lang == Lang::Fr) {
+        (false, true) => "Mettre en plein écran (F11)",
+        (false, false) => "Full screen (F11)",
+        (true, true) => "Quitter le plein écran (F11)",
+        (true, false) => "Exit full screen (F11)",
+    };
+    resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn chip(ui: &mut egui::Ui, a: &str, b: &str, accent: bool) {
