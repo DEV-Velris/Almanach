@@ -4,6 +4,27 @@ use crate::i18n::{fmt_dec, fmt_int};
 use crate::settings::{Lang, Rules};
 use serde_json::Value;
 
+/// pH optimal de Precision Farming par type de sol 1..4 (aide en jeu : sable glaiseux, glaise sableuse, glaise, argile limoneuse).
+pub const PH_OPTIMUM: [f64; 4] = [6.0, 6.5, 6.75, 7.0];
+
+/// pH à viser sur un champ : moyenne des optimums, pondérée par les points relevés sur chaque sol (`soilCounts`, mod 1.3.7+) ;
+/// avec un mod plus ancien, l'optimum du sol dominant. `None` si aucun sol n'est connu : pas d'alerte.
+pub fn ph_target(pf: &Value) -> Option<f64> {
+    if let Some(counts) = pf.get("soilCounts").and_then(Value::as_array) {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for (opt, c) in PH_OPTIMUM.iter().zip(counts) {
+            let c = c.as_f64().unwrap_or(0.0);
+            sum += opt * c;
+            n += c;
+        }
+        if n > 0.0 {
+            return Some(sum / n);
+        }
+    }
+    let soil = f(pf, "soilType") as usize;
+    PH_OPTIMUM.get(soil.checked_sub(1)?).copied()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Severity {
     Info = 0,
@@ -377,7 +398,7 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
         // pH bas : seulement si Precision Farming a analysé le champ (≥ 0,99), sinon la valeur est masquée dans le jeu
         if let Some(pf) = fl.get("pf") {
             let ph = f(pf, "ph");
-            if rules.ph && f(pf, "sampled") >= 0.99 && ph > 0.0 && ph < rules.ph_min {
+            if rules.ph && f(pf, "sampled") >= 0.99 && rules.ph_low(ph, ph_target(pf)) {
                 out.push(Alert { severity: Severity::Warn, kind: "ph".into(), id: id.into(), subject: id.into(), value: ph, detail: crop.clone() });
             }
         }
@@ -643,6 +664,25 @@ pub fn production_alerts(productions: &Value, rules: &Rules, ignored: &[String],
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ph_target_follows_the_soil() {
+        use serde_json::json;
+        let rules = Rules::default();
+        // sable glaiseux bien chaulé : plus signalé
+        let sandy = json!({"ph": 6.0, "soilType": 1});
+        assert!(!rules.ph_low(6.0, ph_target(&sandy)));
+        // argile limoneuse à 6,5 : signalée alors qu'elle dépassait l'ancien seuil fixe
+        assert!(rules.ph_low(6.5, ph_target(&json!({"soilType": 4}))));
+        // champ mélangé : la moyenne suit la répartition, pas le seul sol dominant
+        let mixed = json!({"soilType": 2, "soilCounts": [4, 5, 0, 0]});
+        assert!((ph_target(&mixed).unwrap() - (4.0 * 6.0 + 5.0 * 6.5) / 9.0).abs() < 1e-9);
+        assert!(!rules.ph_low(6.11, ph_target(&mixed)));
+        assert!(rules.ph_low(5.75, ph_target(&mixed)));
+        // sol inconnu : pas de cible, pas d'alerte
+        assert_eq!(ph_target(&json!({"soilType": 0})), None);
+        assert!(!rules.ph_low(4.5, None));
+    }
 
     fn husbandries_snapshot(data: serde_json::Value) -> crate::data::Snapshot {
         let mut snap = crate::data::Snapshot::default();

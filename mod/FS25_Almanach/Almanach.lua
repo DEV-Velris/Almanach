@@ -12,7 +12,7 @@
 local modName = g_currentModName or "FS25_Almanach"
 
 Almanach = {}
-Almanach.VERSION  = "1.3.6.1"
+Almanach.VERSION  = "1.3.7.0"
 Almanach.SCHEMA   = 2
 Almanach.dir      = nil
 Almanach.seq      = 0
@@ -1940,6 +1940,14 @@ local function fieldOf(fl)
     return g_fieldManager ~= nil and g_fieldManager.farmlandIdFieldMapping ~= nil and g_fieldManager.farmlandIdFieldMapping[fl.id] or nil
 end
 
+-- { points on soil 1, 2, 3, 4 }, nil when no point is on a known soil
+local function soilCounts(bySoil)
+    local out, total = arr(), 0
+    for t = 1, 4 do out[t] = bySoil[t] or 0; total = total + out[t] end
+    if total == 0 then return nil end
+    return out
+end
+
 -- reads the owned fields of `list` (farmlands) into cache[farmlandId]
 local function readFields(list, farmId, pf, fs, cache)
     for _, fl in ipairs(list) do
@@ -2041,6 +2049,8 @@ local function readFields(list, farmId, pf, fs, cache)
                             nitrogen = pfNn > 0 and round(pfN / pfNn, 1) or nil,
                             ph = pfPhn > 0 and round(pfPh / pfPhn, 2) or nil,
                             soilType = modeOf(pfSoil),
+                            -- sample points per soil type 1..4: the optimal pH depends on the soil, so a mixed field needs the mix
+                            soilCounts = soilCounts(pfSoil),
                             -- relative yield of the last harvest (mean over the sample points that have one, % of the expected yield, 50..125)
                             -- and the share (0..1) of the points that have one; seeding rate used (1 low, 2 standard, 3 high)
                             yield = pfYn > 0 and round(pfY / pfYn, 1) or nil,

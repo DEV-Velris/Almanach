@@ -107,8 +107,8 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
         if !r.ready && !r.withered && !r.plantation {
             match &r.pf {
                 Some(pf) if pf.analysed() => {
-                    if pf.ph > 0.0 && pf.ph < rules.ph_min {
-                        let mut t = mk(Kind::Lime, r, ((rules.ph_min - pf.ph) / 1.5).min(1.0), pf.ph, rules.ph_min);
+                    if let Some(target) = pf.ph_target.filter(|_| rules.ph_low(pf.ph, pf.ph_target)) {
+                        let mut t = mk(Kind::Lime, r, ((target - pf.ph) / 1.5).min(1.0), pf.ph, target);
                         t.c = 1.0; // mesuré en pH (Precision Farming), pas en niveau de chaux du jeu de base
                         out.push(t);
                     }
@@ -202,7 +202,7 @@ pub fn detail(lang: Lang, t: &Task) -> String {
         Kind::Nitrogen => format!("{} {} / {} kg/ha", if fr { "Azote" } else { "Nitrogen" }, t.a.round() as i64, t.b.round() as i64),
         Kind::Lime => {
             if t.c > 0.0 {
-                format!("pH {} ({} {})", fmt_dec(lang, t.a, 2), if fr { "seuil" } else { "threshold" }, fmt_dec(lang, t.b, 2))
+                format!("pH {} ({} {})", fmt_dec(lang, t.a, 2), if fr { "visé" } else { "target" }, fmt_dec(lang, t.b, 2))
             } else {
                 format!("{} {} / 3", if fr { "Niveau de chaux" } else { "Lime level" }, fmt_dec(lang, t.a, 1))
             }

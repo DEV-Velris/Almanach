@@ -451,7 +451,7 @@ if not missing:
     check("prefill: PF sampled read during loading", PRE["fields"] is not None and PRE["fields"]["data"][0]["pf"].get("sampled") == 0.75)
     check("pfsampled: no read while no menu is open", PF_NO_READ_CLOSED is True)
     check("fields: PF farmland counters (period + total), non numeric ignored", fl[0].get("pfStats") == {"period": {"usedFuel": 96.46, "yield": 31200, "usedSeeds": 330}, "total": {"usedFuel": 455, "yield": 148600, "subsidies": 2400}})
-    check("fields: PF nitrogen/pH/soil per field + yield / seeding rate", fl[0]["pf"] == {"nitrogen": 100.0, "ph": 6.4, "soilType": 2, "sampled": 0.75, "yield": 67.5, "yieldShare": 1, "seedRate": 2})
+    check("fields: PF nitrogen/pH/soil per field + yield / seeding rate", fl[0]["pf"] == {"nitrogen": 100.0, "ph": 6.4, "soilType": 2, "soilCounts": [0, fl[0]["samples"], 0, 0], "sampled": 0.75, "yield": 67.5, "yieldShare": 1, "seedRate": 2})
     ru = J["rules"]["data"]
     check("rules: engine limits", ru["limits"]["SPRAY_LEVEL"] == 3 and ru["limits"]["LIME_LEVEL"] == 2 and ru["limits"]["STONE_LEVEL"] == 3)
     check("rules: PF found via mod env", ru["pf"]["found"] is True and ru["pf"]["source"] == "_G.FS25_precisionFarming.g_precisionFarming")

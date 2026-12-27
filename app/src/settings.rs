@@ -32,7 +32,8 @@ pub enum PriceMode {
 pub struct Rules {
     pub harvest: bool,
     pub ph: bool,
-    pub ph_min: f64,
+    /// écart toléré sous le pH optimal du sol (Precision Farming avance par pas de 0,125)
+    pub ph_margin: f64,
     pub weeds: bool,
     /// part du champ (en %) couverte de mauvaises herbes vivantes au-delà de laquelle on alerte
     pub weeds_pct: f64,
@@ -81,6 +82,11 @@ impl Rules {
         w.active_from(self.weeds_min_stage)
     }
 
+    /// pH trop bas : plus de `ph_margin` sous la cible du sol (`alerts::ph_target`).
+    pub fn ph_low(&self, ph: f64, target: Option<f64>) -> bool {
+        ph > 0.0 && target.map(|t| ph < t - self.ph_margin).unwrap_or(false)
+    }
+
     /// Le champ dépasse le seuil d'alerte (part du champ ET stade minimum).
     pub fn weeds_hit(&self, w: &crate::alerts::Weeds) -> bool {
         self.weeds_share(w) >= self.weeds_pct / 100.0
@@ -92,7 +98,7 @@ impl Default for Rules {
         Self {
             harvest: true,
             ph: true,
-            ph_min: 6.3,
+            ph_margin: 0.2,
             weeds: true,
             weeds_pct: 20.0,
             weeds_min_stage: 3,
