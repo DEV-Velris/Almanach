@@ -195,11 +195,13 @@ pub struct Settings {
     /// ... seulement les alertes graves (rouge)
     pub notify_critical_only: bool,
     pub theme: ThemeSettings,
+    /// chercher une nouvelle version à l'ouverture
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default() }
+        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default(), check_updates: true }
     }
 }
 
@@ -249,24 +251,60 @@ impl Settings {
             return PathBuf::from(p);
         }
         let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
-        let candidates = [home.join("Documents"), home.join("OneDrive").join("Documents"), home.join("OneDrive").join("Documenti")];
-        let with = |root: &PathBuf, name: &str| {
-            let mut p = root.clone();
-            for t in ["My Games", "FarmingSimulator2025", "modSettings", name] {
-                p = p.join(t);
-            }
-            p
-        };
-        for name in ["FS25_Almanach", "FS25_FarmExport"] {
-            for c in &candidates {
-                let p = with(c, name);
-                if p.is_dir() {
-                    return p;
-                }
+        data_dir_in(known_documents(), &home)
+    }
+}
+
+/// Cherche le dossier du mod dans le Documents déclaré par Windows (déplaçable), puis aux emplacements habituels.
+fn data_dir_in(documents: Option<PathBuf>, home: &std::path::Path) -> PathBuf {
+    let usual = home.join("Documents");
+    let preferred = documents.unwrap_or_else(|| usual.clone());
+    let candidates = [preferred.clone(), usual, home.join("OneDrive").join("Documents"), home.join("OneDrive").join("Documenti")];
+    let with = |root: &std::path::Path, name: &str| root.join("My Games").join("FarmingSimulator2025").join("modSettings").join(name);
+    for name in ["FS25_Almanach", "FS25_FarmExport"] {
+        for c in &candidates {
+            let p = with(c, name);
+            if p.is_dir() {
+                return p;
             }
         }
-        with(&home.join("Documents"), "FS25_Almanach")
     }
+    with(&preferred, "FS25_Almanach")
+}
+
+/// Le dossier Documents de l'utilisateur, tel que Windows le déclare (le même que celui où le jeu écrit).
+#[cfg(windows)]
+fn known_documents() -> Option<PathBuf> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    // FOLDERID_Documents
+    const DOCUMENTS: Guid = Guid(0xFDD39AD0, 0x238F, 0x46AF, [0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7]);
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: *mut c_void, path: *mut *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: en cas de succès, `raw` est une chaîne UTF-16 terminée par zéro ; Windows demande de la libérer dans tous les cas.
+    unsafe {
+        let found = SHGetKnownFolderPath(&DOCUMENTS, 0, std::ptr::null_mut(), &mut raw) >= 0 && !raw.is_null();
+        let path = found.then(|| {
+            let len = (0..).take_while(|&i| *raw.add(i) != 0).count();
+            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw, len)))
+        });
+        CoTaskMemFree(raw.cast());
+        path
+    }
+}
+
+#[cfg(not(windows))]
+fn known_documents() -> Option<PathBuf> {
+    None
 }
 
 #[cfg(test)]
@@ -281,6 +319,22 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"lang":"En","notify":false}"#).unwrap();
         assert_eq!(old.theme.palette(), Palette::forest());
         assert_eq!(old.lang, Lang::En);
+    }
+
+    #[test]
+    fn data_folder_follows_a_moved_documents() {
+        let root = std::env::temp_dir().join(format!("almanach_docs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, moved) = (root.join("home"), root.join("D"));
+        let data = |documents: &std::path::Path| documents.join("My Games").join("FarmingSimulator2025").join("modSettings").join("FS25_Almanach");
+        // rien encore : on attend les données là où Windows place Documents
+        assert_eq!(data_dir_in(Some(moved.clone()), &home), data(&moved));
+        assert_eq!(data_dir_in(None, &home), data(&home.join("Documents")));
+        std::fs::create_dir_all(data(&home.join("Documents"))).unwrap();
+        assert_eq!(data_dir_in(Some(moved.clone()), &home), data(&home.join("Documents")), "seul dossier existant");
+        std::fs::create_dir_all(data(&moved)).unwrap();
+        assert_eq!(data_dir_in(Some(moved.clone()), &home), data(&moved));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

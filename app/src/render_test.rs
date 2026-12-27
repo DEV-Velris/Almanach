@@ -383,6 +383,26 @@ mod tests {
         }
     }
 
+    /// Carte « Mises à jour » dans ses états visibles.
+    #[test]
+    fn render_update_card() {
+        use crate::update::{Problem, State};
+        let dir = out_dir();
+        for (name, lang) in [("update_fr", Lang::Fr), ("update_en", Lang::En)] {
+            let _ = render((900.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                    for (i, state) in [State::Available([1, 3, 8]), State::UpToDate, State::Failed(Problem::Signature)].into_iter().enumerate() {
+                        ui.push_id(i, |ui| {
+                            let _ = crate::pages::updates::show(ui, lang, "1.3.7", state, &mut true);
+                        });
+                        ui.add_space(16.0);
+                    }
+                });
+            })
+            .save(&dir.join(format!("{name}.png")));
+        }
+    }
+
     /// Écran Productions avec un site marqué « non surveillé » (bouton + étiquette).
     #[test]
     fn render_productions_page() {

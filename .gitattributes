@@ -1,0 +1,4 @@
+# signés octet pour octet : pas de conversion des fins de ligne
+app/assets/test/update/* -text
+# scripts Windows : gardés en CRLF
+tools/signing/*.cmd -text

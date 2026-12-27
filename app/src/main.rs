@@ -13,6 +13,7 @@ mod icons;
 mod notify;
 mod i18n;
 mod mapimg;
+mod modinstall;
 mod pages;
 mod search;
 #[cfg(test)]
@@ -20,6 +21,7 @@ mod render_test;
 mod settings;
 mod theme;
 mod units;
+mod update;
 mod weather;
 
 use data::{Shared, Snapshot};
@@ -93,6 +95,7 @@ struct App {
     db_key: String,
     /// dernier essai d'ouverture de `db`
     db_tried: Option<std::time::Instant>,
+    updater: update::Updater,
 }
 
 /// Bornes du zoom clavier (Ctrl + / Ctrl −) : egui permet 0,2 à 5, des tailles où les écrans ne tiennent plus.
@@ -110,7 +113,11 @@ impl App {
         let shared_settings = Arc::new(RwLock::new(settings.clone()));
         data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), cc.egui_ctx.clone());
         let dir_edit = settings.data_dir.clone();
-        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None }
+        let updater = update::Updater::default();
+        if settings.check_updates {
+            updater.check(&cc.egui_ctx);
+        }
+        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, alert_count: usize) {
@@ -119,7 +126,12 @@ impl App {
         brand::header(ui);
         ui.add_space(14.0);
         // 12 entrées + carte d'état + Paramètres : sur une petite fenêtre on réduit la hauteur des lignes (26 à 34 px) plutôt que de les faire se chevaucher
-        let item_h = ((ui.available_height() - 150.0) / (NAV.len() as f32 + 1.0) - ui.spacing().item_spacing.y).clamp(26.0, 34.0);
+        let update = match self.updater.state() {
+            update::State::Available(v) => Some(update::show_version(v)),
+            _ => None,
+        };
+        let reserved = if update.is_some() { 192.0 } else { 150.0 };
+        let item_h = ((ui.available_height() - reserved) / (NAV.len() as f32 + 1.0) - ui.spacing().item_spacing.y).clamp(26.0, 34.0);
         for (page, key, glyph) in NAV {
             let label = t(lang, key);
             let badge = if *page == Page::Alerts && alert_count > 0 { Some(alert_count) } else { None };
@@ -154,6 +166,11 @@ impl App {
             });
             if self.nav_item(ui, icons::SETTINGS, t(lang, "nav.settings"), self.page == Page::Settings, None, item_h) {
                 self.page = Page::Settings;
+            }
+            if let Some(v) = &update {
+                if theme::primary_button(ui, format!("{} {v}", if lang == Lang::Fr { "Mise à jour" } else { "Update" })).clicked() {
+                    self.page = Page::Settings;
+                }
             }
         });
     }
@@ -223,6 +240,16 @@ impl App {
     fn settings_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let lang = self.settings.lang;
         let mut changed = false;
+        if update::Updater::enabled() {
+            let (toggled, action) = pages::updates::show(ui, lang, env!("CARGO_PKG_VERSION"), self.updater.state(), &mut self.settings.check_updates);
+            changed |= toggled;
+            match action {
+                Some(pages::updates::Action::Check) => self.updater.check(ui.ctx()),
+                Some(pages::updates::Action::Install(v)) => self.updater.install(ui.ctx(), v),
+                None => {}
+            }
+            ui.add_space(16.0);
+        }
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(RichText::new(t(lang, "settings.language")).strong());
@@ -287,6 +314,10 @@ impl eframe::App for App {
             self.map_left = None;
         } else if self.map_left.get_or_insert_with(std::time::Instant::now).elapsed() > std::time::Duration::from_secs(30) {
             self.map.release_texture();
+        }
+        // l'installeur de la mise à jour est lancé : il attend que l'application soit fermée
+        if self.updater.state() == update::State::Launched {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let snap: Snapshot = self.snap.read().unwrap().clone();
         let lang = self.settings.lang;
@@ -486,6 +517,10 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    // appel de l'installeur : poser ou retirer le mod, sans ouvrir de fenêtre
+    if let Some(code) = modinstall::cli(std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 600.0]).with_title("Almanach");
     if let Some(icon) = brand::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
