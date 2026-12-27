@@ -97,6 +97,7 @@ Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourritur
 - **Recherche avec `Ctrl+K`** depuis n'importe où : un numéro de champ, un nom de véhicule, un bâtiment, un contrat, un écran.
 - **Apparence** dans Paramètres : quatre préréglages de couleurs (forêt, nuit, charbon, clair), un sélecteur pour chaque couleur avec son code hexadécimal, et un avertissement quand une combinaison est peu lisible.
 - **Unités** : litres ou tonnes, prix au 1 000 L, à la tonne ou aux 100 kg (suit automatiquement un mod litres → tonnes).
+- **Plein écran** avec F11 ou le bouton en haut à droite ; la fenêtre rouvre là où tu l'avais laissée (écran, taille, agrandie).
 - **Diagnostic** dans Paramètres : version du mod, erreurs, mods détectés, temps par section, et un bouton qui copie tout pour un rapport de bug.
 
 ![Diagnostic](docs/screenshots/13-diagnostic.png)
@@ -119,7 +120,7 @@ Les fichiers sont sur la page [Releases](https://github.com/DEV-Velris/Almanach/
 
 - Réglages de l'app et historique : `%APPDATA%\Almanach\` (`settings.json`, `saves\<carte>_<n>.sqlite` : un historique par sauvegarde, séparés).
 - Sortie du mod : `Documents\My Games\FarmingSimulator2025\modSettings\FS25_Almanach\`.
-- La seule chose que l'app écrit hors de son dossier : l'enregistrement d'une identité de notification Windows « Almanach » (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, utilisateur courant, sans droits administrateur) quand les notifications sont utilisées, envoyées via PowerShell.
+- La seule chose que l'app écrit hors de son dossier : l'enregistrement d'une identité de notification Windows « Almanach » (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, utilisateur courant, sans droits administrateur) quand les notifications sont utilisées, envoyées via PowerShell ; et, pendant une mise à jour, l'installeur téléchargé dans `%TEMP%\Almanach-update`.
 
 ## Performances
 

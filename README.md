@@ -97,6 +97,7 @@ A journal of the alerts that are still true (harvest ready, weeds, low pH, low f
 - **Search with `Ctrl+K`** from anywhere: a field number, a vehicle name, a building, a contract, a screen.
 - **Appearance** in Settings: four colour presets (forest, night, charcoal, light), a picker for each colour with its hex code, and a warning when a combination is hard to read.
 - **Units**: litres or tonnes, and prices per 1,000 L, per tonne or per 100 kg (it follows a litres-to-tonnes mod automatically).
+- **Full screen** with F11 or the button at the top right; the window reopens where you left it (screen, size, maximised).
 - **Diagnostic** in Settings: mod version, errors, detected mods, time per section, and a button that copies everything for a bug report.
 
 ![Diagnostic](docs/screenshots/13-diagnostic.png)
@@ -119,7 +120,7 @@ The files are on the [Releases page](https://github.com/DEV-Velris/Almanach/rele
 
 - App settings and history: `%APPDATA%\Almanach\` (`settings.json`, `saves\<map>_<n>.sqlite`: one history per savegame, kept apart).
 - Mod output: `Documents\My Games\FarmingSimulator2025\modSettings\FS25_Almanach\`.
-- The only things the app writes outside its own folder: a Windows notification registration for "Almanach" (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, current user, no administrator rights) when notifications are used, sent through PowerShell.
+- The only things the app writes outside its own folder: a Windows notification registration for "Almanach" (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, current user, no administrator rights) when notifications are used, sent through PowerShell; and, during an update, the downloaded setup in `%TEMP%\Almanach-update`.
 
 ## Performance
 
