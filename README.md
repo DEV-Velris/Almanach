@@ -4,7 +4,7 @@
 
 A local dashboard for your **Farming Simulator 25** farm. A small read-only mod writes your farm's data to JSON files; a native Windows app reads them and shows the whole farm on a second screen, with a history that the game itself does not keep.
 
-- **Everything stays on your PC.** No server, no account, no network access, no web view. The app is a single ~16 MB executable (egui, Rust) and uses about 90 MB of RAM.
+- **Everything stays on your PC.** No server, no account, no web view. The only network access is the update check (github.com, nothing from your game is sent), and you can turn it off. The app is a single ~18 MB executable (egui, Rust) and uses about 90 MB of RAM.
 - **Read-only.** The mod never changes your game. It observes.
 - **French and English** interface, with a settings page (units, language, thresholds, notifications).
 - Developed and tested on the **Le Mechet** map in single player, with Precision Farming, Advanced Damage System, Bank And Credit and a litres-to-tonnes mod, and also tried on **Catuaí** (the Beans & Alpacas DLC map) and **Kinlaig** (the Highlands Fishing DLC map). Every map loads; the map screen shows a background for most of them (see *Map backgrounds* below).
@@ -89,7 +89,7 @@ Available and accepted contracts with the reward, the cost of rented machines an
 ![Contracts](docs/screenshots/11-contracts.png)
 
 ### Alerts and notifications
-A journal of the alerts that are still true (harvest ready, weeds, low pH, low food, water or straw, expiring contracts, fuel, nearly full silos, stopped or starved factories, loan payments, great demand, rain coming while fields are ready, fermented bunker). Each rule has a switch and a threshold; the stock thresholds of a factory (or of one of its inputs and outputs) can be overridden for that factory alone. The **water** alert only concerns buildings with a trough you fill by hand: with automatic water the game has nothing to run out of, and nothing is raised. You can **snooze** an alert for 1 to 30 game days or stop monitoring a building or factory. Optional Windows notifications, grouped when several alerts arrive together.
+A journal of the alerts that are still true (harvest ready, weeds, low pH, low food, water or straw, expiring contracts, fuel, nearly full silos, stopped or starved factories, loan payments, great demand, rain coming while fields are ready, fermented bunker). Each rule has a switch and a threshold; the low pH target follows the Precision Farming soil type, and weeds on harvested or empty fields are only reported if you ask for it. The stock thresholds of a factory (or of one of its inputs and outputs) can be overridden for that factory alone. The **water** alert only concerns buildings with a trough you fill by hand: with automatic water the game has nothing to run out of, and nothing is raised. You can **snooze** an alert for 1 to 30 game days or stop monitoring a building or factory. Optional Windows notifications, grouped when several alerts arrive together.
 
 ![Alerts](docs/screenshots/12-alerts.png)
 
@@ -103,11 +103,17 @@ A journal of the alerts that are still true (harvest ready, weeds, low pH, low f
 
 ## Install
 
-1. Close the game. Copy **`FS25_Almanach.zip`** into `Documents\My Games\FarmingSimulator2025\mods`. Do not rename it, and do not unzip it.
+1. Close the game and run **`Almanach-Setup.exe`** (no administrator rights). It installs the app, adds it to the Start menu and copies the mod into your mods folder, including a moved one.
 2. Start the game, activate the mod for your savegame and load it. The mod writes its files when the savegame starts (a short pause of about 4 seconds at the "Start" click) and keeps them up to date while you play.
-3. Run **`almanach.exe`** (no installation). It finds the files by itself; if you moved your game folder, set it in Settings.
+3. Open **Almanach** from the Start menu.
 
-Both files are on the [Releases page](https://github.com/DEV-Velris/Almanach/releases). The executable is **not code-signed**: Windows may show a SmartScreen warning (More info → Run anyway), and Smart App Control blocks unsigned programs while it is on. You can also build both files yourself (see below).
+**Updates**: the app tells you when a new version is out and installs it in one click, app and mod together (close the game first). It only runs an installer signed with the project's update key. The check at startup can be turned off in Settings.
+
+**Uninstall** from Windows Settings → Apps. The mod is removed too; your history and settings are kept unless you tick the box.
+
+**Without the installer**: copy `FS25_Almanach.zip` into `Documents\My Games\FarmingSimulator2025\mods` (do not rename or unzip it) and run `almanach.exe` from anywhere.
+
+The files are on the [Releases page](https://github.com/DEV-Velris/Almanach/releases). They are **not code-signed**: Windows may show a SmartScreen warning (More info → Run anyway), once for the setup, and Smart App Control blocks unsigned programs while it is on. You can also build them yourself (see below).
 
 ## Settings and files
 
@@ -141,7 +147,8 @@ This is a personal project, developed against one savegame (Le Mechet, single pl
 |---|---|
 | `app/` | the Rust application (`src/`, `assets/`, `Cargo.toml`) |
 | `mod/FS25_Almanach/` | the game mod (`Almanach.lua`, `modDesc.xml`, icon) |
-| `tools/` | `build_zip.py` (builds the mod zip), `test_farmexport*.py` (Lua tests with a mock game), `make_logo.py` (logo and icons) |
+| `installer/` | the Windows installer (NSIS) |
+| `tools/` | `build_zip.py` (builds the mod zip), `build_installer.sh` (packages the installer), `signing/` (signs a release for the in-app update), `test_farmexport*.py` (Lua tests with a mock game), `make_logo.py` (logo and icons) |
 | `docs/screenshots/` | the images above |
 
 ## Building
@@ -163,6 +170,8 @@ ALMANACH_TEST_DATA=<folder with exported JSON files> cargo test --release
 The project is cross-compiled from Linux (`app/build.sh`, MinGW) by its author; a native Windows build with the GNU toolchain should work, but it has not been tried. The map backgrounds of Catuaí and Kinlaig are embedded in the executable as a fallback (`app/assets/*_map.png`).
 
 The Lua tests (`tools/test_farmexport.py`, `test_farmexport_mp.py`) need the `lupa` package.
+
+**The installer** (NSIS 3), once the exe and the mod zip are built: `tools/build_installer.sh`. For the in-app update, a release must carry `Almanach-Setup.exe` and its `.minisig` signature ([minisign](https://jedisct1.github.io/minisign/), see `tools/signing/`). A fork needs its own key (`PUBLIC_KEY` in `app/src/update.rs`).
 
 ## Credits
 

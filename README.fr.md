@@ -4,7 +4,7 @@
 
 Un tableau de bord local pour ta ferme **Farming Simulator 25**. Un petit mod en lecture seule écrit les données de la ferme dans des fichiers JSON ; une application Windows native les lit et affiche toute la ferme sur un second écran, avec un historique que le jeu ne conserve pas.
 
-- **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas d'accès réseau, pas de navigateur intégré. L'application est un seul exécutable d'environ 16 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
+- **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas de navigateur intégré. Le seul accès réseau est la recherche de mise à jour (github.com, rien de ta partie n'est envoyé), et tu peux la désactiver. L'application est un seul exécutable d'environ 18 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
 - **Lecture seule.** Le mod ne modifie jamais ta partie. Il observe.
 - Interface en **français et en anglais**, avec une page Paramètres (unités, langue, seuils, notifications).
 - Développé et testé sur la carte **Le Mechet** en solo, avec Precision Farming, Advanced Damage System, Bank And Credit et un mod litres → tonnes, et essayé aussi sur **Catuaí** (la carte du DLC Beans & Alpacas) et **Kinlaig** (la carte du DLC Highlands Fishing). Toutes les cartes se chargent ; l'écran Carte affiche un fond pour la plupart d'entre elles (voir *Fonds de carte* plus bas).
@@ -89,7 +89,7 @@ Contrats disponibles et acceptés avec la récompense, le coût du matériel lou
 ![Contrats](docs/screenshots/11-contracts.png)
 
 ### Alertes et notifications
-Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourriture, eau ou paille basse, contrats qui expirent, carburant, silos presque pleins, usines arrêtées ou à sec, prélèvements de prêts, grande demande, pluie annoncée alors que des champs sont prêts, silo-couloir fermenté). Chaque règle a un interrupteur et un seuil ; les seuils de stock d'une usine (ou d'une de ses entrées et sorties) peuvent être réglés pour cette usine seule. L'alerte **eau** ne concerne que les bâtiments avec une cuve que tu remplis à la main : avec l'eau automatique, rien ne peut manquer et rien n'est signalé. Tu peux **mettre une alerte en sourdine** de 1 à 30 jours de jeu ou ne plus surveiller un bâtiment ou une usine. Notifications Windows en option, regroupées quand plusieurs alertes arrivent ensemble.
+Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourriture, eau ou paille basse, contrats qui expirent, carburant, silos presque pleins, usines arrêtées ou à sec, prélèvements de prêts, grande demande, pluie annoncée alors que des champs sont prêts, silo-couloir fermenté). Chaque règle a un interrupteur et un seuil ; le pH visé suit le type de sol de Precision Farming, et les herbes des champs récoltés ou vides ne sont signalées que si tu le demandes. Les seuils de stock d'une usine (ou d'une de ses entrées et sorties) peuvent être réglés pour cette usine seule. L'alerte **eau** ne concerne que les bâtiments avec une cuve que tu remplis à la main : avec l'eau automatique, rien ne peut manquer et rien n'est signalé. Tu peux **mettre une alerte en sourdine** de 1 à 30 jours de jeu ou ne plus surveiller un bâtiment ou une usine. Notifications Windows en option, regroupées quand plusieurs alertes arrivent ensemble.
 
 ![Alertes](docs/screenshots/12-alerts.png)
 
@@ -103,11 +103,17 @@ Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourritur
 
 ## Installation
 
-1. Ferme le jeu. Copie **`FS25_Almanach.zip`** dans `Documents\My Games\FarmingSimulator2025\mods`. Ne le renomme pas et ne le décompresse pas.
+1. Ferme le jeu et lance **`Almanach-Setup.exe`** (sans droits administrateur). Il installe l'application, l'ajoute au menu Démarrer et copie le mod dans ton dossier de mods, même déplacé.
 2. Lance le jeu, active le mod pour ta sauvegarde et charge-la. Le mod écrit ses fichiers au démarrage de la sauvegarde (une courte pause d'environ 4 secondes au clic sur « Démarrer ») puis les tient à jour pendant la partie.
-3. Lance **`almanach.exe`** (aucune installation). Il retrouve les fichiers tout seul ; si tu as déplacé le dossier du jeu, indique-le dans Paramètres.
+3. Ouvre **Almanach** depuis le menu Démarrer.
 
-Les deux fichiers sont sur la page [Releases](https://github.com/DEV-Velris/Almanach/releases). L'exécutable n'est **pas signé** : Windows peut afficher un avertissement SmartScreen (Informations complémentaires → Exécuter quand même), et Smart App Control bloque les programmes non signés tant qu'il est activé. Tu peux aussi construire les deux fichiers toi-même (voir plus bas).
+**Mises à jour** : l'application te signale une nouvelle version et l'installe en un clic, application et mod ensemble (ferme le jeu d'abord). Elle ne lance qu'un installeur signé avec la clé de mise à jour du projet. La recherche au démarrage se désactive dans Paramètres.
+
+**Désinstallation** dans les Paramètres de Windows → Applications. Le mod est retiré aussi ; ton historique et tes réglages sont gardés, sauf si tu coches la case.
+
+**Sans l'installeur** : copie `FS25_Almanach.zip` dans `Documents\My Games\FarmingSimulator2025\mods` (sans le renommer ni le décompresser) et lance `almanach.exe` d'où tu veux.
+
+Les fichiers sont sur la page [Releases](https://github.com/DEV-Velris/Almanach/releases). Ils ne sont **pas signés** pour Windows : un avertissement SmartScreen peut s'afficher (Informations complémentaires → Exécuter quand même), une fois pour l'installeur, et Smart App Control bloque les programmes non signés tant qu'il est activé. Tu peux aussi les construire toi-même (voir plus bas).
 
 ## Réglages et fichiers
 
@@ -141,7 +147,8 @@ Projet personnel, développé face à une seule sauvegarde (Le Mechet, solo) et 
 |---|---|
 | `app/` | l'application Rust (`src/`, `assets/`, `Cargo.toml`) |
 | `mod/FS25_Almanach/` | le mod du jeu (`Almanach.lua`, `modDesc.xml`, icône) |
-| `tools/` | `build_zip.py` (construit le zip du mod), `test_farmexport*.py` (tests Lua avec un faux jeu), `make_logo.py` (logo et icônes) |
+| `installer/` | l'installeur Windows (NSIS) |
+| `tools/` | `build_zip.py` (construit le zip du mod), `build_installer.sh` (empaquette l'installeur), `signing/` (signe une release pour la mise à jour), `test_farmexport*.py` (tests Lua avec un faux jeu), `make_logo.py` (logo et icônes) |
 | `docs/screenshots/` | les images ci-dessus |
 
 ## Compilation
@@ -163,6 +170,8 @@ ALMANACH_TEST_DATA=<dossier de JSON exportés> cargo test --release
 Le projet est compilé en croisé depuis Linux (`app/build.sh`, MinGW) par son auteur ; une compilation native sous Windows avec la chaîne GNU devrait fonctionner, mais n'a pas été essayée. Les fonds de carte de Catuaí et Kinlaig sont intégrés à l'exécutable en secours (`app/assets/*_map.png`).
 
 Les tests Lua (`tools/test_farmexport.py`, `test_farmexport_mp.py`) demandent le paquet `lupa`.
+
+**L'installeur** (NSIS 3), une fois l'exe et le zip du mod construits : `tools/build_installer.sh`. Pour la mise à jour depuis l'application, une release doit porter `Almanach-Setup.exe` et sa signature `.minisig` ([minisign](https://jedisct1.github.io/minisign/), voir `tools/signing/`). Un fork a besoin de sa propre clé (`PUBLIC_KEY` dans `app/src/update.rs`).
 
 ## Crédits
 
