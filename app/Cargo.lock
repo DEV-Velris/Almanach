@@ -39,6 +39,7 @@ dependencies = [
  "eframe",
  "minisign-verify",
  "png",
+ "raw-window-handle",
  "rusqlite",
  "serde",
  "serde_json",

@@ -23,6 +23,7 @@ mod theme;
 mod units;
 mod update;
 mod weather;
+mod window;
 
 use data::{Shared, Snapshot};
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke};
@@ -104,6 +105,7 @@ const UI_ZOOM: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let settings = Settings::load();
+        window::restore(cc, settings.window);
         theme::set_palette(settings.theme.palette());
         theme::apply(&cc.egui_ctx);
         fonts::install(&cc.egui_ctx);
@@ -252,6 +254,11 @@ impl App {
         }
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            let mut fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if theme::checkbox(ui, &mut fullscreen, if lang == Lang::Fr { "Plein écran (F11)" } else { "Full screen (F11)" }).changed() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            }
+            ui.add_space(10.0);
             ui.label(RichText::new(t(lang, "settings.language")).strong());
             theme::segmented(ui, |ui| {
                 changed |= choice(ui, &mut self.settings.lang, Lang::Fr, "Français").changed();
@@ -314,6 +321,16 @@ impl eframe::App for App {
             self.map_left = None;
         } else if self.map_left.get_or_insert_with(std::time::Instant::now).elapsed() > std::time::Duration::from_secs(30) {
             self.map.release_texture();
+        }
+        let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+        }
+        // pas aux premières images : la position et l'état retrouvés ne sont pas encore appliqués
+        if ui.ctx().cumulative_frame_nr() > 3 {
+            if let Some(place) = window::capture(_frame, fullscreen, self.settings.window) {
+                self.settings.window = Some(place);
+            }
         }
         // l'installeur de la mise à jour est lancé : il attend que l'application soit fermée
         if self.updater.state() == update::State::Launched {
@@ -510,9 +527,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.settings_unsaved {
-            self.settings.save();
-        }
+        // toujours : la place de la fenêtre n'est écrite qu'ici, pas à chaque pixel d'un déplacement
+        self.settings.save();
     }
 }
 
