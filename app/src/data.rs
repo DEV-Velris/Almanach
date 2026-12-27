@@ -298,8 +298,9 @@ fn sync_alerts(
         let (k, sev) = (a.key(), a.severity as i64);
         let known = active.get(&k).copied();
         if let Some((row, before)) = known {
+            // même gravité ou moindre : la ligne suit le niveau actuel (la base n'est écrite que si elle change)
             if sev <= before {
-                if sev < before && db.update_alert(row, a).is_ok() {
+                if db.update_alert(row, a).is_ok() {
                     active.insert(k, (row, sev));
                 }
                 continue;
@@ -850,6 +851,28 @@ mod tests {
         assert!(!alert_can_resolve(&with(&[lands.clone(), catalog.clone(), scan(false)]), "harvest:246"), "relevé en cours");
         assert!(alert_can_resolve(&with(&[lands.clone(), catalog, scan(true)]), "harvest:246"));
         assert!(alert_can_resolve(&with(&[lands]), "harvest:250"), "parcelle vendue");
+    }
+
+    /// Même gravité mais niveau différent : la ligne du journal suit, sans nouvelle alerte ni notification.
+    #[test]
+    fn open_alert_follows_its_value() {
+        use crate::alerts::Severity::Critical;
+        let dir = tmp_dir("sync_value");
+        let db = crate::history::History::open_at(&dir.join("s.sqlite")).unwrap();
+        let mut active = HashMap::new();
+        let snap = snap_of(&[("husbandries", serde_json::json!([]))]);
+        let cfg = crate::settings::Settings::default();
+        sync_alerts(&db, &snap, &[alert("food", Critical, 6.75)], &mut active, (10, "08:00", 248), Some(&cfg));
+        let before = db.journal(10).unwrap().remove(0);
+        db.mark_all_read().unwrap();
+        let mut now = alert("food", Critical, 0.0);
+        now.detail = "16 / 18".into();
+        assert!(sync_alerts(&db, &snap, &[now], &mut active, (11, "09:00", 273), Some(&cfg)).is_empty());
+        let rows = db.journal(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].id, rows[0].value, rows[0].detail.as_str()), (before.id, 0.0, "16 / 18"));
+        assert_eq!((rows[0].day, rows[0].clock.as_str(), rows[0].read), (10, "08:00", true));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

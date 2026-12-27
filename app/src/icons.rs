@@ -28,6 +28,8 @@ pub const MAP: &str = "\u{e110}";
 pub const ZOOM_IN: &str = "\u{e1b6}";
 pub const ZOOM_OUT: &str = "\u{e1b7}";
 pub const MAXIMIZE: &str = "\u{e112}";
+pub const MINIMIZE: &str = "\u{e11a}";
+pub const MONITOR: &str = "\u{e11d}";
 pub const WIND: &str = "\u{e1b0}";
 pub const LIST_CHECKS: &str = "\u{e1d0}";
 

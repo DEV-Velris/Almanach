@@ -1,5 +1,5 @@
 //! Écran « Champs » : tableau triable (mode normal ou Precision Farming), pâturages à part, fiche du champ.
-use crate::alerts::{is_pasture, weed_level_name, weeds, weeds_apply, Weeds};
+use crate::alerts::{is_pasture, ph_target, weed_level_name, weeds, weeds_apply, Weeds};
 use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{fmt_dec, fmt_int};
@@ -78,6 +78,8 @@ pub enum St {
 pub struct Pf {
     pub nitrogen: f64,
     pub ph: f64,
+    /// pH à viser d'après les sols du champ (`alerts::ph_target`), `None` si aucun sol connu
+    pub ph_target: Option<f64>,
     pub soil: i64,
     pub sampled: f64,
 }
@@ -189,7 +191,7 @@ pub fn build_rows<'a>(snap: &'a Snapshot, ignored: &[String], settings: &Setting
             let pasture = !plantation && (forced || is_pasture(v, husb));
             let soil = v.get("soil").unwrap_or(&Value::Null);
             let crop_key = s(v, "crop");
-            let pf = v.get("pf").map(|p| Pf { nitrogen: f(p, "nitrogen"), ph: f(p, "ph"), soil: f(p, "soilType") as i64, sampled: f(p, "sampled") });
+            let pf = v.get("pf").map(|p| Pf { nitrogen: f(p, "nitrogen"), ph: f(p, "ph"), ph_target: ph_target(p), soil: f(p, "soilType") as i64, sampled: f(p, "sampled") });
             let mut r = Row {
                 v,
                 id,
@@ -238,7 +240,7 @@ pub fn classify(r: &Row, settings: &Settings) -> St {
     } else if let Some(pf) = &r.pf {
         if !pf.analysed() {
             St::Unanalysed
-        } else if pf.ph > 0.0 && pf.ph < rules.ph_min {
+        } else if rules.ph_low(pf.ph, pf.ph_target) {
             St::LowPh
         } else {
             St::Growing
@@ -328,8 +330,8 @@ fn matches(r: &Row, f: Filter, rules: &crate::settings::Rules) -> bool {
         Filter::Ready => r.state == St::Ready,
         Filter::Pasture => r.pasture,
         Filter::NeedLime => r.state == St::Lime || (r.pf.is_none() && !r.pasture && !r.plantation && r.lime < LIME_LOW),
-        Filter::LowPh => !r.pasture && r.pf.as_ref().map(|p| p.analysed() && p.ph > 0.0 && p.ph < rules.ph_min).unwrap_or(false),
-        Filter::Weeds => !r.pasture && rules.weeds_hit(&r.wd),
+        Filter::LowPh => !r.pasture && r.pf.as_ref().map(|p| p.analysed() && rules.ph_low(p.ph, p.ph_target)).unwrap_or(false),
+        Filter::Weeds => !r.pasture && rules.weeds_warn(r.v, &r.wd),
         Filter::Unanalysed => r.pf.as_ref().map(|p| !p.analysed()).unwrap_or(false) && !r.pasture,
     }
 }
@@ -512,9 +514,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let empty = rows.iter().filter(|r| (r.empty || r.cut) && !r.pasture).count();
     let pastures = rows.iter().filter(|r| r.pasture).count();
     let ready = rows.iter().filter(|r| r.state == St::Ready).count();
-    let weeds_n = rows.iter().filter(|r| !r.pasture && rules.weeds_hit(&r.wd)).count();
+    let weeds_n = rows.iter().filter(|r| matches(r, Filter::Weeds, rules)).count();
     let analysed = rows.iter().filter(|r| r.pf.as_ref().map(|p| p.analysed()).unwrap_or(false)).count();
-    let low_ph = rows.iter().filter(|r| !r.pasture && r.pf.as_ref().map(|p| p.analysed() && p.ph > 0.0 && p.ph < rules.ph_min).unwrap_or(false)).count();
+    let low_ph = rows.iter().filter(|r| matches(r, Filter::LowPh, rules)).count();
     let need_lime = rows.iter().filter(|r| !r.pasture && !r.plantation && r.pf.is_none() && r.lime < LIME_LOW).count();
     let soiled = || rows.iter().filter(|r| !r.pasture && !r.plantation);
     let lime_avg = if total > 0 { soiled().map(|r| r.lime).sum::<f64>() / soiled().count().max(1) as f64 } else { 0.0 };
@@ -524,7 +526,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
         1 => kpi(ui, if fr { "Prêts à récolter" } else { "Ready to harvest" }, &ready.to_string(), &format!("{pastures} {}", if fr { "pâturage(s) mis de côté" } else { "pasture(s) set aside" }), pal().muted, if ready > 0 { pal().green } else { pal().text }),
         2 => {
             if pf_mode {
-                kpi(ui, &format!("{} ({} {})", if fr { "pH bas" } else { "Low pH" }, if fr { "seuil" } else { "below" }, fmt_dec(lang, rules.ph_min, 1)), &format!("{low_ph} {}", if fr { "champs" } else { "fields" }), &format!("{} {analysed} {}", if fr { "sur" } else { "of" }, if fr { "champs analysés" } else { "analysed fields" }), pal().orange, if low_ph > 0 { pal().orange } else { pal().text })
+                kpi(ui, if fr { "pH bas (selon le sol)" } else { "Low pH (by soil)" }, &format!("{low_ph} {}", if fr { "champs" } else { "fields" }), &format!("{} {analysed} {}", if fr { "sur" } else { "of" }, if fr { "champs analysés" } else { "analysed fields" }), pal().orange, if low_ph > 0 { pal().orange } else { pal().text })
             } else {
                 kpi(ui, if fr { "Chaux à prévoir" } else { "Lime needed" }, &format!("{need_lime} {}", if fr { "champs" } else { "fields" }), &format!("{} {} / {}", if fr { "niveau moyen" } else { "average level" }, fmt_dec(lang, lime_avg, 1), lime_max as i64), pal().orange, if need_lime > 0 { pal().orange } else { pal().text })
             }
@@ -643,7 +645,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             }
                         },
                         Col::Ph => match pfv {
-                            Some(p) => cell_text(ui, RichText::new(fmt_dec(lang, p.ph, 2)).size(12.0).color(if p.ph < rules.ph_min { pal().orange } else { pal().text })),
+                            Some(p) => cell_text(ui, RichText::new(fmt_dec(lang, p.ph, 2)).size(12.0).color(if rules.ph_low(p.ph, p.ph_target) { pal().orange } else { pal().text })),
                             None => {
                                 ui.label(muted("?"));
                             }
@@ -660,7 +662,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             if r.weeds_na {
                                 ui.label(muted("—"));
                             } else if r.wd.active >= 0.05 {
-                                weed_bar(ui, lang, &r.wd, 84.0, 10.0, rules.weeds_hit(&r.wd));
+                                weed_bar(ui, lang, &r.wd, 84.0, 10.0, rules.weeds_warn(r.v, &r.wd));
                             } else if r.wd.treated >= 0.5 {
                                 weed_bar(ui, lang, &r.wd, 84.0, 10.0, false);
                             } else {
@@ -729,7 +731,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     if p.analysed() {
                         let target = n_target(r.crop_key, p.soil);
                         kv(ui, if fr { "Azote" } else { "Nitrogen" }, match target { Some(t) => format!("{:.0} / {:.0} kg/ha", p.nitrogen, t), None => format!("{:.0} kg/ha", p.nitrogen) }, n_color(p.nitrogen, target));
-                        kv(ui, "pH", fmt_dec(lang, p.ph, 2), if p.ph < rules.ph_min { pal().orange } else { pal().text });
+                        kv(ui, "pH", match p.ph_target { Some(t) => format!("{} / {} {}", fmt_dec(lang, p.ph, 2), fmt_dec(lang, t, 2), if fr { "visé" } else { "target" }), None => fmt_dec(lang, p.ph, 2) }, if rules.ph_low(p.ph, p.ph_target) { pal().orange } else { pal().text });
                         kv(ui, if fr { "Type de sol" } else { "Soil type" }, soil_name(lang, p.soil), pal().text);
                     } else {
                         kv(ui, if fr { "Azote · pH · sol" } else { "Nitrogen · pH · soil" }, if fr { "non analysé" } else { "not analysed" }, pal().muted);
@@ -756,7 +758,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 if r.weeds_na {
                     kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, if fr { "sans objet (culture sans herbes)" } else { "n/a (crop plants no weeds)" }, pal().muted);
                 } else if r.wd.active >= 0.05 {
-                    kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant)), if rules.weeds_hit(&r.wd) { pal().orange } else { pal().text });
+                    kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant)), if rules.weeds_warn(r.v, &r.wd) { pal().orange } else { pal().text });
                 } else if r.wd.treated < 0.05 {
                     kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, if fr { "aucune" } else { "none" }, pal().green);
                 }

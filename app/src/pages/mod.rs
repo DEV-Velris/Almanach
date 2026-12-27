@@ -13,4 +13,5 @@ pub mod market;
 pub mod productions;
 pub mod storage;
 pub mod todo;
+pub mod updates;
 pub mod vehicles;

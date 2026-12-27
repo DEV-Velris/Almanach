@@ -238,7 +238,7 @@ impl History {
 
     /// Gravité, valeur et texte d'une alerte déjà au journal (sa date et son état « lu » ne changent pas).
     pub fn update_alert(&self, row: i64, a: &crate::alerts::Alert) -> rusqlite::Result<()> {
-        self.conn.execute("UPDATE alerts SET subject = ?2, detail = ?3, value = ?4, severity = ?5 WHERE id = ?1", params![row, a.subject, a.detail, a.value, a.severity as i64])?;
+        self.conn.execute("UPDATE alerts SET subject = ?2, detail = ?3, value = ?4, severity = ?5 WHERE id = ?1 AND (subject IS NOT ?2 OR detail IS NOT ?3 OR value IS NOT ?4 OR severity IS NOT ?5)", params![row, a.subject, a.detail, a.value, a.severity as i64])?;
         Ok(())
     }
 

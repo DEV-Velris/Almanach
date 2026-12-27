@@ -4,6 +4,27 @@ use crate::i18n::{fmt_dec, fmt_int};
 use crate::settings::{Lang, Rules};
 use serde_json::Value;
 
+/// pH optimal de Precision Farming par type de sol 1..4 (aide en jeu : sable glaiseux, glaise sableuse, glaise, argile limoneuse).
+pub const PH_OPTIMUM: [f64; 4] = [6.0, 6.5, 6.75, 7.0];
+
+/// pH à viser sur un champ : moyenne des optimums, pondérée par les points relevés sur chaque sol (`soilCounts`, mod 1.3.7+) ;
+/// avec un mod plus ancien, l'optimum du sol dominant. `None` si aucun sol n'est connu : pas d'alerte.
+pub fn ph_target(pf: &Value) -> Option<f64> {
+    if let Some(counts) = pf.get("soilCounts").and_then(Value::as_array) {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for (opt, c) in PH_OPTIMUM.iter().zip(counts) {
+            let c = c.as_f64().unwrap_or(0.0);
+            sum += opt * c;
+            n += c;
+        }
+        if n > 0.0 {
+            return Some(sum / n);
+        }
+    }
+    let soil = f(pf, "soilType") as usize;
+    PH_OPTIMUM.get(soil.checked_sub(1)?).copied()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Severity {
     Info = 0,
@@ -266,6 +287,11 @@ pub fn weeds(field: &Value) -> Weeds {
     }
 }
 
+/// Aucune culture à protéger : champ vide ou déjà récolté. Un champ flétri n'en fait pas partie.
+pub fn is_idle(field: &Value) -> bool {
+    !b(field, "withered") && (s(field, "crop").is_empty() || crate::pages::fields::past_harvest(field))
+}
+
 pub fn weed_level_name(lang: Lang, dominant: u8) -> &'static str {
     match (dominant, lang) {
         (3, Lang::Fr) => "petites",
@@ -371,13 +397,13 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
             out.push(Alert { severity: Severity::Info, kind: "harvest".into(), id: id.into(), subject: id.into(), value: 0.0, detail: crop.clone() });
         }
         let w = weeds(fl);
-        if rules.weeds && rules.weeds_hit(&w) {
+        if rules.weeds && rules.weeds_warn(fl, &w) {
             out.push(Alert { severity: Severity::Warn, kind: "weeds".into(), id: id.into(), subject: id.into(), value: rules.weeds_share(&w) * 100.0, detail: crop.clone() });
         }
         // pH bas : seulement si Precision Farming a analysé le champ (≥ 0,99), sinon la valeur est masquée dans le jeu
         if let Some(pf) = fl.get("pf") {
             let ph = f(pf, "ph");
-            if rules.ph && f(pf, "sampled") >= 0.99 && ph > 0.0 && ph < rules.ph_min {
+            if rules.ph && f(pf, "sampled") >= 0.99 && rules.ph_low(ph, ph_target(pf)) {
                 out.push(Alert { severity: Severity::Warn, kind: "ph".into(), id: id.into(), subject: id.into(), value: ph, detail: crop.clone() });
             }
         }
@@ -644,6 +670,25 @@ pub fn production_alerts(productions: &Value, rules: &Rules, ignored: &[String],
 mod tests {
     use super::*;
 
+    #[test]
+    fn ph_target_follows_the_soil() {
+        use serde_json::json;
+        let rules = Rules::default();
+        // sable glaiseux bien chaulé : plus signalé
+        let sandy = json!({"ph": 6.0, "soilType": 1});
+        assert!(!rules.ph_low(6.0, ph_target(&sandy)));
+        // argile limoneuse à 6,5 : signalée alors qu'elle dépassait l'ancien seuil fixe
+        assert!(rules.ph_low(6.5, ph_target(&json!({"soilType": 4}))));
+        // champ mélangé : la moyenne suit la répartition, pas le seul sol dominant
+        let mixed = json!({"soilType": 2, "soilCounts": [4, 5, 0, 0]});
+        assert!((ph_target(&mixed).unwrap() - (4.0 * 6.0 + 5.0 * 6.5) / 9.0).abs() < 1e-9);
+        assert!(!rules.ph_low(6.11, ph_target(&mixed)));
+        assert!(rules.ph_low(5.75, ph_target(&mixed)));
+        // sol inconnu : pas de cible, pas d'alerte
+        assert_eq!(ph_target(&json!({"soilType": 0})), None);
+        assert!(!rules.ph_low(4.5, None));
+    }
+
     fn husbandries_snapshot(data: serde_json::Value) -> crate::data::Snapshot {
         let mut snap = crate::data::Snapshot::default();
         let json = serde_json::json!({"seq": 1, "gameTime": {}, "data": data});
@@ -837,6 +882,29 @@ mod tests {
         let old = weeds(&json!({"soil": {"weed": 4.0}}));
         assert_eq!(old.active_from(4), 1.0);
         assert_eq!(old.active_from(5), 0.0);
+    }
+
+    #[test]
+    fn weeds_on_harvested_or_empty_fields_are_optional() {
+        use serde_json::json;
+        let h = [0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let wheat = |id: &str, gs: u32, extra: Value| {
+            let mut v = json!({"id": id, "crop": "WHEAT", "growthState": gs, "maxHarvestState": 8, "weedStates": h, "x": 900.0, "z": 900.0});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v
+        };
+        // 1 en culture, 2 coupé, 3 chaumes broyés (`cut` faux, état au-dessus du maximum), 4 vide, 5 flétri
+        let fields = json!([wheat("1", 3, json!({})), wheat("2", 11, json!({"cut": true})), wheat("3", 10, json!({"cut": false})),
+            {"id": "4", "weedStates": h, "x": 900.0, "z": 900.0}, wheat("5", 9, json!({"withered": true}))]);
+        let mut snap = crate::data::Snapshot::default();
+        let section = json!({"seq": 1, "gameTime": {}, "data": fields});
+        snap.sections.insert("fields".into(), std::sync::Arc::new(crate::data::parse_section(&section.to_string(), std::time::SystemTime::now()).unwrap()));
+        let ids = |r: &Rules| -> Vec<String> { compute(&snap, r, &[], &Default::default()).into_iter().filter(|a| a.kind == "weeds").map(|a| a.id).collect() };
+        let mut rules = Rules::default();
+        assert!(!rules.weeds_idle);
+        assert_eq!(ids(&rules), ["1", "5"]);
+        rules.weeds_idle = true;
+        assert_eq!(ids(&rules), ["1", "2", "3", "4", "5"]);
     }
 
     #[test]

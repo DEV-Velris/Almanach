@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Version du mod que cette version de l'application attend (à relever à chaque nouvelle version du mod utile à l'application).
-pub const EXPECTED_MOD: &str = "1.3.6.0";
+pub const EXPECTED_MOD: &str = "1.3.7.0";
 
 /// Fonctions de l'application qui demandent une version minimale du mod : (version, français, anglais).
 const FEATURES: &[(&str, &str, &str)] = &[
@@ -23,6 +23,7 @@ const FEATURES: &[(&str, &str, &str)] = &[
     ("1.3.0.0", "plantations sans champ (caféiers, bananiers…) sur la carte", "plantations without a field (coffee, bananas…) on the map"),
     ("1.3.4.0", "consommation de nourriture et d'eau par jour des bâtiments d'animaux", "daily food and water consumption of animal buildings"),
     ("1.3.5.0", "statistiques Precision Farming par parcelle", "Precision Farming statistics per parcel"),
+    ("1.3.7.0", "pH visé selon chaque sol des champs mélangés", "target pH from every soil of mixed fields"),
 ];
 
 /// « 0.8.1.0 » → [0, 8, 1, 0] ; None si ce n'est pas une version.
@@ -288,7 +289,7 @@ mod tests {
         assert_eq!(r.savegame, "Le Mechet (savegame4)");
         // rendement (0.8.0.0), grandes demandes (0.8.1.0) et fond de carte (1.2.0.0) plantations (1.3.0.0), consommation des animaux (1.3.4.0) et statistiques PF (1.3.5.0) manquent ; les fonctions plus anciennes sont là
         let mins: Vec<&str> = r.missing.iter().map(|m| m.2).collect();
-        assert_eq!(mins, vec!["0.8.0.0", "0.8.1.0", "1.2.0.0", "1.3.0.0", "1.3.4.0", "1.3.5.0"]);
+        assert_eq!(mins, vec!["0.8.0.0", "0.8.1.0", "1.2.0.0", "1.3.0.0", "1.3.4.0", "1.3.5.0", "1.3.7.0"]);
         assert_eq!(r.errors, vec![("fields".to_string(), "boom".to_string())]);
         assert_eq!(r.timings[0].section, "fields", "le plus lent d'abord");
         // une version par fichier : 0.7.0.0 (farm) et 0.7.1.0 (rules, fields)
@@ -306,7 +307,7 @@ mod tests {
     #[test]
     fn up_to_date_mod_has_nothing_missing() {
         let mut snap = Snapshot::default();
-        put(&mut snap, "status", serde_json::json!({"mod": "1.3.6.0", "errors": {}, "timingMs": {}}));
+        put(&mut snap, "status", serde_json::json!({"mod": "1.3.7.0", "errors": {}, "timingMs": {}}));
         let r = report(&snap, Lang::En);
         assert!(r.missing.is_empty() && r.errors.is_empty());
         assert!(text(&r, Lang::En, "x").contains("Mod errors: none"));

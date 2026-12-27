@@ -13,6 +13,7 @@ mod icons;
 mod notify;
 mod i18n;
 mod mapimg;
+mod modinstall;
 mod pages;
 mod search;
 #[cfg(test)]
@@ -20,7 +21,9 @@ mod render_test;
 mod settings;
 mod theme;
 mod units;
+mod update;
 mod weather;
+mod window;
 
 use data::{Shared, Snapshot};
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke};
@@ -93,6 +96,7 @@ struct App {
     db_key: String,
     /// dernier essai d'ouverture de `db`
     db_tried: Option<std::time::Instant>,
+    updater: update::Updater,
 }
 
 /// Bornes du zoom clavier (Ctrl + / Ctrl −) : egui permet 0,2 à 5, des tailles où les écrans ne tiennent plus.
@@ -101,6 +105,7 @@ const UI_ZOOM: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let settings = Settings::load();
+        window::restore(cc, settings.window);
         theme::set_palette(settings.theme.palette());
         theme::apply(&cc.egui_ctx);
         fonts::install(&cc.egui_ctx);
@@ -110,7 +115,11 @@ impl App {
         let shared_settings = Arc::new(RwLock::new(settings.clone()));
         data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), cc.egui_ctx.clone());
         let dir_edit = settings.data_dir.clone();
-        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None }
+        let updater = update::Updater::default();
+        if settings.check_updates {
+            updater.check(&cc.egui_ctx);
+        }
+        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, alert_count: usize) {
@@ -119,7 +128,12 @@ impl App {
         brand::header(ui);
         ui.add_space(14.0);
         // 12 entrées + carte d'état + Paramètres : sur une petite fenêtre on réduit la hauteur des lignes (26 à 34 px) plutôt que de les faire se chevaucher
-        let item_h = ((ui.available_height() - 150.0) / (NAV.len() as f32 + 1.0) - ui.spacing().item_spacing.y).clamp(26.0, 34.0);
+        let update = match self.updater.state() {
+            update::State::Available(v) => Some(update::show_version(v)),
+            _ => None,
+        };
+        let reserved = if update.is_some() { 192.0 } else { 150.0 };
+        let item_h = ((ui.available_height() - reserved) / (NAV.len() as f32 + 1.0) - ui.spacing().item_spacing.y).clamp(26.0, 34.0);
         for (page, key, glyph) in NAV {
             let label = t(lang, key);
             let badge = if *page == Page::Alerts && alert_count > 0 { Some(alert_count) } else { None };
@@ -154,6 +168,11 @@ impl App {
             });
             if self.nav_item(ui, icons::SETTINGS, t(lang, "nav.settings"), self.page == Page::Settings, None, item_h) {
                 self.page = Page::Settings;
+            }
+            if let Some(v) = &update {
+                if theme::primary_button(ui, format!("{} {v}", if lang == Lang::Fr { "Mise à jour" } else { "Update" })).clicked() {
+                    self.page = Page::Settings;
+                }
             }
         });
     }
@@ -191,6 +210,10 @@ impl App {
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+                if screen_button(ui, lang, fullscreen).clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                }
                 chip(ui, t(lang, "top.money"), &pages::farm::money_text(lang, farm), true);
                 if let Some(w) = farm.get("weather") {
                     let (label, _, _) = pages::farm::weather(lang, data::s(w, "type"));
@@ -223,8 +246,23 @@ impl App {
     fn settings_page(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let lang = self.settings.lang;
         let mut changed = false;
+        if update::Updater::enabled() {
+            let (toggled, action) = pages::updates::show(ui, lang, env!("CARGO_PKG_VERSION"), self.updater.state(), &mut self.settings.check_updates);
+            changed |= toggled;
+            match action {
+                Some(pages::updates::Action::Check) => self.updater.check(ui.ctx()),
+                Some(pages::updates::Action::Install(v)) => self.updater.install(ui.ctx(), v),
+                None => {}
+            }
+            ui.add_space(16.0);
+        }
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            let mut fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if theme::checkbox(ui, &mut fullscreen, if lang == Lang::Fr { "Plein écran (F11)" } else { "Full screen (F11)" }).changed() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            }
+            ui.add_space(10.0);
             ui.label(RichText::new(t(lang, "settings.language")).strong());
             theme::segmented(ui, |ui| {
                 changed |= choice(ui, &mut self.settings.lang, Lang::Fr, "Français").changed();
@@ -266,6 +304,21 @@ impl App {
     }
 }
 
+/// Bouton « plein écran » de la barre du haut, à la hauteur des pastilles voisines ; en plein écran il sert à en sortir.
+fn screen_button(ui: &mut egui::Ui, lang: Lang, fullscreen: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
+    let hovered = resp.hovered();
+    ui.painter().rect(rect, CornerRadius::same(8), if hovered { pal().hover } else { pal().panel }, Stroke::new(1.0, pal().border), egui::StrokeKind::Inside);
+    icons::paint(ui, rect.center(), if fullscreen { icons::MINIMIZE } else { icons::MONITOR }, 16.0, if hovered { pal().accent } else { pal().text });
+    let tip = match (fullscreen, lang == Lang::Fr) {
+        (false, true) => "Mettre en plein écran (F11)",
+        (false, false) => "Full screen (F11)",
+        (true, true) => "Quitter le plein écran (F11)",
+        (true, false) => "Exit full screen (F11)",
+    };
+    resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn chip(ui: &mut egui::Ui, a: &str, b: &str, accent: bool) {
     egui::Frame::new()
         .fill(pal().panel)
@@ -287,6 +340,20 @@ impl eframe::App for App {
             self.map_left = None;
         } else if self.map_left.get_or_insert_with(std::time::Instant::now).elapsed() > std::time::Duration::from_secs(30) {
             self.map.release_texture();
+        }
+        let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+        }
+        // pas aux premières images : la position et l'état retrouvés ne sont pas encore appliqués
+        if ui.ctx().cumulative_frame_nr() > 3 {
+            if let Some(place) = window::capture(_frame, fullscreen, self.settings.window) {
+                self.settings.window = Some(place);
+            }
+        }
+        // l'installeur de la mise à jour est lancé : il attend que l'application soit fermée
+        if self.updater.state() == update::State::Launched {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let snap: Snapshot = self.snap.read().unwrap().clone();
         let lang = self.settings.lang;
@@ -479,13 +546,16 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.settings_unsaved {
-            self.settings.save();
-        }
+        // toujours : la place de la fenêtre n'est écrite qu'ici, pas à chaque pixel d'un déplacement
+        self.settings.save();
     }
 }
 
 fn main() -> eframe::Result {
+    // appel de l'installeur : poser ou retirer le mod, sans ouvrir de fenêtre
+    if let Some(code) = modinstall::cli(std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
     let mut viewport = egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([900.0, 600.0]).with_title("Almanach");
     if let Some(icon) = brand::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
