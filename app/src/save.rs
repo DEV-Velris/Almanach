@@ -1,9 +1,10 @@
 //! Lecture directe d'une sauvegarde FS25 (dossier `savegameN` ou zip d'un serveur), sans le mod et en lecture seule.
-//! Les fichiers XML sont traduits dans les mêmes sections que celles du mod (`farm`, `finances`, `rules`, `bank`) : les écrans
-//! ne changent pas de source, ils savent seulement (par `Snapshot::save`) que certaines valeurs n'existent pas ici.
+//! Les fichiers XML sont traduits dans les mêmes sections que celles du mod (`farm`, `finances`, `rules`, `bank`, et `vehicles` dans
+//! `fleet.rs`) : les écrans ne changent pas de source, ils savent seulement (par `Snapshot::save`) que certaines valeurs manquent.
 //! Une valeur absente de la sauvegarde est ABSENTE de la section, jamais mise à 0.
 //!
 //! Un zip vient d'un serveur, donc non fiable : lu en mémoire, chaque entrée est bornée, et rien n'est écrit sur le disque.
+use crate::catalog::Catalog;
 use crate::data::{Section, Shared};
 use crate::history::{self, History, HistoryView, SharedView};
 use crate::i18n::{tr, trf};
@@ -22,8 +23,9 @@ const ENVIRONMENT: &str = "environment.xml";
 const FARMLAND: &str = "farmland.xml";
 const FIELDS: &str = "fields.xml";
 const BANK: &str = "bankCredit.xml";
+pub const VEHICLES: &str = "vehicles.xml";
 /// Les fichiers lus. Les trois premiers sont indispensables.
-const WANTED: [&str; 6] = [CAREER, FARMS, ENVIRONMENT, FARMLAND, FIELDS, BANK];
+const WANTED: [&str; 7] = [CAREER, FARMS, ENVIRONMENT, FARMLAND, FIELDS, BANK, VEHICLES];
 const REQUIRED: usize = 3;
 
 /// Taille maximale d'un fichier lu (les vrais font moins de 1 Mo).
@@ -110,6 +112,12 @@ pub struct SaveView {
     pub files: Vec<&'static str>,
     /// avec une ferme affichée : la dernière relecture a échoué, l'état précédent est gardé
     pub problem: Option<Problem>,
+    /// `vehicles.xml` est absent ou illisible ; le reste de la sauvegarde s'affiche quand même
+    pub no_vehicles: bool,
+    /// dossier du jeu installé, d'où viennent les fiches des véhicules
+    pub game: Option<PathBuf>,
+    /// le jeu n'est pas dans le dossier saisi par le joueur
+    pub wrong_game: bool,
 }
 
 impl SaveView {
@@ -187,7 +195,12 @@ fn observe(path: &Path) -> Result<Place, Problem> {
     Ok(Place { path: dir, zip: false, stamp })
 }
 
-fn read_bounded(source: impl Read, name: &'static str) -> Result<String, Problem> {
+/// `read_bounded` pour un fichier de la sauvegarde. Des véhicules illisibles n'empêchent pas de lire le reste : texte vide.
+fn read_wanted(source: impl Read, name: &'static str) -> Result<String, Problem> {
+    read_bounded(source, name).or_else(|p| if name == VEHICLES { Ok(String::new()) } else { Err(p) })
+}
+
+pub fn read_bounded(source: impl Read, name: &'static str) -> Result<String, Problem> {
     let mut bytes = Vec::new();
     source.take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(|_| Problem::Unreadable(name))?;
     if bytes.len() as u64 > MAX_FILE {
@@ -210,7 +223,7 @@ fn read_dir(dir: &Path) -> Result<Files, Problem> {
     for name in WANTED {
         match std::fs::File::open(dir.join(name)) {
             Ok(f) => {
-                files.insert(name, read_bounded(f, name)?);
+                files.insert(name, read_wanted(f, name)?);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(Problem::Unreadable(name)), // verrouillé par le jeu
@@ -240,22 +253,26 @@ fn read_zip(path: &Path) -> Result<Files, Problem> {
     let mut files = Files::new();
     for (name, index) in found {
         let entry = zip.by_index(*index).map_err(|_| Problem::Unreadable(name))?;
-        files.insert(*name, read_bounded(entry, name)?);
+        files.insert(*name, read_wanted(entry, name)?);
     }
     Ok(files)
 }
 
 // --- XML ----------------------------------------------------------------------------------------------------------------
 
-fn parse<'a>(files: &'a Files, name: &'static str, root: &str) -> Result<Document<'a>, Problem> {
-    let text = files.get(name).ok_or(Problem::Missing(name))?;
+/// Un XML non fiable ; `None` s'il est mal formé ou démesuré.
+pub fn document(text: &str) -> Option<Document<'_>> {
     if text.split('<').any(|part| part.len() > MAX_TAG) {
-        return Err(Problem::Unreadable(name));
+        return None;
     }
     // les DTD restent refusées (réglage par défaut) : pas d'entités à déplier
     let options = ParsingOptions { nodes_limit: MAX_NODES, ..Default::default() };
-    let doc = Document::parse_with_options(text, options).map_err(|_| Problem::Unreadable(name))?;
-    if doc.root_element().has_tag_name(root) { Ok(doc) } else { Err(Problem::Unreadable(name)) }
+    Document::parse_with_options(text, options).ok()
+}
+
+fn parse<'a>(files: &'a Files, name: &'static str, root: &str) -> Result<Document<'a>, Problem> {
+    let text = files.get(name).ok_or(Problem::Missing(name))?;
+    document(text).filter(|doc| doc.root_element().has_tag_name(root)).ok_or(Problem::Unreadable(name))
 }
 
 /// Comme `parse`, pour un fichier facultatif : `None` s'il n'est pas dans la sauvegarde.
@@ -263,19 +280,19 @@ fn parse_optional<'a>(files: &'a Files, name: &'static str, root: &str) -> Resul
     if files.contains_key(name) { parse(files, name, root).map(Some) } else { Ok(None) }
 }
 
-fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+pub fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
     node.children().find(|c| c.has_tag_name(name))
 }
 
-fn children<'a, 'i: 'a>(node: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
+pub fn children<'a, 'i: 'a>(node: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
     node.children().filter(move |c| c.has_tag_name(name))
 }
 
-fn number(text: &str) -> Option<f64> {
+pub fn number(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-fn attr(node: Node, name: &str) -> Option<f64> {
+pub fn attr(node: Node, name: &str) -> Option<f64> {
     node.attribute(name).and_then(number)
 }
 
@@ -284,7 +301,7 @@ fn child_number(node: Node, name: &str) -> Option<f64> {
 }
 
 /// Texte écrit par un joueur ou un serveur : une ligne, longueur raisonnable.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     text.trim().chars().filter(|c| !c.is_control()).take(60).collect()
 }
 
@@ -339,7 +356,7 @@ struct Built {
     money: f64,
 }
 
-fn put(map: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
+pub fn put(map: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
     if let Some(v) = value {
         map.insert(key.into(), v.into());
     }
@@ -568,6 +585,18 @@ fn build(files: &Files, farm_id: i64) -> Result<Built, Problem> {
     Ok(Built { sections, game_time: clock.json(), hour: clock.monotonic * 24 + hour, minute, money })
 }
 
+/// Les mods que la sauvegarde déclare : (nom, titre, version).
+fn mods(files: &Files) -> Vec<(String, String, String)> {
+    let Ok(career) = parse(files, CAREER, "careerSavegame") else { return Vec::new() };
+    let text = |m: Node, key: &str| clean(m.attribute(key).unwrap_or(""));
+    children(career.root_element(), "mod").map(|m| (m.attribute("modName").unwrap_or("").to_string(), text(m, "title"), text(m, "version"))).filter(|(name, ..)| !name.is_empty()).collect()
+}
+
+/// La section des véhicules ; `None` si `vehicles.xml` est absent ou illisible.
+fn vehicles(files: &Files, farm: i64, catalog: &mut Catalog) -> Option<Value> {
+    crate::fleet::section(files.get(VEHICLES)?, farm, &mods(files), catalog)
+}
+
 // --- suivi --------------------------------------------------------------------------------------------------------------
 
 struct Content {
@@ -599,11 +628,12 @@ pub struct Follower {
     point: Option<Point>,
     scanned: Option<Instant>,
     known: HashMap<PathBuf, (Option<SystemTime>, Option<Found>)>,
+    catalog: Catalog,
 }
 
 impl Follower {
     pub fn new(quiet: Duration) -> Self {
-        Self { quiet, path: None, seen: None, read: None, tried: None, current: None, view: SaveView::default(), key: String::new(), db: None, db_tried: None, point: None, scanned: None, known: HashMap::new() }
+        Self { catalog: Catalog::default(), quiet, path: None, seen: None, read: None, tried: None, current: None, view: SaveView::default(), key: String::new(), db: None, db_tried: None, point: None, scanned: None, known: HashMap::new() }
     }
 
     /// Un tour. Renvoie true si l'affichage doit changer.
@@ -613,9 +643,9 @@ impl Follower {
         let before = self.view.clone();
         let restarted = self.path.as_ref() != Some(&path);
         if restarted {
-            let (scanned, known) = (self.scanned, std::mem::take(&mut self.known));
+            let (scanned, known, catalog) = (self.scanned, std::mem::take(&mut self.known), std::mem::take(&mut self.catalog));
             let view = SaveView { chosen: !path.is_empty(), found: before.found.clone(), ..Default::default() };
-            *self = Follower { path: Some(path.clone()), view, scanned, known, ..Follower::new(self.quiet) };
+            *self = Follower { path: Some(path.clone()), view, scanned, known, catalog, ..Follower::new(self.quiet) };
             let mut g = snap.write().unwrap();
             g.sections.clear();
             g.epoch += 1;
@@ -623,8 +653,11 @@ impl Follower {
             history::edit(hist, |h| *h = HistoryView::default());
         }
         self.scan();
+        let sheets_changed = self.catalog.refresh(cfg.lang, &cfg.game_dir, crate::settings::game_dirs);
+        self.view.game = self.catalog.game().map(Path::to_path_buf);
+        self.view.wrong_game = self.catalog.wrong_folder();
         let next = if path.is_empty() { None } else { self.watch(Path::new(&path)) };
-        let shown = self.show(next, cfg, snap, hist);
+        let shown = self.show(next, sheets_changed, cfg, snap, hist);
         let recorded = self.record(hist);
         let changed = restarted || shown || self.view != before;
         if changed {
@@ -664,8 +697,8 @@ impl Follower {
         }
     }
 
-    /// Publie les sections si la sauvegarde ou la ferme choisie a changé.
-    fn show(&mut self, next: Option<Content>, cfg: &Settings, snap: &Shared, hist: &SharedView) -> bool {
+    /// Publie les sections si la sauvegarde, la ferme choisie ou les fiches des véhicules ont changé.
+    fn show(&mut self, next: Option<Content>, sheets_changed: bool, cfg: &Settings, snap: &Shared, hist: &SharedView) -> bool {
         let fresh = next.is_some();
         let Some(content) = next.as_ref().or(self.current.as_ref()) else { return false };
         // une seule ferme : prise d'office ; plusieurs : celle que le joueur a choisie pour cette partie
@@ -673,16 +706,23 @@ impl Follower {
             [(only, _)] => Some(*only),
             many => cfg.save_farms.get(&content.info.id).copied().filter(|id| many.iter().any(|(f, _)| f == id)),
         };
-        if !fresh && farm == self.view.farm {
+        let other_farm = farm != self.view.farm;
+        if !fresh && !other_farm && !(sheets_changed && farm.is_some()) {
             return false;
         }
-        let built = match farm.map(|id| build(&content.files, id)).transpose() {
+        let mut built = match farm.map(|id| build(&content.files, id)).transpose() {
             Ok(built) => built,
             Err(p) => {
                 self.view.problem = Some(p);
                 return false;
             }
         };
+        // les fiches se lisent sur le disque : avant de prendre le verrou de l'affichage
+        if let (Some(b), Some(id)) = (&mut built, farm) {
+            let fleet = vehicles(&content.files, id, &mut self.catalog);
+            self.view.no_vehicles = fleet.is_none();
+            b.sections.extend(fleet.map(|v| ("vehicles", v)));
+        }
         let key = farm.map(|id| format!("sauvegarde-{}-f{id}", content.info.id)).unwrap_or_default();
         let modified = content.modified;
         let mut g = snap.write().unwrap();
@@ -707,7 +747,10 @@ impl Follower {
         self.view.files = WANTED.into_iter().filter(|w| content.files.contains_key(w)).collect();
         self.view.farm = farm;
         self.view.modified = modified;
-        self.view.problem = None;
+        // seules les fiches ont changé : une relecture ratée de la sauvegarde reste signalée
+        if fresh || other_farm {
+            self.view.problem = None;
+        }
         g.save = Some(Arc::new(self.view.clone()));
         drop(g);
         if fresh {

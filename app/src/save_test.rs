@@ -62,7 +62,7 @@ fn write_dir(dir: &Path, list: &[(&'static str, String)]) {
     }
 }
 
-fn write_zip(path: &Path, entries: &[(String, Vec<u8>)]) {
+pub fn write_zip(path: &Path, entries: &[(String, Vec<u8>)]) {
     let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     for (name, data) in entries {
         zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
@@ -422,23 +422,33 @@ fn not_provided(name: &str, ours: &Value, theirs: &Value) -> Vec<String> {
     keys(theirs).into_iter().filter(|k| ours.get(k).is_none()).map(|k| format!("{name}.{k}")).collect()
 }
 
-/// Le contenu de `ALMANACH_SAVE_TEST/save`, mis en sections, pour les rendus.
-pub fn real_snapshot() -> Option<Snapshot> {
-    let path = PathBuf::from(std::env::var_os("ALMANACH_SAVE_TEST")?).join("save");
-    Some(snapshot_of(&read_at(&path).unwrap()))
+/// Le contenu de `ALMANACH_SAVE_TEST/save`, mis en sections, pour les rendus, avec ou sans le jeu et les mods.
+pub fn real_snapshot(lang: Lang, game: bool, mods: bool) -> Option<Snapshot> {
+    let root = PathBuf::from(std::env::var_os("ALMANACH_SAVE_TEST")?);
+    Some(snapshot_of(&read_at(&root.join("save")).unwrap(), &mut real_catalog(&root, lang, game, mods)))
 }
 
-fn snapshot_of(files: &Files) -> Snapshot {
+fn real_catalog(root: &Path, lang: Lang, game: bool, mods: bool) -> Catalog {
+    let mut catalog = Catalog::default();
+    let game = if game { root.join("game").display().to_string() } else { String::new() };
+    catalog.refresh(lang, &game, || if mods { vec![root.to_path_buf()] } else { Vec::new() });
+    catalog
+}
+
+fn snapshot_of(files: &Files, catalog: &mut Catalog) -> Snapshot {
     let info = info(files).unwrap();
     let farm = info.farms[0].0;
-    let built = build(files, farm).unwrap();
+    let mut built = build(files, farm).unwrap();
+    let fleet = vehicles(files, farm, catalog);
+    let (no_vehicles, game) = (fleet.is_none(), catalog.game().map(Path::to_path_buf));
+    built.sections.extend(fleet.map(|v| ("vehicles", v)));
     let now = SystemTime::now() - Duration::from_secs(3 * 3600);
     let mut snap = Snapshot::default();
     for (name, data) in built.sections {
         snap.sections.insert(name.into(), Arc::new(Section { seq: 1, wall: String::new(), modified: now, game_time: built.game_time.clone(), data, mod_version: String::new(), role: String::new(), session: String::new() }));
     }
     let present = WANTED.into_iter().filter(|w| files.contains_key(w)).collect();
-    snap.save = Some(Arc::new(SaveView { chosen: true, info: Some(info), farm: Some(farm), modified: Some(now), files: present, ..Default::default() }));
+    snap.save = Some(Arc::new(SaveView { chosen: true, info: Some(info), farm: Some(farm), modified: Some(now), files: present, no_vehicles, game, ..Default::default() }));
     snap
 }
 
@@ -448,7 +458,136 @@ pub fn invented_snapshot(bank: Option<bool>) -> Snapshot {
     if bank == Some(true) {
         list.push((BANK, LOANS.into()));
     }
-    snapshot_of(&files(&list))
+    snapshot_of(&files(&list), &mut Catalog::default())
+}
+
+/// La même partie avec une petite flotte inventée. `game` : le jeu et les mods sont là. `ads` : version d'Advanced Damage System.
+pub fn invented_fleet(tag: &str, lang: Lang, game: bool, ads: &str) -> Snapshot {
+    let (docs, game_dir) = crate::catalog::tests::world(tag);
+    let mods: String = crate::fleet::tests::invented_mods(ads).iter().map(|(name, title, version)| format!("<mod modName=\"{name}\" title=\"{title}\" version=\"{version}\"/>")).collect();
+    let mut list = base(&mods);
+    list.push((VEHICLES, format!("<vehicles>{}</vehicles>", crate::fleet::tests::invented_vehicles())));
+    let mut catalog = Catalog::default();
+    let typed = if game { game_dir.display().to_string() } else { String::new() };
+    catalog.refresh(lang, &typed, || if game { vec![docs.clone()] } else { Vec::new() });
+    let snap = snapshot_of(&files(&list), &mut catalog);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+    snap
+}
+
+/// Le jeu, un mod ou la langue changent pendant qu'on regarde la même sauvegarde ; des véhicules illisibles ne cachent pas la ferme.
+#[test]
+fn vehicles_follow_the_game_folder_and_never_hide_the_farm() {
+    let _env = crate::data::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tmp("follow_vehicles");
+    std::env::set_var("APPDATA", dir.join("appdata"));
+    let (docs, game) = crate::catalog::tests::world("follow_world");
+    let mut list = base("");
+    list.push((VEHICLES, format!("<vehicles>{}</vehicles>", crate::fleet::tests::invented_vehicles())));
+    write_dir(&dir.join("s"), &list);
+    let mut b = Bench::new(&dir.join("s"));
+    let first = |b: &Bench| b.snap.read().unwrap().data("vehicles")[0].clone();
+    b.step();
+    assert_eq!((s(&first(&b), "sheet"), b.view().game.is_some(), b.view().no_vehicles), ("no_game", false, false));
+    let epoch = b.snap.read().unwrap().epoch;
+    b.cfg.game_dir = format!("\"{}\"", game.display());
+    assert!(b.step());
+    assert_eq!((s(&first(&b), "fullName"), b.view().game.clone()), ("John Deere T120", Some(game.clone())));
+    assert_eq!(b.snap.read().unwrap().epoch, epoch, "les sélections des écrans sont gardées");
+    assert!(!b.step(), "rien n'a changé");
+    b.cfg.game_dir = docs.display().to_string();
+    assert!(b.step());
+    assert!(b.view().wrong_game);
+    std::fs::write(dir.join("s").join(VEHICLES), "<vehicles><vehicle").unwrap();
+    assert!(b.step());
+    assert_eq!((b.money(), b.view().no_vehicles, b.view().problem.clone()), (Some(5000.25), true, None));
+    assert!(b.snap.read().unwrap().data("vehicles").is_null());
+    std::fs::remove_file(dir.join("s").join(VEHICLES)).unwrap();
+    b.step();
+    assert!(b.view().no_vehicles);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+}
+
+/// Écart permis entre la sauvegarde et l'export du mod, écrits à quelques secondes l'un de l'autre.
+fn close(key: &str, a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::String(a), Value::String(b)) => a.split_whitespace().eq(b.split_whitespace()),
+        _ => match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() <= match key { "sellValue" => 2.01, "x" | "y" | "z" => 0.151, "hours" => 0.011, _ => 0.101 },
+            _ => a == b,
+        },
+    }
+}
+
+/// Chaque champ des véhicules contre l'export du mod : combien concordent, combien manquent, et la liste exacte des écarts.
+#[test]
+fn real_fleet_matches_the_mod_export() {
+    let Some(root) = std::env::var_os("ALMANACH_SAVE_TEST").map(PathBuf::from) else { return };
+    let files = read_at(&root.join("save")).unwrap();
+    let farm = info(&files).unwrap().farms[0].0;
+    let start = Instant::now();
+    let ours = vehicles(&files, farm, &mut real_catalog(&root, Lang::Fr, true, true)).unwrap();
+    println!("{} véhicules lus en {:?}", ours.as_array().unwrap().len(), start.elapsed());
+    let export: Value = serde_json::from_str(&std::fs::read_to_string(root.join("mod/vehicles.json")).unwrap()).unwrap();
+    let theirs = export["data"].as_array().unwrap();
+    let ids = |l: &[Value]| l.iter().map(|v| s(v, "id").to_string()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids(ours.as_array().unwrap()), ids(theirs));
+
+    // champ -> (concordants, comparés, absents chez nous)
+    let mut tally: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    let mut wrong = Vec::new();
+    let empty = Vec::new();
+    for t in theirs {
+        let o = ours.as_array().unwrap().iter().find(|o| o["id"] == t["id"]).unwrap();
+        let mut field = |name: &str, a: Option<&Value>, b: &Value| {
+            let n = tally.entry(name.to_string()).or_default();
+            match a {
+                None => n.2 += 1,
+                Some(a) => {
+                    n.1 += 1;
+                    if close(name.rsplit('.').next().unwrap(), a, b) {
+                        n.0 += 1;
+                    } else {
+                        wrong.push(format!("{} · {name} : {a} contre {b}", s(t, "fullName")));
+                    }
+                }
+            }
+        };
+        for key in ["name", "fullName", "storeName", "brand", "category", "motorized", "newPrice", "price", "age", "hours", "x", "y", "z", "damage", "wear", "dirt", "repairCost", "sellValue", "leased", "missionVehicle", "attached"] {
+            field(key, o.get(key), &t[key]);
+        }
+        field("rootId", Some(o.get("rootId").unwrap_or(&Value::Null)), &t["rootId"]);
+        if let Some(m) = t.get("motor") {
+            for key in ["maxRpm", "powerKw", "torqueNm"] {
+                field(&format!("motor.{key}"), o.get("motor").and_then(|m| m.get(key)), &m[key]);
+            }
+        }
+        if let Some(ads) = t.get("ads").filter(|a| a["excluded"] == false) {
+            for key in ["condition", "status", "breakdowns"] {
+                field(&format!("ads.{key}"), o.get("ads").and_then(|a| a.get(key)), &ads[key]);
+            }
+        } else {
+            field("ads (non géré)", Some(&Value::Bool(o.get("ads").is_none())), &Value::Bool(true));
+        }
+        for (group, kind) in [("fuels", "type"), ("loads", "fillType")] {
+            let (a, b) = (o[group].as_array().unwrap(), t.get(group).and_then(Value::as_array).unwrap_or(&empty));
+            for tank in b {
+                let same = a.iter().find(|x| x[kind] == tank[kind]);
+                field(&format!("{group}.level"), same.map(|x| &x["level"]), &tank["level"]);
+                field(&format!("{group}.capacity"), same.and_then(|x| x.get("capacity")), &tank["capacity"]);
+            }
+            field(&format!("{group} en trop"), Some(&Value::from(a.iter().filter(|x| !b.iter().any(|y| y[kind] == x[kind])).count())), &Value::from(0));
+        }
+    }
+    for (name, (same, compared, absent)) in &tally {
+        println!("{name:<16} {same}/{compared} concordants, {absent} non fournis");
+    }
+    println!("écarts :\n{}", wrong.join("\n"));
+    // seuls écarts admis : quatre machines qui travaillaient encore quand le mod a écrit
+    assert!(wrong.iter().all(|w| w.contains("· wear :") || w.contains("· sellValue :")) && wrong.len() <= 5, "{} écarts", wrong.len());
+    assert_eq!(tally["fullName"], (69, 69, 9), "9 véhicules de DLC");
+    assert_eq!(tally["ads.condition"], (15, 15, 0));
 }
 
 #[test]

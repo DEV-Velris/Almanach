@@ -1,0 +1,972 @@
+//! Fiches XML des véhicules (nom, marque, catégorie, prix, moteur, capacités), quand on lit une sauvegarde sans le mod.
+//! Elles viennent du jeu installé (`data/…`) et des mods du joueur (`$moddir$NomDuMod/…`, zip ou dossier) ; rien n'est extrait
+//! ni modifié. Les DLC sont chiffrés : leurs fiches restent inconnues (`Missing::Dlc`).
+//!
+//! Fiches et zips viennent de tiers : tailles bornées, aucun chemin ne sort de son dossier, une fiche illisible est une fiche
+//! absente. Seules les fiches demandées sont lues, puis gardées en mémoire tant que leurs fichiers ne changent pas.
+use crate::i18n::tr;
+use crate::save::{child, children, clean, document, number, read_bounded};
+use crate::settings::Lang;
+use roxmltree::Node;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Délai entre deux regards sur le jeu et les dossiers de mods.
+const SCAN_EVERY: Duration = Duration::from_secs(15);
+/// Profondeur d'éléments au-delà de laquelle une fiche est refusée (les vraies restent sous 15).
+const MAX_DEPTH: usize = 48;
+/// Une fiche peut en compléter une autre (`parentFile`), qui peut elle-même en compléter une.
+const MAX_PARENTS: usize = 4;
+/// Plus grand rang accepté dans un chemin comme `designConfiguration(3)`.
+const MAX_INDEX: usize = 256;
+/// Éléments qu'une fiche peut ajouter à celle de son parent.
+const MAX_CREATED: usize = 10_000;
+
+/// Pourquoi une fiche manque.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Missing {
+    /// contenu additionnel officiel : archive chiffrée
+    Dlc,
+    /// le jeu n'a pas été trouvé sur ce PC
+    NoGame,
+    /// le mod n'est pas dans les dossiers de mods de ce PC
+    NoMod,
+    /// fichier absent, illisible, mal formé ou trop gros
+    Unreadable,
+}
+
+impl Missing {
+    pub fn code(self) -> &'static str {
+        match self {
+            Missing::Dlc => "dlc",
+            Missing::NoGame => "no_game",
+            Missing::NoMod => "no_mod",
+            Missing::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// Une variante proposée par le magasin (`<motorConfiguration …>`, `<designConfiguration …>`…).
+#[derive(Clone, Debug, Default)]
+pub struct Item {
+    /// identifiant enregistré dans la sauvegarde ; sans lui, c'est le rang (à partir de 1)
+    save_id: Option<String>,
+    /// nom affiché de la variante, s'il est lisible
+    pub name: String,
+    /// nom et marque que cette variante donne au véhicule
+    pub vehicle_name: String,
+    pub vehicle_brand: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motor {
+    pub max_rpm: Option<f64>,
+    pub power_kw: Option<f64>,
+    pub torque_nm: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Sheet {
+    pub name: String,
+    pub brand: String,
+    /// clé du magasin en majuscules, comme dans l'export du mod
+    pub category: String,
+    pub price: Option<f64>,
+    /// durée de vie (600 par défaut dans le jeu) et présence d'une puissance : règlent la perte de valeur
+    pub lifetime: f64,
+    pub has_power: bool,
+    pub motorized: bool,
+    /// « motor » -> variantes, dans l'ordre de la fiche
+    items: HashMap<String, Vec<Item>>,
+    motors: Vec<Motor>,
+    /// par variante de `fillUnit` : capacité de chaque réservoir
+    units: Vec<Vec<Option<f64>>>,
+}
+
+impl Sheet {
+    /// Rang de la variante `id` d'une configuration.
+    fn index(&self, config: &str, id: &str) -> Option<usize> {
+        let items = self.items.get(config)?;
+        items.iter().position(|i| i.save_id.as_deref() == Some(id)).or_else(|| id.parse::<usize>().ok()?.checked_sub(1).filter(|i| *i < items.len()))
+    }
+
+    pub fn item(&self, config: &str, id: &str) -> Option<&Item> {
+        self.items.get(config)?.get(self.index(config, id)?)
+    }
+
+    /// Moteur de la variante choisie, la première à défaut.
+    pub fn motor(&self, id: Option<&str>) -> Option<Motor> {
+        self.motors.get(id.and_then(|id| self.index("motor", id)).unwrap_or(0)).copied()
+    }
+
+    /// Capacité du réservoir `unit` (à partir de 1) de la variante choisie.
+    pub fn capacity(&self, id: Option<&str>, unit: usize) -> Option<f64> {
+        let units = self.units.get(id.and_then(|id| self.index("fillUnit", id)).unwrap_or(0))?;
+        (*units.get(unit.checked_sub(1)?)?).filter(|c| *c > 0.0 && *c < 1e9)
+    }
+}
+
+// --- arbre modifiable ---------------------------------------------------------------------------------------------------
+
+/// Élément XML recopié : une fiche avec `parentFile` part de celle du parent, qu'elle modifie.
+#[derive(Clone, Debug, Default)]
+struct El {
+    name: String,
+    attrs: Vec<(String, String)>,
+    text: String,
+    children: Vec<El>,
+}
+
+impl El {
+    fn copy(node: Node, depth: usize) -> Option<El> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        Some(El {
+            name: node.tag_name().name().to_string(),
+            attrs: node.attributes().map(|a| (a.name().to_string(), a.value().to_string())).collect(),
+            text: node.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>().trim().to_string(),
+            children: node.children().filter(|c| c.is_element()).map(|c| El::copy(c, depth + 1)).collect::<Option<_>>()?,
+        })
+    }
+
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    fn number(&self, name: &str) -> Option<f64> {
+        self.attr(name).and_then(number)
+    }
+
+    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a El> {
+        self.children.iter().filter(move |c| c.name == name)
+    }
+
+    fn at(&self, path: &[&str]) -> Option<&El> {
+        path.iter().try_fold(self, |el, name| el.children.iter().find(|c| c.name == *name))
+    }
+
+    fn each<'a>(&'a self, visit: &mut impl FnMut(&'a El)) {
+        for c in &self.children {
+            visit(c);
+            c.each(visit);
+        }
+    }
+
+    /// `designConfiguration(3)` -> (nom, rang)
+    fn step(segment: &str) -> Option<(&str, usize)> {
+        match segment.split_once('(') {
+            None => Some((segment, 0)),
+            Some((name, rank)) => rank.strip_suffix(')')?.parse().ok().filter(|i| *i <= MAX_INDEX).map(|i| (name, i)),
+        }
+    }
+
+    /// Chemin « vehicle.a.b(2)#attribut » : les étapes sous la racine, et l'attribut.
+    fn path(path: &str) -> Option<(Vec<(&str, usize)>, Option<&str>)> {
+        let (path, attr) = path.split_once('#').map_or((path, None), |(p, a)| (p, Some(a)));
+        let steps = path.split('.').skip(1).map(El::step).collect::<Option<Vec<_>>>()?;
+        (steps.len() <= MAX_DEPTH).then_some((steps, attr))
+    }
+
+    fn position(&self, name: &str, rank: usize) -> Option<usize> {
+        self.children.iter().enumerate().filter(|(_, c)| c.name == name).nth(rank).map(|(i, _)| i)
+    }
+
+    /// `budget` : nombre d'éléments que la fiche peut encore créer.
+    fn set(&mut self, path: &str, value: &str, budget: &mut usize) {
+        let Some((steps, attr)) = El::path(path) else { return };
+        let mut el = self;
+        for (name, rank) in steps {
+            while el.position(name, rank).is_none() {
+                let Some(left) = budget.checked_sub(1) else { return };
+                *budget = left;
+                el.children.push(El { name: name.to_string(), ..Default::default() });
+            }
+            let i = el.position(name, rank).unwrap();
+            el = &mut el.children[i];
+        }
+        match attr {
+            None => el.text = value.to_string(),
+            Some(attr) => {
+                el.attrs.retain(|(k, _)| k != attr);
+                el.attrs.push((attr.to_string(), value.to_string()));
+            }
+        }
+    }
+
+    fn remove(&mut self, path: &str) {
+        let Some((mut steps, attr)) = El::path(path) else { return };
+        let last = if attr.is_none() { steps.pop() } else { None };
+        let mut el = self;
+        for (name, rank) in steps {
+            let Some(i) = el.position(name, rank) else { return };
+            el = &mut el.children[i];
+        }
+        if let Some(attr) = attr {
+            el.attrs.retain(|(k, _)| k != attr);
+        } else if let Some(i) = last.and_then(|(name, rank)| el.position(name, rank)) {
+            el.children.remove(i);
+        }
+    }
+
+    /// Vide une liste d'éléments de même nom, sauf celui de rang `keep` (à partir de 1, d'après les fiches du jeu).
+    fn clear_list(&mut self, path: &str, keep: Option<usize>) {
+        let Some((mut steps, None)) = El::path(path) else { return };
+        let Some((list, _)) = steps.pop() else { return };
+        let mut el = self;
+        for (name, rank) in steps {
+            let Some(i) = el.position(name, rank) else { return };
+            el = &mut el.children[i];
+        }
+        let mut rank = 0;
+        el.children.retain(|c| {
+            rank += (c.name == list) as usize;
+            c.name != list || Some(rank) == keep
+        });
+    }
+}
+
+// --- emplacements -------------------------------------------------------------------------------------------------------
+
+/// Où se trouve une fiche.
+#[derive(Clone, Debug, PartialEq)]
+enum Loc {
+    Game(Vec<String>),
+    Mod(String, Vec<String>),
+    Dlc,
+}
+
+/// Les étapes d'un chemin relatif ; `None` s'il est vide, sort de son dossier ou désigne un disque.
+fn parts(path: &str) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for p in path.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                out.pop()?;
+            }
+            p if p.contains(':') => return None,
+            p => out.push(p.to_string()),
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Chemin écrit dans la sauvegarde ou dans une fiche. `base` : le mod de la fiche qui le cite, pour un chemin sans préfixe.
+fn locate(path: &str, base: Option<&str>) -> Option<Loc> {
+    let path = path.trim().replace('\\', "/");
+    if let Some(rest) = path.strip_prefix("$moddir$") {
+        let (name, rest) = rest.split_once('/')?;
+        return Some(Loc::Mod(name.to_string(), parts(rest)?));
+    }
+    if path.starts_with("$pdlcdir$") {
+        return Some(Loc::Dlc);
+    }
+    let plain = path.strip_prefix('$').unwrap_or(&path);
+    if plain.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data/")) {
+        // après simplification, on doit toujours être dans `data`
+        return parts(plain).filter(|p| p.len() > 1 && p[0].eq_ignore_ascii_case("data")).map(Loc::Game);
+    }
+    Some(Loc::Mod(base?.to_string(), parts(&path)?))
+}
+
+/// Un fichier sous `root`, sans tenir compte de la casse. Chaque étape est cherchée dans la liste du dossier : un nom réservé de
+/// Windows (`CON`…) ne peut donc pas être ouvert.
+fn walk(root: &Path, parts: &[String]) -> Option<PathBuf> {
+    let found = parts.iter().try_fold(root.to_path_buf(), |dir, wanted| {
+        let names: Vec<_> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.file_name()).collect();
+        let exact = names.iter().find(|n| n.to_str() == Some(wanted.as_str()));
+        let name = exact.or_else(|| names.iter().find(|n| n.to_string_lossy().to_lowercase() == wanted.to_lowercase()))?;
+        Some(dir.join(name))
+    })?;
+    found.is_file().then_some(found)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ModFile {
+    path: PathBuf,
+    unpacked: bool,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+/// Les mods d'un dossier : nom en minuscules -> fichier.
+type Folder = HashMap<String, ModFile>;
+
+fn scan_folder(dir: &Path) -> Folder {
+    let mut mods = Folder::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        // un lien est suivi ; sinon les informations de la liste suffisent
+        let meta = if entry.file_type().is_ok_and(|t| t.is_symlink()) { std::fs::metadata(&path) } else { entry.metadata() };
+        let Ok(meta) = meta else { continue };
+        let zip = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+        let name = if meta.is_dir() { path.file_name() } else if zip { path.file_stem() } else { None };
+        let Some(name) = name.map(|n| n.to_string_lossy().to_lowercase()) else { continue };
+        // zip et dossier du même nom : le zip
+        if meta.is_dir() && mods.contains_key(&name) {
+            continue;
+        }
+        mods.insert(name, ModFile { path, unpacked: meta.is_dir(), modified: meta.modified().ok(), len: meta.len() });
+    }
+    mods
+}
+
+/// Dossiers de mods d'un dossier FS25 : celui des réglages du jeu (`modsDirectoryOverride`), `mods`, puis ses voisins
+/// (« mods Deutschland »), que certains joueurs échangent d'une carte à l'autre.
+fn mods_folders(game_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let settings = std::fs::File::open(game_dir.join("gameSettings.xml")).ok().and_then(|f| read_bounded(f, "gameSettings.xml").ok());
+    if let Some(doc) = settings.as_deref().and_then(document) {
+        let moved = child(doc.root_element(), "modsDirectoryOverride").filter(|o| o.attribute("active") == Some("true"));
+        dirs.extend(moved.and_then(|o| o.attribute("directory")).map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from));
+    }
+    dirs.push(game_dir.join("mods"));
+    let mut others: Vec<PathBuf> = std::fs::read_dir(game_dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    others.retain(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).is_some_and(|n| n.starts_with("mods") && n != "modsettings"));
+    others.sort();
+    for d in others {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs
+}
+
+/// Le dossier du jeu désigné par `path` : lui-même, son dossier `data`, ou un fichier posé dedans (l'exécutable).
+fn game_root(path: &Path) -> Option<PathBuf> {
+    path.ancestors().take(3).find(|d| d.join("data").join("vehicles").is_dir()).map(Path::to_path_buf)
+}
+
+/// Bibliothèques Steam (`libraryfolders.vdf`) : les lignes `"path"  "D:\\SteamLibrary"`.
+fn steam_libraries(vdf: &str) -> Vec<PathBuf> {
+    vdf.lines()
+        .filter_map(|l| {
+            let mut words = l.split('"').skip(1).step_by(2);
+            (words.next()?.eq_ignore_ascii_case("path")).then(|| words.next())?.map(|p| PathBuf::from(p.replace("\\\\", "\\")))
+        })
+        .collect()
+}
+
+/// Le jeu dans les bibliothèques de ces installations de Steam.
+fn steam_games(steam: &[PathBuf]) -> Vec<PathBuf> {
+    let mut libraries = steam.to_vec();
+    for s in steam {
+        let vdf = std::fs::File::open(s.join("steamapps").join("libraryfolders.vdf")).ok().and_then(|f| read_bounded(f, "libraryfolders.vdf").ok());
+        libraries.extend(steam_libraries(vdf.as_deref().unwrap_or("")));
+    }
+    libraries.iter().map(|l| l.join("steamapps").join("common").join("Farming Simulator 25")).collect()
+}
+
+/// Cherche le jeu installé : Steam, puis les programmes installés de Windows, puis les dossiers habituels.
+fn find_game() -> Option<PathBuf> {
+    let mut candidates = steam_games(&registry::steam());
+    candidates.extend(registry::installed());
+    for root in ["ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"].iter().filter_map(std::env::var_os) {
+        candidates.extend(["Farming Simulator 2025", "Farming Simulator 25"].map(|name| Path::new(&root).join(name)));
+        candidates.extend(steam_games(&[Path::new(&root).join("Steam")]));
+    }
+    candidates.iter().filter(|c| c.is_absolute()).find_map(|c| game_root(c))
+}
+
+#[cfg(windows)]
+mod registry {
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+
+    type Key = isize;
+    // les clés prédéfinies sont des entiers signés de 32 bits étendus à la taille d'un pointeur
+    const CURRENT_USER: Key = 0x8000_0001u32 as i32 as isize;
+    const LOCAL_MACHINE: Key = 0x8000_0002u32 as i32 as isize;
+    const TEXT_ONLY: u32 = 0x2;
+    const READ: u32 = 0x2_0019;
+    const UNINSTALL: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+    /// vues 64 et 32 bits du registre : (option de `RegGetValueW`, option de `RegOpenKeyExW`)
+    const VIEWS: [(u32, u32); 2] = [(0x1_0000, 0x100), (0x2_0000, 0x200)];
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(key: Key, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
+        fn RegOpenKeyExW(key: Key, subkey: *const u16, options: u32, access: u32, out: *mut Key) -> i32;
+        fn RegEnumKeyExW(key: Key, index: u32, name: *mut u16, len: *mut u32, reserved: *mut u32, class: *mut u16, class_len: *mut u32, time: *mut c_void) -> i32;
+        fn RegCloseKey(key: Key) -> i32;
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn text(key: Key, subkey: &str, value: &str, view: u32) -> Option<String> {
+        let (subkey, value) = (wide(subkey), wide(value));
+        let mut buffer = [0u16; 2048];
+        let mut size = std::mem::size_of_val(&buffer) as u32;
+        // SAFETY: les chaînes finissent par zéro et `size` est la taille du tampon en octets ; Windows n'écrit pas au-delà.
+        let status = unsafe { RegGetValueW(key, subkey.as_ptr(), value.as_ptr(), TEXT_ONLY | view, std::ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut size) };
+        let len = buffer.iter().position(|c| *c == 0)?;
+        (status == 0 && len > 0).then(|| String::from_utf16_lossy(&buffer[..len]))
+    }
+
+    fn subkeys(key: Key, path: &str, view: u32) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut opened: Key = 0;
+        // SAFETY: `opened` n'est utilisée que si l'ouverture a réussi, et refermée une fois ; `len` est la taille du tampon en caractères.
+        unsafe {
+            if RegOpenKeyExW(key, wide(path).as_ptr(), 0, READ | view, &mut opened) != 0 {
+                return names;
+            }
+            for index in 0..10_000 {
+                let mut buffer = [0u16; 256];
+                let mut len = buffer.len() as u32;
+                if RegEnumKeyExW(opened, index, buffer.as_mut_ptr(), &mut len, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
+                    break;
+                }
+                names.push(String::from_utf16_lossy(&buffer[..(len as usize).min(buffer.len())]));
+            }
+            RegCloseKey(opened);
+        }
+        names
+    }
+
+    /// Dossiers d'installation de Steam.
+    pub fn steam() -> Vec<PathBuf> {
+        let user = text(CURRENT_USER, "Software\\Valve\\Steam", "SteamPath", 0);
+        let machine = VIEWS.iter().filter_map(|(view, _)| text(LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath", *view));
+        user.into_iter().chain(machine).map(PathBuf::from).collect()
+    }
+
+    /// Dossiers des programmes installés qui s'appellent Farming Simulator 25 (installation GIANTS, ou Steam).
+    pub fn installed() -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for key in [LOCAL_MACHINE, CURRENT_USER] {
+            for (get, open) in VIEWS {
+                for name in subkeys(key, UNINSTALL, open) {
+                    let path = format!("{UNINSTALL}\\{name}");
+                    let is_game = text(key, &path, "DisplayName", get).is_some_and(|n| n.starts_with("Farming Simulator 25") || n.starts_with("Farming Simulator 2025"));
+                    found.extend(is_game.then(|| text(key, &path, "InstallLocation", get)).flatten().map(|p| PathBuf::from(p.trim_matches('"'))));
+                }
+            }
+        }
+        found
+    }
+}
+
+#[cfg(not(windows))]
+mod registry {
+    pub fn steam() -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+    pub fn installed() -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+}
+
+// --- un mod ouvert ------------------------------------------------------------------------------------------------------
+
+enum Store {
+    /// l'archive et ses entrées : nom en minuscules -> rang
+    Zip(Box<zip::ZipArchive<std::io::BufReader<std::fs::File>>>, HashMap<String, usize>),
+    Dir(PathBuf),
+}
+
+impl Store {
+    fn open(file: &ModFile) -> Option<Store> {
+        if file.unpacked {
+            return Some(Store::Dir(file.path.clone()));
+        }
+        // seul l'index du zip est lu ici : une carte de plus d'un Go s'ouvre aussi vite qu'un petit mod
+        let zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(&file.path).ok()?)).ok()?;
+        let names = (0..zip.len()).filter_map(|i| Some((zip.name_for_index(i)?.ok()?.replace('\\', "/").to_lowercase(), i))).collect();
+        Some(Store::Zip(Box::new(zip), names))
+    }
+
+    fn read(&mut self, parts: &[String]) -> Option<String> {
+        match self {
+            Store::Dir(root) => read_bounded(std::fs::File::open(walk(root, parts)?).ok()?, "").ok(),
+            Store::Zip(zip, names) => {
+                let index = *names.get(&parts.join("/").to_lowercase())?;
+                read_bounded(zip.by_index(index).ok()?, "").ok()
+            }
+        }
+    }
+}
+
+/// Textes et marques déclarés par un mod.
+#[derive(Default)]
+struct Words {
+    texts: HashMap<String, String>,
+    brands: HashMap<String, String>,
+}
+
+/// Langues essayées dans l'ordre, comme le jeu : celle du joueur, l'anglais, l'allemand.
+fn languages(lang: Lang) -> [&'static str; 3] {
+    let own = match lang {
+        Lang::Fr => "fr",
+        Lang::En => "en",
+        Lang::Pl => "pl",
+    };
+    [own, "en", "de"]
+}
+
+fn read_words(store: &mut Store, lang: Lang) -> Words {
+    let mut words = Words::default();
+    let Some(desc) = store.read(&["modDesc.xml".to_string()]) else { return words };
+    let Some(doc) = document(&desc) else { return words };
+    let root = doc.root_element();
+    read_texts(store, root, lang, &mut words.texts);
+    for b in child(root, "brands").into_iter().flat_map(|b| children(b, "brand")) {
+        if let (Some(name), Some(title)) = (b.attribute("name"), b.attribute("title")) {
+            let title = match title.strip_prefix("$l10n_") {
+                Some(key) => words.texts.get(key).cloned(),
+                None => Some(clean(title)),
+            };
+            words.brands.extend(title.map(|t| (name.to_uppercase(), t)));
+        }
+    }
+    words
+}
+
+fn read_texts(store: &mut Store, desc: Node, lang: Lang, texts: &mut HashMap<String, String>) {
+    let Some(l10n) = child(desc, "l10n") else { return };
+    // de la langue de repli à celle du joueur : la dernière lue l'emporte
+    for code in languages(lang).iter().rev() {
+        for t in children(l10n, "text") {
+            if let (Some(name), Some(text)) = (t.attribute("name"), child(t, code).and_then(|c| c.text())) {
+                texts.insert(name.to_string(), clean(text));
+            }
+        }
+        let file = l10n.attribute("filenamePrefix").and_then(|p| parts(&format!("{}_{code}.xml", p.replace('\\', "/"))));
+        let Some(text) = file.and_then(|f| store.read(&f)) else { continue };
+        let Some(doc) = document(&text) else { continue };
+        for n in doc.descendants() {
+            // deux formes : <e k="clé" v="texte"/> et <text name="clé" text="texte"/>
+            let pair = n.attribute("k").zip(n.attribute("v")).or_else(|| n.attribute("name").zip(n.attribute("text")));
+            if let Some((key, text)) = pair {
+                texts.insert(key.to_string(), clean(text));
+            }
+        }
+    }
+}
+
+struct OpenMod {
+    store: Store,
+    words: Option<Words>,
+}
+
+// --- catalogue ----------------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Places {
+    game: Option<PathBuf>,
+    /// dans l'ordre de préférence des réglages du jeu
+    folders: Vec<Folder>,
+}
+
+pub struct Catalog {
+    lang: Lang,
+    /// dossier du jeu saisi dans les Paramètres ; vide = cherché
+    wanted: String,
+    places: Places,
+    /// rangs de `places.folders`, le dossier qui contient le plus de mods de la sauvegarde d'abord
+    order: Vec<usize>,
+    scanned: Option<Instant>,
+    sheets: HashMap<String, Result<Arc<Sheet>, Missing>>,
+    /// mods cherchés pour les fiches en mémoire, parents compris : seuls leurs changements comptent
+    used: BTreeSet<String>,
+    open: HashMap<String, Option<OpenMod>>,
+}
+
+impl Default for Catalog {
+    fn default() -> Self {
+        Catalog { lang: Lang::En, wanted: String::new(), places: Places::default(), order: Vec::new(), scanned: None, sheets: HashMap::new(), used: BTreeSet::new(), open: HashMap::new() }
+    }
+}
+
+impl Catalog {
+    /// Suit les réglages et les dossiers. Renvoie true si des fiches peuvent avoir changé : elles seront relues.
+    pub fn refresh(&mut self, lang: Lang, game_dir: &str, docs: impl FnOnce() -> Vec<PathBuf>) -> bool {
+        let wanted = game_dir.trim().trim_matches('"');
+        let asked = lang != self.lang || wanted != self.wanted || self.scanned.is_none();
+        if !asked && self.scanned.is_some_and(|t| t.elapsed() < SCAN_EVERY) {
+            return false;
+        }
+        self.scanned = Some(Instant::now());
+        (self.lang, self.wanted) = (lang, wanted.to_string());
+        let typed = if wanted.is_empty() { None } else { game_root(Path::new(wanted)) };
+        let places = Places {
+            // le jeu ne se déplace pas pendant qu'on lit : pas de nouvelle recherche tant qu'il est là
+            game: typed.or_else(|| self.places.game.clone().filter(|_| !asked).and_then(|g| game_root(&g))).or_else(find_game),
+            folders: docs().iter().flat_map(|d| mods_folders(d)).map(|d| scan_folder(&d)).collect(),
+        };
+        let old = std::mem::replace(&mut self.places, places);
+        let find = |p: &Places, order: &[usize], name: &str| order.iter().filter_map(|i| p.folders.get(*i)).chain(&p.folders).find_map(|f| f.get(name)).cloned();
+        let changed = asked || old.game != self.places.game || self.used.iter().any(|m| find(&old, &self.order, m) != find(&self.places, &self.order, m));
+        if changed {
+            self.sheets.clear();
+            self.used.clear();
+        }
+        changed
+    }
+
+    pub fn game(&self) -> Option<&Path> {
+        self.places.game.as_deref()
+    }
+
+    /// Un dossier du jeu est saisi, mais le jeu n'y est pas.
+    pub fn wrong_folder(&self) -> bool {
+        !self.wanted.is_empty() && game_root(Path::new(&self.wanted)).is_none()
+    }
+
+    /// Avant de lire les fiches d'une sauvegarde : `mods` = les mods qu'elle déclare. Le dossier qui en a le plus passe devant, pour
+    /// ne pas prendre la version d'un mod destinée à une autre carte.
+    pub fn begin<'a>(&mut self, mods: impl Iterator<Item = &'a str>) {
+        let mods: Vec<String> = mods.map(str::to_lowercase).collect();
+        let score = |i: &usize| mods.iter().filter(|m| self.places.folders[*i].contains_key(*m)).count();
+        let mut order: Vec<usize> = (0..self.places.folders.len()).collect();
+        order.sort_by_key(|i| std::cmp::Reverse(score(i)));
+        if order != self.order {
+            self.order = order;
+            self.sheets.clear();
+        }
+    }
+
+    /// Les fiches sont lues : ferme les zips (le jeu et le joueur doivent pouvoir les remplacer).
+    pub fn end(&mut self) {
+        self.open.clear();
+    }
+
+    /// La fiche désignée par la sauvegarde.
+    pub fn sheet(&mut self, file: &str) -> Result<Arc<Sheet>, Missing> {
+        let key = file.to_lowercase();
+        if let Some(known) = self.sheets.get(&key) {
+            return known.clone();
+        }
+        let sheet = self.load(file, None, None, 0).map(|(root, name)| Arc::new(self.extract(&root, name.as_deref())));
+        self.sheets.insert(key, sheet.clone());
+        sheet
+    }
+
+    fn open(&mut self, name: &str) -> Option<&mut OpenMod> {
+        let key = name.to_lowercase();
+        let Catalog { open, places, order, .. } = self;
+        let opened = open.entry(key.clone()).or_insert_with(|| {
+            let file = order.iter().filter_map(|i| places.folders.get(*i)).find_map(|f| f.get(&key))?;
+            Some(OpenMod { store: Store::open(file)?, words: None })
+        });
+        opened.as_mut()
+    }
+
+    fn has_mod(&self, name: &str) -> bool {
+        self.places.folders.iter().any(|f| f.contains_key(&name.to_lowercase()))
+    }
+
+    fn read(&mut self, loc: &Loc) -> Result<String, Missing> {
+        match loc {
+            Loc::Dlc => Err(Missing::Dlc),
+            Loc::Game(parts) => {
+                let root = self.places.game.as_ref().ok_or(Missing::NoGame)?;
+                let file = walk(root, parts).and_then(|p| std::fs::File::open(p).ok()).ok_or(Missing::Unreadable)?;
+                read_bounded(file, "").map_err(|_| Missing::Unreadable)
+            }
+            Loc::Mod(name, _) if name.to_lowercase().starts_with("pdlc_") => Err(Missing::Dlc),
+            Loc::Mod(name, _) if !self.has_mod(name) => Err(Missing::NoMod),
+            Loc::Mod(name, parts) => self.open(name).and_then(|m| m.store.read(parts)).ok_or(Missing::Unreadable),
+        }
+    }
+
+    /// L'arbre d'une fiche, parents appliqués, et le mod d'où elle vient. `folder` : dossier de la fiche qui la cite.
+    fn load(&mut self, file: &str, base: Option<&str>, folder: Option<&[String]>, depth: usize) -> Result<(El, Option<String>), Missing> {
+        let mut loc = locate(file, base).ok_or(Missing::Unreadable)?;
+        if let Loc::Mod(name, _) = &loc {
+            self.used.insert(name.to_lowercase());
+        }
+        let mut text = self.read(&loc);
+        if let (Err(Missing::Unreadable), Loc::Mod(name, below), Some(folder)) = (&text, &loc, folder) {
+            // un chemin sans préfixe part de la racine du mod ; à défaut, du dossier de la fiche
+            let near = Loc::Mod(name.clone(), folder.iter().chain(below).cloned().collect());
+            let found = self.read(&near);
+            if found.is_ok() {
+                (text, loc) = (found, near);
+            }
+        }
+        let text = text?;
+        let doc = document(&text).ok_or(Missing::Unreadable)?;
+        let root = El::copy(doc.root_element(), 0).filter(|r| r.name == "vehicle").ok_or(Missing::Unreadable)?;
+        let (name, parts) = match loc {
+            Loc::Mod(name, parts) => (Some(name), parts),
+            Loc::Game(parts) => (None, parts),
+            Loc::Dlc => return Err(Missing::Dlc),
+        };
+        let Some(parent) = root.at(&["parentFile"]) else { return Ok((root, name)) };
+        if depth >= MAX_PARENTS {
+            return Err(Missing::Unreadable);
+        }
+        let from = parent.attr("xmlFilename").ok_or(Missing::Unreadable)?;
+        let (mut merged, _) = self.load(from, name.as_deref(), Some(&parts[..parts.len() - 1]), depth + 1)?;
+        let mut budget = MAX_CREATED;
+        for change in parent.at(&["attributes"]).into_iter().flat_map(|a| &a.children) {
+            match (change.name.as_str(), change.attr("path"), change.attr("value")) {
+                ("set", Some(path), Some(value)) => merged.set(path, value, &mut budget),
+                ("remove", Some(path), _) => merged.remove(path),
+                ("clearList", Some(path), _) => merged.clear_list(path, change.attr("keepIndex").and_then(|k| k.parse().ok())),
+                _ => {}
+            }
+        }
+        Ok((merged, name))
+    }
+
+    /// Le texte d'une clé `$l10n_…` : du mod, sinon du jeu ; ses propres textes sont dans une archive illisible, d'où `game_text`.
+    fn translate(&mut self, key: &str, name: Option<&str>) -> Option<String> {
+        let lang = self.lang;
+        let own = name.and_then(|n| self.open(n)).and_then(|m| {
+            let OpenMod { store, words } = m;
+            words.get_or_insert_with(|| read_words(store, lang)).texts.get(key).cloned()
+        });
+        own.or_else(|| game_text(lang, key).map(str::to_string))
+    }
+
+    /// Un texte de fiche, où `%s` est remplacé par les paramètres (« a|$l10n_b »).
+    fn text(&mut self, raw: &str, params: &str, name: Option<&str>) -> String {
+        let mut one = |raw: &str| match raw.trim().strip_prefix("$l10n_") {
+            Some(key) => self.translate(key, name).unwrap_or_else(|| readable(key)),
+            None => raw.trim().to_string(),
+        };
+        let mut out = one(raw);
+        for p in params.split('|').filter(|p| !p.is_empty()).take(8) {
+            out = out.replacen("%s", &one(p), 1);
+        }
+        clean(&out)
+    }
+
+    fn brand(&mut self, code: &str, name: Option<&str>) -> String {
+        let code = code.trim().to_uppercase();
+        if code.is_empty() || code == "NONE" {
+            return String::new();
+        }
+        let lang = self.lang;
+        let own = name.and_then(|n| self.open(n)).and_then(|m| {
+            let OpenMod { store, words } = m;
+            words.get_or_insert_with(|| read_words(store, lang)).brands.get(&code).cloned()
+        });
+        // un mod recopie parfois le code en guise de titre
+        own.filter(|title| *title != code || known_brand(&code).is_none()).unwrap_or_else(|| brand_title(&code))
+    }
+
+    fn extract(&mut self, root: &El, name: Option<&str>) -> Sheet {
+        let store = root.at(&["storeData"]);
+        let value = |key: &str| store.and_then(|s| s.at(&[key])).map(|e| e.text.as_str()).unwrap_or("");
+        let title = store.and_then(|s| s.at(&["name"]));
+        let raw = title.map(|t| {
+            // <name>Texte</name>, ou un élément par langue
+            let by_lang = languages(self.lang).iter().find_map(|l| t.at(&[l])).or(t.children.first());
+            if t.text.is_empty() { by_lang.map(|e| e.text.as_str()).unwrap_or("") } else { t.text.as_str() }
+        });
+        let mut found: Vec<(&str, &El)> = Vec::new();
+        root.each(&mut |el| found.extend(el.name.strip_suffix("Configuration").filter(|n| !n.is_empty()).map(|n| (n, el))));
+        let mut items: HashMap<String, Vec<Item>> = HashMap::new();
+        for (config, el) in &found {
+            let params = el.attr("params").unwrap_or("");
+            // le nom d'une variante sert au véhicule : une clé que rien ne traduit ne vaut pas un nom
+            let own = el.attr("name").filter(|n| !n.starts_with('$')).map(|n| self.text(n, params, name)).unwrap_or_default();
+            let item = Item {
+                save_id: el.attr("saveId").map(str::to_string),
+                name: own,
+                vehicle_name: el.attr("vehicleName").map(|n| self.text(n, params, name)).unwrap_or_default(),
+                vehicle_brand: el.attr("vehicleBrand").map(|b| self.brand(b, name)).unwrap_or_default(),
+            };
+            items.entry(config.to_string()).or_default().push(item);
+        }
+        let variants = |config: &str| found.iter().filter(|(c, _)| *c == config).map(|(_, el)| *el).collect::<Vec<_>>();
+        let motors = variants("motor");
+        let units = variants("fillUnit").iter().map(|u| u.at(&["fillUnits"]).into_iter().flat_map(|f| f.all("fillUnit")).map(|f| f.number("capacity")).collect()).collect();
+        Sheet {
+            name: self.text(raw.unwrap_or(""), title.and_then(|t| t.attr("params")).unwrap_or(""), name),
+            brand: self.brand(value("brand"), name),
+            category: value("category").split_whitespace().next().unwrap_or("").to_uppercase(),
+            price: number(value("price")),
+            lifetime: number(value("lifetime")).filter(|l| *l > 0.0).unwrap_or(600.0),
+            has_power: store.is_some_and(|s| s.at(&["specs", "power"]).is_some()),
+            motorized: root.at(&["motorized"]).is_some(),
+            motors: motors.iter().map(|m| motor(m, motors[0])).collect(),
+            items,
+            units,
+        }
+    }
+}
+
+/// Régime, couple et puissance maximaux d'une variante ; ce qu'elle ne dit pas vient de la première.
+fn motor(own: &El, first: &El) -> Motor {
+    let value = |name: &str| [own, first].into_iter().flat_map(|e| e.all("motor")).find_map(|m| m.number(name));
+    let max_rpm = value("maxRpm");
+    let curve = [own, first].into_iter().map(|e| e.all("motor").flat_map(|m| m.all("torque")).collect::<Vec<_>>()).find(|c| !c.is_empty()).unwrap_or_default();
+    let scale = value("torqueScale").unwrap_or(1.0);
+    // 1 800 tr/min : la valeur du jeu quand la fiche n'en donne pas
+    let top = max_rpm.unwrap_or(1800.0);
+    let points: Option<Vec<(f64, f64)>> = curve.iter().map(|t| Some((t.number("rpm").or_else(|| Some(t.number("normRpm")? * top))?, t.number("torque")? * scale))).collect();
+    let points = points.unwrap_or_default();
+    let power = |rpm: f64, torque: f64| torque * rpm * std::f64::consts::PI / 30.0;
+    // entre deux points de la courbe le couple est interpolé : la puissance peut y être plus haute qu'aux points
+    let between = points.windows(2).flat_map(|w| (0..=20).map(|i| i as f64 / 20.0).map(|k| power(w[0].0 + (w[1].0 - w[0].0) * k, w[0].1 + (w[1].1 - w[0].1) * k)));
+    let highest = |values: &mut dyn Iterator<Item = f64>| values.filter(|v| v.is_finite()).reduce(f64::max).filter(|v| *v > 0.0);
+    Motor {
+        max_rpm: (!curve.is_empty() || max_rpm.is_some()).then_some(top),
+        power_kw: highest(&mut points.iter().map(|(r, t)| power(*r, *t)).chain(between)),
+        torque_nm: highest(&mut points.iter().map(|(_, t)| t * 1000.0)),
+    }
+}
+
+/// Une clé du jeu dont on n'a pas le texte, rendue lisible : « shopItem_frontloaderLogFork » -> « Frontloader log fork ».
+fn readable(key: &str) -> String {
+    let key = key.split_once('_').map_or(key, |(_, rest)| rest);
+    let mut out = String::new();
+    for c in key.chars() {
+        if c == '_' || (c.is_uppercase() && !out.is_empty()) {
+            out.push(' ');
+        }
+        if c != '_' {
+            out.extend(if out.is_empty() { c.to_uppercase().collect::<Vec<_>>() } else { c.to_lowercase().collect() });
+        }
+    }
+    out
+}
+
+/// Textes du jeu utilisés dans les noms de véhicules. Les siens sont dans une archive illisible : ce sont nos traductions, et le jeu
+/// peut dire autrement.
+const GAME_TEXTS: &[(&str, &str)] = &[
+    ("shopItem_frontloaderBaleFork", "vehicles.game.bale_fork"),
+    ("shopItem_telehandlerBaleFork", "vehicles.game.bale_fork"),
+    ("shopItem_skidSteerBaleFork", "vehicles.game.bale_fork"),
+    ("shopItem_frontloaderRoundBaleFork", "vehicles.game.round_bale_fork"),
+    ("shopItem_frontloaderBaleGrab", "vehicles.game.bale_grab"),
+    ("shopItem_telehandlerBaleGrab", "vehicles.game.bale_grab"),
+    ("shopItem_frontloaderLogFork", "vehicles.game.log_fork"),
+    ("shopItem_telehandlerLogFork", "vehicles.game.log_fork"),
+    ("shopItem_wheelLoaderLogFork", "vehicles.game.log_fork"),
+    ("shopItem_skidSteerLogFork", "vehicles.game.log_fork"),
+    ("shopItem_frontloaderManureFork", "vehicles.game.manure_fork"),
+    ("shopItem_telehandlerManureFork", "vehicles.game.manure_fork"),
+    ("shopItem_skidSteerManureFork", "vehicles.game.manure_fork"),
+    ("shopItem_frontloaderManureGrabFork", "vehicles.game.manure_grab"),
+    ("shopItem_frontloaderPalletFork", "vehicles.game.pallet_fork"),
+    ("shopItem_telehandlerFork", "vehicles.game.pallet_fork"),
+    ("shopItem_wheelLoaderFork", "vehicles.game.pallet_fork"),
+    ("shopItem_wheelLoaderSilageFork", "vehicles.game.silage_fork"),
+    ("shopItem_frontloaderSilageCutter", "vehicles.game.silage_cutter"),
+    ("shopItem_frontloaderShovel", "vehicles.game.bucket"),
+    ("shopItem_telehandlerShovel", "vehicles.game.bucket"),
+    ("shopItem_wheelLoaderHighDumpBucket", "vehicles.game.high_dump_bucket"),
+    ("shopItem_skidSteerHighDumpBucket", "vehicles.game.high_dump_bucket"),
+    ("storeItem_wheelLoaderHighTipBucket", "vehicles.game.high_tip_bucket"),
+    ("storeItem_wheelLoaderRockBucket", "vehicles.game.rock_bucket"),
+    ("storeItem_wheelLoaderGeneralPurposeBucket", "vehicles.game.general_bucket"),
+    ("storeItem_wheelLoaderUnloadingGrapple", "vehicles.game.unloading_grapple"),
+    ("storeItem_bagLifter", "vehicles.game.bag_lifter"),
+    ("shopItem_skidSteerStumpCutter", "vehicles.game.stump_cutter"),
+    ("shopItem_comfortSupportWheel", "vehicles.game.support_wheel"),
+    ("shopItem_flieglSemitrailer", "vehicles.game.semitrailer"),
+    ("shopItem_timberTrailer", "vehicles.game.timber_trailer"),
+    ("storeItem_headerTrailer", "vehicles.game.header_trailer"),
+    ("storeItem_header", "vehicles.game.header"),
+    ("storeItem_train", "vehicles.game.train"),
+    ("shopItem_seriesX", "vehicles.game.series"),
+    ("shopItem_seriesXUpper", "vehicles.game.series"),
+    ("shopItem_seriesXAdd", "vehicles.game.series_add"),
+    ("configuration_rigid", "vehicles.game.rigid"),
+    ("configuration_foldable", "vehicles.game.foldable"),
+    ("configuration_inputAttacherFrontLoader", "vehicles.game.front_loader"),
+    ("configuration_inputAttacherTeleLoaders", "vehicles.game.telehandler"),
+    ("configuration_inputAttacherWheelLoader", "vehicles.game.wheel_loader"),
+];
+
+fn game_text(lang: Lang, key: &str) -> Option<&'static str> {
+    GAME_TEXTS.iter().find(|(k, _)| *k == key).map(|(_, text)| tr(lang, text))
+}
+
+/// Marques dont le titre n'est pas simplement le code avec une majuscule. La liste du jeu est dans la même archive illisible.
+const BRANDS: &[(&str, &str)] = &[
+    ("ABI", "ABI"),
+    ("AGCO", "AGCO"),
+    ("AGIBATCO", "AGI Batco"),
+    ("AGISTORM", "AGI Storm"),
+    ("AGIWESTFIELD", "AGI Westfield"),
+    ("AGROMASZ", "Agro-Masz"),
+    ("AMAZONE", "AMAZONE"),
+    ("AMITYTECH", "Amity Technology"),
+    ("ANDERSONGROUP", "Anderson Group"),
+    ("ANTONIOCARRARO", "Antonio Carraro"),
+    ("BRESSELUNDLADE", "Bressel und Lade"),
+    ("CASEIH", "Case IH"),
+    ("CLAAS", "CLAAS"),
+    ("CONVEYALL", "Convey-All"),
+    ("DEUTZFAHR", "Deutz-Fahr"),
+    ("EINBOECK", "Einböck"),
+    ("ELMERSMFG", "Elmer's MFG"),
+    ("ERO", "ERO"),
+    ("GOEWEIL", "Göweil"),
+    ("GREATPLAINS", "Great Plains"),
+    ("GREGOIRE", "Grégoire"),
+    ("HORSCH", "HORSCH"),
+    ("INTERNATIONAL", "INTERNATIONAL"),
+    ("JCB", "JCB"),
+    ("JENZ", "JENZ"),
+    ("JMMANUFACTURING", "J&M Manufacturing"),
+    ("JOHNDEERE", "John Deere"),
+    ("JOSKIN", "JOSKIN"),
+    ("KAERCHER", "Kärcher"),
+    ("KEMPER", "KEMPER"),
+    ("KOCKERLING", "Köckerling"),
+    ("KROEGER", "Kröger"),
+    ("KRONE", "KRONE"),
+    ("KRONETRAILER", "KRONE"),
+    ("KUHN", "KUHN"),
+    ("LEMKEN", "LEMKEN"),
+    ("LODEKING", "Lode King"),
+    ("MACDON", "MacDon"),
+    ("MAN", "MAN"),
+    ("MASSEYFERGUSON", "Massey Ferguson"),
+    ("MCCORMACK", "McCormack"),
+    ("MCCORMICK", "McCormick"),
+    ("MCCULLOCH", "McCulloch"),
+    ("MERCEDESBENZ", "Mercedes-Benz"),
+    ("NEWHOLLAND", "New Holland"),
+    ("OXBO", "OXBO"),
+    ("PITTSTRAILERS", "Pitts Trailers"),
+    ("POETTINGER", "PÖTTINGER"),
+    ("RANIPLAST", "Rani Plast"),
+    ("ROPA", "ROPA"),
+    ("SAME", "SAME"),
+    ("SAMSONAGRO", "Samson Agro"),
+    ("SCHAEFFER", "Schäffer"),
+    ("SCHWARZMUELLER", "Schwarzmüller"),
+    ("SEPPKNUSEL", "Sepp Knüsel"),
+    ("SIP", "SIP"),
+    ("SKODA", "Škoda"),
+    ("STEMA", "STEMA"),
+    ("STIHL", "STIHL"),
+    ("SUMMERSMFG", "Summers Mfg"),
+    ("THUNDERCREEK", "Thunder Creek"),
+    ("TMCCANCELA", "TMC Cancela"),
+    ("TT", "TT"),
+    ("UNIA", "UNIA"),
+    ("VAEDERSTAD", "Väderstad"),
+];
+
+fn known_brand(code: &str) -> Option<&'static str> {
+    BRANDS.iter().find(|(c, _)| *c == code).map(|(_, title)| *title)
+}
+
+fn brand_title(code: &str) -> String {
+    if let Some(title) = known_brand(code) {
+        return title.to_string();
+    }
+    let word = |w: &str| {
+        let mut c = w.chars();
+        c.next().map(|first| first.to_string() + &c.as_str().to_lowercase()).unwrap_or_default()
+    };
+    code.split('_').map(word).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+#[path = "catalog_test.rs"]
+pub mod tests;

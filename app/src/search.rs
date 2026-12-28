@@ -94,8 +94,9 @@ pub fn hits(snap: &Snapshot, lang: Lang, pages: &[(&'static str, &str)], query: 
         );
     }
     for v in list(snap.data("vehicles")) {
-        let name = if s(v, "fullName").is_empty() { s(v, "name") } else { s(v, "fullName") };
-        push("machines", s(v, "id").to_string(), name.to_string(), crate::pages::vehicles::category_label(lang, s(v, "category")), 3);
+        let title = crate::pages::vehicles::title(lang, v);
+        let name = if title.is_empty() { s(v, "name").to_string() } else { title };
+        push("machines", s(v, "id").to_string(), name, crate::pages::vehicles::category_label(lang, s(v, "category")), 3);
     }
     for v in list(snap.data("husbandries")) {
         push("animals", s(v, "id").to_string(), s(v, "name").to_string(), s(v, "animalType").to_string(), 3);
@@ -161,7 +162,7 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
                 }
                 ui.add_space(6.0);
                 if snap.save.is_some() {
-                    // seuls les écrans se trouvent : ne pas laisser croire que le champ ou la machine n'existe pas
+                    // seuls les machines et les écrans se trouvent : ne pas laisser croire que le champ n'existe pas
                     ui.label(muted(tr(lang, "source.search_note")));
                 } else if st.query.trim().is_empty() {
                     ui.label(muted(tr(lang, "search.help")));

@@ -452,7 +452,8 @@ mod tests {
         use crate::pages::{farm, finances};
         let dir = out_dir();
         let mut sets = vec![("invented", crate::save::tests::invented_snapshot(None)), ("bank_unread", crate::save::tests::invented_snapshot(Some(false)))];
-        sets.extend(crate::save::tests::real_snapshot().map(|s| ("real", s)));
+        sets.push(("fleet", crate::save::tests::invented_fleet("render_farm", Lang::Fr, true, "0.9.2.8")));
+        sets.extend(crate::save::tests::real_snapshot(Lang::Fr, true, true).map(|s| ("real", s)));
         for (name, snap) in &sets {
             let mut hist = crate::history::HistoryView::default();
             if *name == "real" {
@@ -463,6 +464,65 @@ mod tests {
                 let mut st = finances::FinancesState { cumulative: true, pick: None };
                 window_frame((size.0, size.1.max(1000.0)), lang, crate::Page::Finances, snap, |ui| finances::show(ui, snap, lang, &hist, &mut st)).save(&dir.join(format!("save_finances_{name}_{tag}.png")));
             }
+        }
+    }
+
+    fn vehicles_frame(size: (f32, f32), lang: Lang, snap: &Snapshot, selected: &str) -> Frame {
+        use crate::pages::vehicles;
+        let mut st = vehicles::VehiclesState { selected: Some(selected.into()), reveal: true, ..Default::default() };
+        let hist = crate::history::HistoryView::default();
+        window_frame(size, lang, crate::Page::Vehicles, snap, |ui| vehicles::show(ui, snap, lang, &hist, &mut st))
+    }
+
+    /// Véhicules d'une petite flotte inventée : chaque sorte de fiche, avec et sans le jeu, dans les trois langues.
+    #[test]
+    fn render_save_vehicles_invented() {
+        let dir = out_dir();
+        for lang in Lang::ALL {
+            let full = crate::save::tests::invented_fleet(&format!("render_full_{lang:?}"), lang, true, "0.9.2.8");
+            for id in ["tracteur", "dlc", "absent", "connue"] {
+                vehicles_frame((900.0, 600.0), lang, &full, id).save(&dir.join(format!("save_vehicles_invented_{id}_{lang:?}.png")));
+            }
+            let bare = crate::save::tests::invented_fleet(&format!("render_bare_{lang:?}"), lang, false, "0.12.2.2");
+            for id in ["tracteur", "connue"] {
+                vehicles_frame((900.0, 600.0), lang, &bare, id).save(&dir.join(format!("save_vehicles_nogame_{id}_{lang:?}.png")));
+            }
+        }
+        // vehicles.xml absent
+        let none = crate::save::tests::invented_snapshot(None);
+        vehicles_frame((900.0, 600.0), Lang::Fr, &none, "").save(&dir.join("save_vehicles_unread_Fr.png"));
+    }
+
+    /// La vraie flotte, si `ALMANACH_SAVE_TEST` la désigne : complète, sans les mods, sans le jeu.
+    #[test]
+    fn render_save_vehicles_real() {
+        let dir = out_dir();
+        for (name, game, mods) in [("full", true, true), ("nomods", true, false), ("nogame", false, false)] {
+            for lang in Lang::ALL {
+                let Some(snap) = crate::save::tests::real_snapshot(lang, game, mods) else { return };
+                let of = |category: &str| crate::data::list(snap.data("vehicles")).iter().find(|v| crate::data::s(v, "category") == category || crate::data::s(v, "sheet") == category);
+                let first = of(if game { "TRACTORSS" } else { "no_game" }).map(|v| crate::data::s(v, "id").to_string()).unwrap_or_default();
+                vehicles_frame((900.0, 600.0), lang, &snap, &first).save(&dir.join(format!("save_vehicles_real_{name}_small_{lang:?}.png")));
+                vehicles_frame((1280.0, 800.0), lang, &snap, &first).save(&dir.join(format!("save_vehicles_real_{name}_{lang:?}.png")));
+            }
+        }
+    }
+
+    /// La recherche d'après une sauvegarde trouve les machines, même sans fiche.
+    #[test]
+    fn render_save_search() {
+        let dir = out_dir();
+        let pages: Vec<(&'static str, &str)> = vec![("nav.finances", "Finances")];
+        let snap = crate::save::tests::invented_fleet("render_search", Lang::Fr, true, "0.9.2.8");
+        let found = |q: &str| crate::search::hits(&snap, Lang::Fr, &pages, q, 10).iter().map(|h| h.id.clone()).collect::<Vec<_>>();
+        assert_eq!((found("m1240"), found("acme")), (vec!["dlc".to_string()], vec!["remorque".to_string()]));
+        for lang in Lang::ALL {
+            let mut st = crate::search::SearchState { open: true, query: "1".into(), sel: 0 };
+            render((900.0, 600.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg)).show(ui, |_| {});
+                let _ = crate::search::show(ui.ctx(), &mut st, &snap, lang, &pages);
+            })
+            .save(&dir.join(format!("save_search_{lang:?}.png")));
         }
     }
 
@@ -477,10 +537,12 @@ mod tests {
         for (name, snap) in &save_views() {
             let mut save = crate::save::SaveView::clone(snap.save.as_ref().unwrap());
             save.found = vec![found(1, "Ma partie"), found(4, "Une partie dont le nom est vraiment beaucoup trop long pour la colonne")];
+            save.game = (*name == "ready").then(|| "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Farming Simulator 25".into());
+            save.wrong_game = *name == "kept";
             for lang in Lang::ALL {
-                window_frame((900.0, 600.0), lang, crate::Page::Vehicles, snap, |ui| {
+                window_frame((900.0, 600.0), lang, crate::Page::Animals, snap, |ui| {
                     if save.status() == crate::save::Status::Ready {
-                        source::not_read(ui, lang, crate::page_name(lang, crate::Page::Vehicles));
+                        source::not_read(ui, lang, crate::page_name(lang, crate::Page::Animals));
                     } else {
                         assert!(source::waiting(ui, lang, &save).is_none());
                     }
@@ -488,8 +550,9 @@ mod tests {
                 .save(&dir.join(format!("save_state_{name}_{lang:?}.png")));
                 let mut settings = Settings { source: Source::Save, save_path: "/jeu/savegame1".into(), lang, ..Default::default() };
                 let mut edit = settings.save_path.clone();
-                window_frame((900.0, 860.0), lang, crate::Page::Settings, snap, |ui| {
-                    assert!(!source::settings_card(ui, lang, &mut settings, &mut edit, Some(&save)));
+                let mut game_edit = String::new();
+                window_frame((900.0, 1060.0), lang, crate::Page::Settings, snap, |ui| {
+                    assert!(!source::settings_card(ui, lang, &mut settings, &mut edit, &mut game_edit, Some(&save)));
                     ui.add_space(16.0);
                     source::diagnostic(ui, snap, lang, &save, "1.0.0");
                 })
@@ -512,7 +575,7 @@ mod tests {
         }
         let mut settings = Settings::default();
         window_frame((900.0, 600.0), Lang::Fr, crate::Page::Settings,&Snapshot::default(), |ui| {
-            source::settings_card(ui, Lang::Fr, &mut settings, &mut String::new(), None);
+            source::settings_card(ui, Lang::Fr, &mut settings, &mut String::new(), &mut String::new(), None);
         })
         .save(&dir.join("save_settings_mod.png"));
     }
@@ -943,6 +1006,8 @@ mod tests {
             }
         }
         sets.push(("sauvegarde", Arc::new(RwLock::new(crate::save::tests::invented_snapshot(Some(true))))));
+        sets.push(("sauvegarde, flotte", Arc::new(RwLock::new(crate::save::tests::invented_fleet("smoke_full", Lang::Fr, true, "0.9.2.8")))));
+        sets.push(("sauvegarde, sans jeu", Arc::new(RwLock::new(crate::save::tests::invented_fleet("smoke_bare", Lang::Fr, false, "0.12.2.2")))));
         let settings = Settings::default();
         // des courbes à dessiner (argent, stock, prix) : sans points, le graphique s'arrête avant ses calculs
         let pts: Vec<(f64, f64)> = (0..48).map(|h| (4000.0 + h as f64, h as f64)).collect();
@@ -951,8 +1016,11 @@ mod tests {
             hist.stock.insert(fill.into(), pts.clone());
             hist.prices.insert(fill.into(), pts.clone());
         }
-        let mut runs = 0;
-        for (label, snap) in &sets {
+        // un fil par jeu de données : ils ne partagent rien
+        let hist = &hist;
+        let settings = &settings;
+        let run = |snap: &Shared| {
+            let mut runs = 0;
             let g = snap.read().unwrap();
             for lang in Lang::ALL {
                 // les deux dernières : bornes du zoom clavier (fenêtre minimale à ×2, écran 4K à ×0,5)
@@ -996,10 +1064,14 @@ mod tests {
                         });
                     });
                     runs += 1;
-                    let _ = label;
                 }
             }
-        }
+            runs
+        };
+        let runs: i32 = std::thread::scope(|scope| {
+            let jobs: Vec<_> = sets.iter().map(|(label, snap)| (label, scope.spawn(|| run(snap)))).collect();
+            jobs.into_iter().map(|(label, job)| job.join().unwrap_or_else(|_| panic!("panique : {label}"))).sum()
+        });
         println!("{runs} combinaisons sans panique");
     }
 }

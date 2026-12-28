@@ -249,6 +249,8 @@ pub struct Settings {
     pub save_path: String,
     /// Ferme du joueur dans les sauvegardes qui en ont plusieurs : identité de la partie (`save::Info::id`) -> numéro de ferme.
     pub save_farms: BTreeMap<String, i64>,
+    /// Dossier d'installation du jeu, pour les fiches des véhicules (source « sauvegarde ») ; vide = cherché.
+    pub game_dir: String,
     pub rules: Rules,
     /// Notifications Windows pour les nouvelles alertes
     pub notify: bool,
@@ -263,7 +265,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), source: Source::Mod, save_path: String::new(), save_farms: BTreeMap::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default(), check_updates: true, window: None }
+        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), source: Source::Mod, save_path: String::new(), save_farms: BTreeMap::new(), game_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default(), check_updates: true, window: None }
     }
 }
 

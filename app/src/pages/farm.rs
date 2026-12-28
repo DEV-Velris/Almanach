@@ -224,6 +224,57 @@ fn saved_kpis(snap: &Snapshot, lang: Lang) -> [(&'static str, String, String); 4
     ]
 }
 
+/// « À surveiller » d'après une sauvegarde : les machines seulement. Rend le véhicule cliqué.
+fn saved_watch(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) -> Option<String> {
+    use super::vehicles::{fuel_low, needs_repair, title};
+    const SHOWN: usize = 5;
+    let mut clicked = None;
+    let all = list(snap.data("vehicles"));
+    let repair = all.iter().filter(|v| needs_repair(v)).map(|v| (v, "vehicles.filter.repair"));
+    let fuel = all.iter().filter(|v| fuel_low(v)).map(|v| (v, "vehicles.filter.fuel_low"));
+    let rows: Vec<_> = repair.chain(fuel).collect();
+    let mut heading = "";
+    for (v, reason) in rows.iter().take(SHOWN) {
+        // la raison en titre de groupe : le nom garde toute la largeur
+        if heading != *reason {
+            heading = reason;
+            ui.label(RichText::new(tr(lang, reason)).size(11.0).strong().color(pal().orange));
+        }
+        let widths = col_widths(ui.available_width(), &[1.0]);
+        let resp = table_row(ui, &widths, 28.0, false, |_, ui| cell_text(ui, RichText::new(title(lang, v)).size(12.5)));
+        if resp.clicked() {
+            clicked = Some(s(v, "id").to_string());
+        }
+    }
+    if rows.len() > SHOWN {
+        ui.label(muted(trf(lang, "source.watch_more", &[("n", &(rows.len() - SHOWN))])));
+    }
+    if rows.is_empty() {
+        ui.add(egui::Label::new(muted(tr(lang, "source.watch_none"))).wrap());
+    }
+    ui.add_space(4.0);
+    ui.add(egui::Label::new(muted(tr(lang, "source.watch_rest"))).wrap());
+    clicked
+}
+
+/// La carte des machines d'après une sauvegarde, qui ne dit pas lesquelles étaient en marche.
+fn saved_machines(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
+    use super::vehicles::{count, has_sheets, Filter};
+    ui.label(RichText::new(trf(lang, "vehicles.footer.count", &[("n", &count(snap, Filter::All))])).size(12.5));
+    for (filter, key) in [(Filter::Repair, "vehicles.filter.repair"), (Filter::FuelLow, "vehicles.filter.fuel_low"), (Filter::Wash, "vehicles.filter.wash"), (Filter::Repaint, "vehicles.filter.repaint")] {
+        // la taille des réservoirs vient des fiches
+        if filter == Filter::FuelLow && !has_sheets(snap) {
+            continue;
+        }
+        ui.horizontal(|ui| {
+            ui.label(muted(tr(lang, key)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(count(snap, filter).to_string()).size(12.0).strong()));
+        });
+    }
+    ui.add_space(4.0);
+    ui.add(egui::Label::new(muted(tr(lang, "source.machines_note"))).wrap());
+}
+
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hist: &HistoryView, money_start: Option<f64>) -> Option<String> {
     let mut open_vehicle: Option<String> = None;
     let farm = snap.data("farm");
@@ -341,10 +392,20 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             if saved {
-                // rien n'est lu ici pour l'instant : le dire, plutôt que « rien à signaler »
-                ui.label(RichText::new(tr(lang, ["watch.title", "contracts.title", "machines.title"][i])).strong());
+                ui.label(RichText::new(tr(lang, ["watch.title", "contracts.title", "source.machines"][i])).strong());
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(muted(tr(lang, "source.not_read"))).wrap());
+                let no_vehicles = snap.save.as_ref().is_some_and(|save| save.no_vehicles);
+                match i {
+                    0 | 2 if no_vehicles => {
+                        ui.add(egui::Label::new(muted(tr(lang, "source.no_vehicles"))).wrap());
+                    }
+                    0 => open_vehicle = saved_watch(ui, snap, lang).or(open_vehicle.take()),
+                    2 => saved_machines(ui, snap, lang),
+                    // rien n'est lu ici pour l'instant : le dire, plutôt que « aucun contrat »
+                    _ => {
+                        ui.add(egui::Label::new(muted(tr(lang, "source.not_read"))).wrap());
+                    }
+                }
                 return;
             }
             ui.set_min_height(230.0);

@@ -1,7 +1,7 @@
 //! Écran « Véhicules » : liste triable, filtres, fiche de la machine (réservoirs, moteur, état, valeur).
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -151,9 +151,64 @@ pub fn state(v: &Value) -> St {
     }
 }
 
-/// Part (0..1) du réservoir de diesel, None si la machine n'en a pas.
+fn diesel(v: &Value) -> Option<&Value> {
+    arr(v, "fuels").iter().find(|fu| s(fu, "type") == "DIESEL")
+}
+
+/// Part (0..1) du réservoir de diesel, None si la machine n'en a pas ou si sa capacité est inconnue (sauvegarde sans la fiche).
 pub fn diesel_frac(v: &Value) -> Option<f64> {
-    arr(v, "fuels").iter().find(|fu| s(fu, "type") == "DIESEL").map(|fu| f(fu, "level") / f(fu, "capacity").max(1.0))
+    diesel(v).and_then(|fu| Some(f(fu, "level") / known(fu, "capacity")?.max(1.0)))
+}
+
+pub fn fuel_low(v: &Value) -> bool {
+    diesel_frac(v).map(|x| x * 100.0 < FUEL_LOW).unwrap_or(false)
+}
+
+/// Nom affiché. Depuis une sauvegarde, une machine dont la fiche manque porte le nom de son fichier et la raison.
+pub fn title(lang: Lang, v: &Value) -> String {
+    let key = match s(v, "sheet") {
+        "" => return s(v, "fullName").to_string(),
+        "dlc" => "source.vehicle_dlc",
+        "no_mod" => "source.vehicle_no_mod",
+        _ => "source.vehicle_no_sheet",
+    };
+    trf(lang, key, &[("file", &s(v, "file"))])
+}
+
+/// Au moins une machine a sa fiche.
+pub fn has_sheets(snap: &Snapshot) -> bool {
+    list(snap.data("vehicles")).iter().any(|v| s(v, "sheet").is_empty())
+}
+
+/// Combien de véhicules pour ce filtre (écran Ferme, d'après une sauvegarde).
+pub fn count(snap: &Snapshot, filter: Filter) -> usize {
+    list(snap.data("vehicles")).iter().filter(|v| matches(v, filter)).count()
+}
+
+/// Ce que la sauvegarde ne permet pas de savoir, faute de fiches : (texte, le joueur peut y remédier).
+fn missing_sheets(lang: Lang, all: &[&Value]) -> Vec<(String, bool)> {
+    let of = |reason: &str| all.iter().filter(|v| s(v, "sheet") == reason).copied().collect::<Vec<_>>();
+    let mut out = Vec::new();
+    let mut add = |vehicles: Vec<&Value>, key: &str, fixable: bool| {
+        if !vehicles.is_empty() {
+            out.push((trn(lang, key, vehicles.len() as i64, &[("n", &vehicles.len()), ("mods", &sources(&vehicles))]), fixable));
+        }
+    };
+    add(of("no_game"), "source.fleet_no_game", true);
+    add(of("no_mod"), "source.fleet_no_mod", true);
+    add(of("unreadable"), "source.fleet_unreadable", false);
+    add(of("dlc"), "source.fleet_dlc", false);
+    out
+}
+
+/// Les mods ou DLC de ces véhicules, sans doublon ; au plus trois noms.
+fn sources(vehicles: &[&Value]) -> String {
+    let names: std::collections::BTreeSet<&str> = vehicles.iter().map(|v| s(v, "source")).filter(|n| !n.is_empty()).collect();
+    let mut text = names.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    if names.len() > 3 {
+        text += &format!(" +{}", names.len() - 3);
+    }
+    text
 }
 
 fn is_tractor(v: &Value) -> bool {
@@ -164,12 +219,13 @@ fn matches(v: &Value, f: Filter) -> bool {
     match f {
         Filter::All => true,
         Filter::Tractors => is_tractor(v),
-        Filter::Tools => !b(v, "motorized"),
+        // absent (sauvegarde sans la fiche) : on ne sait pas
+        Filter::Tools => v.get("motorized").and_then(Value::as_bool) == Some(false),
         Filter::Ai => b(v, "ai"),
         Filter::Repair => needs_repair(v),
         Filter::Wash => f_(v, "dirt") >= DIRT_FROM,
         Filter::Repaint => f_(v, "wear") >= PAINT_FROM,
-        Filter::FuelLow => diesel_frac(v).map(|x| x * 100.0 < FUEL_LOW).unwrap_or(false),
+        Filter::FuelLow => fuel_low(v),
     }
 }
 
@@ -266,16 +322,21 @@ fn state_tag(ui: &mut egui::Ui, lang: Lang, st: St) {
     }
 }
 
-fn sort_cmp(a: &Value, b: &Value, col: Col) -> std::cmp::Ordering {
+/// Champ de la colonne « Valeur ». Une sauvegarde donne le prix d'achat de toutes les machines, mais pas toujours la revente.
+fn value_key(saved: bool) -> &'static str {
+    if saved { "price" } else { "sellValue" }
+}
+
+fn sort_cmp(lang: Lang, saved: bool, a: &Value, b: &Value, col: Col) -> std::cmp::Ordering {
     use std::cmp::Ordering::Equal;
     match col {
-        Col::Name => s(a, "fullName").to_lowercase().cmp(&s(b, "fullName").to_lowercase()),
+        Col::Name => title(lang, a).to_lowercase().cmp(&title(lang, b).to_lowercase()),
         Col::Fuel => diesel_frac(a).unwrap_or(-1.0).partial_cmp(&diesel_frac(b).unwrap_or(-1.0)).unwrap_or(Equal),
         Col::Condition => condition(a).partial_cmp(&condition(b)).unwrap_or(Equal),
         Col::Paint => f(a, "wear").partial_cmp(&f(b, "wear")).unwrap_or(Equal),
         Col::Dirt => f(a, "dirt").partial_cmp(&f(b, "dirt")).unwrap_or(Equal),
         Col::Hours => f(a, "hours").partial_cmp(&f(b, "hours")).unwrap_or(Equal),
-        Col::Value => f(a, "sellValue").partial_cmp(&f(b, "sellValue")).unwrap_or(Equal),
+        Col::Value => f(a, value_key(saved)).partial_cmp(&f(b, value_key(saved))).unwrap_or(Equal),
         Col::State => state(a).cmp(&state(b)),
     }
 }
@@ -284,6 +345,20 @@ fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>, color: Color32) {
     ui.horizontal(|ui| {
         ui.label(muted(k));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v.into()).size(12.0).strong().color(color)));
+    });
+}
+
+/// Le libellé et la valeur tiennent côte à côte.
+fn fits(ui: &egui::Ui, label: &str, value: &str) -> bool {
+    let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(12.0), pal().text).size().x;
+    width(label) + width(value) + 12.0 <= ui.available_width()
+}
+
+/// Comme `kv`, le libellé au-dessus.
+fn kv_stacked(ui: &mut egui::Ui, k: &str, v: String, color: Color32) {
+    ui.add(egui::Label::new(muted(k)).wrap());
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v).size(12.0).strong().color(color)));
     });
 }
 
@@ -301,17 +376,56 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     if reveal {
         st.filter = Filter::All;
     }
+    let saved = snap.save.is_some();
+    if snap.save.as_ref().is_some_and(|save| save.no_vehicles) {
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(muted(tr(lang, "source.no_vehicles"))).wrap());
+        });
+        return;
+    }
     let all: Vec<&Value> = list(snap.data("vehicles")).iter().collect();
+    let any_sheet = !saved || has_sheets(snap);
+    // dans une colonne étroite, un libellé trop long passe au-dessus de sa valeur au lieu de la recouvrir
+    let kv = |ui: &mut egui::Ui, k: &str, v: String, color: Color32| if saved && !fits(ui, k, &v) { kv_stacked(ui, k, v, color) } else { kv(ui, k, v, color) };
+    let meter = |ui: &mut egui::Ui, label: &str, right: String, frac: f32, color: Color32| {
+        if saved && !fits(ui, label, &right) {
+            ui.add(egui::Label::new(RichText::new(label).size(12.0)).wrap());
+            meter(ui, "", right, frac, color);
+        } else {
+            meter(ui, label, right, frac, color);
+        }
+    };
+    // depuis une sauvegarde, une valeur absente n'est pas 0
+    let euros = |v: &Value, key: &str| match known(v, key) {
+        None if saved => "—".to_string(),
+        amount => format!("{} €", fmt_int(lang, amount.unwrap_or(0.0))),
+    };
     let n_motor = all.iter().filter(|v| b(v, "motorized")).count();
     let n_service = all.iter().filter(|v| matches!(state(v), St::Driven | St::Ai | St::Engine)).count();
     let counts = |fl: Filter| all.iter().filter(|v| matches(v, fl)).count();
     let value_total: f64 = all.iter().map(|v| f(v, "sellValue")).sum();
     let upkeep: f64 = f(snap.data("placeables"), "totalDailyUpkeep");
 
-    ui.horizontal(|ui| {
-        ui.label(muted(trf(lang, "vehicles.summary", &[("total", &all.len()), ("motorised", &n_motor), ("in_use", &n_service)])));
-        ui.label(muted(trf(lang, "vehicles.summary_value", &[("value", &fmt_int(lang, value_total))])));
-    });
+    if saved {
+        let mut parts = vec![trf(lang, "vehicles.footer.count", &[("n", &all.len())])];
+        if all.iter().all(|v| v.get("motorized").is_some()) {
+            parts.push(trf(lang, "source.fleet_motorised", &[("n", &n_motor)]));
+        }
+        let valued = all.iter().filter(|v| known(v, "sellValue").is_some()).count();
+        if valued > 0 {
+            parts.push(trf(lang, "source.fleet_value", &[("value", &fmt_int(lang, value_total)), ("n", &valued), ("total", &all.len())]));
+        }
+        ui.add(egui::Label::new(muted(parts.join(" · "))).wrap());
+        for (text, fixable) in missing_sheets(lang, &all) {
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(if fixable { pal().orange } else { pal().muted })).wrap());
+        }
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(muted(trf(lang, "vehicles.summary", &[("total", &all.len()), ("motorised", &n_motor), ("in_use", &n_service)])));
+            ui.label(muted(trf(lang, "vehicles.summary_value", &[("value", &fmt_int(lang, value_total))])));
+        });
+    }
     let _ = upkeep;
     ui.add_space(10.0);
 
@@ -327,11 +441,18 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                         }
                     };
                     chip(ui, Filter::All, tr(lang, "vehicles.filter.all"));
-                    chip(ui, Filter::Tractors, tr(lang, "vehicles.filter.tractors"));
-                    chip(ui, Filter::Tools, tr(lang, "vehicles.filter.tools"));
-                    chip(ui, Filter::Ai, tr(lang, "vehicles.filter.ai"));
+                    // sans aucune fiche, ni catégorie ni taille de réservoir : « 0 » serait faux
+                    if any_sheet {
+                        chip(ui, Filter::Tractors, tr(lang, "vehicles.filter.tractors"));
+                        chip(ui, Filter::Tools, tr(lang, "vehicles.filter.tools"));
+                    }
+                    if !saved {
+                        chip(ui, Filter::Ai, tr(lang, "vehicles.filter.ai"));
+                    }
                     chip(ui, Filter::Repair, tr(lang, "vehicles.filter.repair"));
-                    chip(ui, Filter::FuelLow, tr(lang, "vehicles.filter.fuel_low"));
+                    if any_sheet {
+                        chip(ui, Filter::FuelLow, tr(lang, "vehicles.filter.fuel_low"));
+                    }
                     chip(ui, Filter::Wash, tr(lang, "vehicles.filter.wash"));
                     chip(ui, Filter::Repaint, tr(lang, "vehicles.filter.repaint"));
                     ui.separator();
@@ -341,7 +462,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
 
                 let mut shown: Vec<&Value> = all.iter().copied().filter(|v| matches(v, st.filter)).collect();
                 shown.sort_by(|a, b2| {
-                    let o = sort_cmp(a, b2, st.sort);
+                    let o = sort_cmp(lang, saved, a, b2, st.sort);
                     if st.asc { o } else { o.reverse() }
                 });
                 let fit = rows_that_fit(ui, ROW_H + ui.spacing().item_spacing.y, 96.0);
@@ -364,8 +485,24 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                     cols.push((Col::Dirt, tr(lang, "vehicles.dirt"), 0.9));
                 }
                 cols.push((Col::Hours, tr(lang, "vehicles.col.hours"), 1.0));
-                cols.push((Col::Value, tr(lang, "vehicles.col.value"), 1.3));
-                cols.push((Col::State, tr(lang, "vehicles.col.status"), 1.5));
+                cols.push((Col::Value, tr(lang, if saved { "source.col_price" } else { "vehicles.col.value" }), 1.3));
+                // une sauvegarde ne dit pas quels moteurs tournent : la colonne ne sert que pour l'atelier, une panne ou un prêt ;
+                // sans la place, la fiche de la machine le dit
+                if !saved || (ui.available_width() > 560.0 && all.iter().any(|v| state(v) != St::Stopped)) {
+                    cols.push((Col::State, tr(lang, "vehicles.col.status"), 1.5));
+                }
+                if saved {
+                    // un prix d'achat à six chiffres doit tenir dans la plus petite fenêtre : coupé, il se lirait comme un autre montant
+                    for (col, _, ratio) in &mut cols {
+                        *ratio = match col {
+                            Col::Name => 2.7,
+                            Col::Fuel => 1.5,
+                            Col::Hours => 0.9,
+                            Col::Value => 1.6,
+                            _ => *ratio,
+                        };
+                    }
+                }
                 let widths = col_widths(ui.available_width(), &cols.iter().map(|c| c.2).collect::<Vec<_>>());
                 table_header(ui, &widths, |i, ui| {
                     let (col, name, _) = cols[i];
@@ -383,12 +520,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                     let id = s(v, "id");
                     let sel = st.selected.as_deref() == Some(id);
                     let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match cols[i].0 {
-                        Col::Name => cell_text(ui, RichText::new(s(v, "fullName")).size(12.5).strong()),
-                        Col::Fuel => match diesel_frac(v) {
-                            Some(fr_) => {
+                        Col::Name => cell_text(ui, RichText::new(title(lang, v)).size(12.5).strong()),
+                        Col::Fuel => match (diesel_frac(v), diesel(v)) {
+                            (Some(fr_), _) => {
                                 bar(ui, fr_ as f32, if fr_ * 100.0 < FUEL_LOW { pal().orange } else { pal().green }, 70.0);
                             }
-                            None => {
+                            // capacité inconnue : les litres
+                            (None, Some(fu)) => cell_text(ui, RichText::new(format!("{} L", fmt_int(lang, f(fu, "level")))).size(12.0)),
+                            (None, None) => {
                                 ui.label(muted("—"));
                             }
                         },
@@ -396,7 +535,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                         Col::Paint => cell_text(ui, RichText::new(pct_text(lang, known(v, "wear"), 0)).size(12.0).color(if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().text })),
                         Col::Dirt => cell_text(ui, RichText::new(pct_text(lang, known(v, "dirt"), 0)).size(12.0).color(if f(v, "dirt") >= DIRT_FROM { pal().orange } else { pal().text })),
                         Col::Hours => cell_text(ui, RichText::new(format!("{} h", fmt_dec(lang, f(v, "hours"), 1))).size(12.0)),
-                        Col::Value => cell_text(ui, RichText::new(format!("{} €", fmt_int(lang, f(v, "sellValue")))).size(12.0).strong()),
+                        Col::Value => cell_text(ui, RichText::new(euros(v, value_key(saved))).size(12.0).strong()),
+                        Col::State if saved && state(v) == St::Stopped => {}
                         Col::State => state_tag(ui, lang, state(v)),
                     });
                     if resp.clicked() {
@@ -427,12 +567,37 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                     ui.label(muted(tr(lang, "vehicles.none")));
                     return;
                 };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(s(v, "fullName")).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, state(v)));
-                });
-                let attached: Vec<&str> = arr(v, "attached").iter().filter_map(|a| a.as_str()).filter_map(|id| all.iter().find(|o| s(o, "id") == id).map(|o| s(o, "name"))).collect();
-                ui.label(muted(trf(lang, "vehicles.sheet.subtitle", &[("brand", &s(v, "brand")), ("category", &category_label(lang, s(v, "category"))), ("age", &(f(v, "age") as i64)), ("attached", &if attached.is_empty() { String::new() } else { format!(" · {}", attached.join(", ")) })])));
+                if saved {
+                    ui.add(egui::Label::new(RichText::new(title(lang, v)).strong()).wrap());
+                    if state(v) != St::Stopped {
+                        state_tag(ui, lang, state(v));
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(s(v, "fullName")).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, state(v)));
+                    });
+                }
+                let name = |o: &Value| if s(o, "name").is_empty() { title(lang, o) } else { s(o, "name").to_string() };
+                let attached: Vec<String> = arr(v, "attached").iter().filter_map(|a| a.as_str()).filter_map(|id| all.iter().find(|o| s(o, "id") == id).map(|o| name(o))).collect();
+                if saved {
+                    let age = known(v, "age").map(|a| trf(lang, "source.age", &[("age", &(a as i64))])).unwrap_or_default();
+                    let parts = [s(v, "brand").to_string(), category_label(lang, s(v, "category")), age, attached.join(", ")];
+                    ui.add(egui::Label::new(muted(parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · "))).wrap());
+                    let why = match s(v, "sheet") {
+                        "" => None,
+                        "dlc" => Some("source.sheet_dlc"),
+                        "no_mod" => Some("source.sheet_no_mod"),
+                        "no_game" => Some("source.sheet_no_game"),
+                        _ => Some("source.sheet_unreadable"),
+                    };
+                    if let Some(key) = why {
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(trf(lang, key, &[("source", &s(v, "source"))])).size(12.0).color(pal().orange)).wrap());
+                    }
+                } else {
+                    ui.label(muted(trf(lang, "vehicles.sheet.subtitle", &[("brand", &s(v, "brand")), ("category", &category_label(lang, s(v, "category"))), ("age", &(f(v, "age") as i64)), ("attached", &if attached.is_empty() { String::new() } else { format!(" · {}", attached.join(", ")) })])));
+                }
                 ui.add_space(6.0);
 
                 let fuels = arr(v, "fuels");
@@ -447,10 +612,22 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                             _ => continue,
                         };
                         let (lvl, cap) = (f(fu, "level"), f(fu, "capacity"));
-                        meter(ui, label, format!("{} / {} {}", fmt_dec(lang, lvl, 0), fmt_dec(lang, cap, 0), if s(fu, "type") == "ELECTRICCHARGE" { "kWh" } else { "L" }), (lvl / cap.max(1.0)) as f32, col);
+                        let unit = if s(fu, "type") == "ELECTRICCHARGE" { "kWh" } else { "L" };
+                        if saved && known(fu, "capacity").is_none() {
+                            kv(ui, label, format!("{} {unit}", fmt_dec(lang, lvl, 0)), pal().text);
+                            continue;
+                        }
+                        meter(ui, label, format!("{} / {} {unit}", fmt_dec(lang, lvl, 0), fmt_dec(lang, cap, 0)), (lvl / cap.max(1.0)) as f32, col);
                     }
                 }
-                if let Some(m) = v.get("motor").filter(|_| b(v, "motorized")) {
+                if saved {
+                    // la consommation se mesure en jeu : pas de ligne ici
+                    let motor = v.get("motor").and_then(|m| known(m, "powerKw").zip(known(m, "torqueNm")));
+                    if let Some((power, torque)) = motor {
+                        ui.label(RichText::new(tr(lang, "vehicles.section.engine")).size(10.0).color(pal().faint).strong());
+                        kv(ui, tr(lang, "vehicles.sheet.power_torque"), format!("{} kW · {} Nm", fmt_dec(lang, power, 0), fmt_int(lang, torque)), pal().text);
+                    }
+                } else if let Some(m) = v.get("motor").filter(|_| b(v, "motorized")) {
                     ui.label(RichText::new(tr(lang, "vehicles.section.engine")).size(10.0).color(pal().faint).strong());
                     let avg = hist.fuel_avg.get(s(v, "id")).filter(|(_, n)| *n >= 3).map(|(sum, n)| sum / *n as f64);
                     kv(ui, tr(lang, "vehicles.sheet.avg_consumption"), avg.map(|a| format!("{} L/h", fmt_dec(lang, a, 1))).unwrap_or_else(|| tr(lang, "vehicles.sheet.measuring").to_string()), if avg.is_some() { pal().text } else { pal().muted });
@@ -467,7 +644,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                 let bds = breakdowns(v);
                 if ads_on {
                     ui.label(RichText::new(tr(lang, "vehicles.section.breakdowns")).size(10.0).color(pal().faint).strong());
-                    if bds.is_empty() {
+                    if saved && ads(v).is_some_and(|a| a.get("breakdowns").is_none()) {
+                        ui.add(egui::Label::new(muted(tr(lang, "source.breakdowns_unread"))).wrap());
+                    } else if bds.is_empty() {
                         ui.label(muted(tr(lang, "vehicles.sheet.no_breakdown")));
                     }
                     for (name, level) in &bds {
@@ -477,14 +656,17 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
 
                 ui.label(RichText::new(tr(lang, "vehicles.section.value")).size(10.0).color(pal().faint).strong());
                 let (price, new_price) = (f(v, "price"), f(v, "newPrice"));
-                kv(ui, tr(lang, "vehicles.sheet.purchase_price"), format!("{} €", fmt_int(lang, price)), pal().text);
-                if price - new_price > 1.0 {
+                kv(ui, tr(lang, "vehicles.sheet.purchase_price"), euros(v, "price"), pal().text);
+                if price - new_price > 1.0 && (!saved || known(v, "newPrice").is_some()) {
                     kv(ui, tr(lang, "vehicles.sheet.options"), format!("+{} €", fmt_int(lang, price - new_price)), pal().muted);
                 }
-                kv(ui, tr(lang, "vehicles.sheet.base_price"), format!("{} €", fmt_int(lang, new_price)), pal().text);
-                kv(ui, tr(lang, "vehicles.sheet.resale_value"), format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().accent);
-                kv(ui, tr(lang, "vehicles.sheet.repair_cost"), format!("{} €", fmt_int(lang, f(v, "repairCost"))), if f(v, "repairCost") > 0.0 { pal().orange } else { pal().text });
+                kv(ui, tr(lang, "vehicles.sheet.base_price"), euros(v, "newPrice"), pal().text);
+                kv(ui, tr(lang, "vehicles.sheet.resale_value"), euros(v, "sellValue"), pal().accent);
+                kv(ui, tr(lang, "vehicles.sheet.repair_cost"), euros(v, "repairCost"), if f(v, "repairCost") > 0.0 { pal().orange } else { pal().text });
                 kv(ui, tr(lang, "vehicles.sheet.engine_hours"), format!("{} h", fmt_dec(lang, f(v, "hours"), 1)), pal().muted);
+                if saved && ads_on {
+                    ui.add(egui::Label::new(muted(tr(lang, "source.ads_value"))).wrap());
+                }
             });
         }
     });

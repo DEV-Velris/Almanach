@@ -1,5 +1,5 @@
 //! Source « sauvegarde » : carte de choix dans les Paramètres, carte d'état de la barre latérale, écrans pas encore lus, diagnostic.
-use crate::data::{b, s, Snapshot};
+use crate::data::{b, list, s, Snapshot};
 use crate::i18n::{tr, trf};
 use crate::pages::diagnostic::ago;
 use crate::save::{farm_label, show_date, Found, SaveView, Status};
@@ -139,7 +139,8 @@ fn found_table(ui: &mut egui::Ui, lang: Lang, found: &[Found], current: &str) ->
 }
 
 /// Carte « Source des données » des Paramètres. `edit` est le texte du champ en cours de saisie. Renvoie true si un réglage change.
-pub fn settings_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edit: &mut String, save: Option<&SaveView>) -> bool {
+/// `game_edit` est celui du dossier du jeu.
+pub fn settings_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edit: &mut String, game_edit: &mut String, save: Option<&SaveView>) -> bool {
     let mut changed = false;
     card().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -195,7 +196,28 @@ pub fn settings_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edi
                 }
             }
         }
+        ui.add_space(10.0);
+        changed |= game_folder(ui, lang, settings, game_edit, save);
     });
+    changed
+}
+
+/// Où est le jeu : trouvé tout seul, ou saisi. Ses fichiers donnent les noms, prix et moteurs des véhicules.
+fn game_folder(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edit: &mut String, save: &SaveView) -> bool {
+    ui.label(RichText::new(tr(lang, "source.game")).strong());
+    let resp = text_input(ui, edit, tr(lang, "source.game_path_hint"), f32::INFINITY);
+    let changed = resp.lost_focus() && *edit != settings.game_dir;
+    if changed {
+        settings.game_dir = edit.clone();
+    }
+    if save.wrong_game {
+        wrapped(ui, RichText::new(tr(lang, "source.game_wrong")).size(12.5).color(pal().orange));
+    }
+    match &save.game {
+        Some(path) => wrapped(ui, RichText::new(trf(lang, "source.game_found", &[("path", &path.display())])).size(12.5).color(pal().green)),
+        None => wrapped(ui, RichText::new(tr(lang, "source.game_missing")).size(12.5).color(pal().orange)),
+    }
+    wrapped(ui, muted(tr(lang, "source.game_hint")));
     changed
 }
 
@@ -218,6 +240,18 @@ fn report(snap: &Snapshot, lang: Lang, save: &SaveView) -> Vec<(String, String)>
         add("source.diag_map", info.map.clone());
         add("source.diag_farms", info.farms.len().to_string());
         add("source.diag_files", save.files.join(", "));
+    }
+    add("source.game", tr(lang, if save.game.is_some() { "source.diag_found" } else { "source.diag_not_found" }).into());
+    let vehicles = list(snap.data("vehicles"));
+    if save.no_vehicles {
+        add("nav.vehicles", tr(lang, "source.no_vehicles").into());
+    } else if !vehicles.is_empty() {
+        let without = |reason: &'static str| vehicles.iter().filter(move |v| s(v, "sheet") == reason);
+        add("source.diag_sheets", format!("{} / {}", vehicles.iter().filter(|v| s(v, "sheet").is_empty()).count(), vehicles.len()));
+        let absent: std::collections::BTreeSet<&str> = without("no_mod").map(|v| s(v, "source")).collect();
+        if !absent.is_empty() {
+            add("source.diag_absent_mods", absent.into_iter().collect::<Vec<_>>().join(", "));
+        }
     }
     let rules = snap.data("rules");
     if !rules.is_null() {

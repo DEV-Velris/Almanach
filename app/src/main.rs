@@ -4,8 +4,10 @@
 mod alerts;
 mod autonomy;
 mod brand;
+mod catalog;
 mod chart;
 mod data;
+mod fleet;
 mod geom;
 mod fonts;
 mod history;
@@ -74,6 +76,8 @@ struct App {
     dir_edit: String,
     /// chemin de la sauvegarde en cours de saisie
     save_edit: String,
+    /// dossier du jeu en cours de saisie
+    game_edit: String,
     hist: history::SharedView,
     money_start: Option<f64>,
     /// partie à laquelle `money_start` et les états des écrans se rapportent (`Snapshot::epoch`)
@@ -247,11 +251,12 @@ impl App {
         data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), cc.egui_ctx.clone());
         let dir_edit = settings.data_dir.clone();
         let save_edit = settings.save_path.clone();
+        let game_edit = settings.game_dir.clone();
         let updater = update::Updater::default();
         if settings.check_updates {
             updater.check(&cc.egui_ctx);
         }
-        Self { settings, page: Page::Farm, snap, dir, dir_edit, save_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
+        Self { settings, page: Page::Farm, snap, dir, dir_edit, save_edit, game_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
     }
 
     /// Sauvegarde lâchée sur la fenêtre. Seulement quand la source est « sauvegarde » : elle se choisit dans les Paramètres.
@@ -296,7 +301,7 @@ impl App {
             }
             ui.add_space(16.0);
         }
-        changed |= pages::source::settings_card(ui, lang, &mut self.settings, &mut self.save_edit, snap.save.as_deref());
+        changed |= pages::source::settings_card(ui, lang, &mut self.settings, &mut self.save_edit, &mut self.game_edit, snap.save.as_deref());
         ui.add_space(16.0);
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -474,7 +479,7 @@ impl eframe::App for App {
                 page if page != Page::Settings && snap.save.as_ref().is_some_and(|save| save.status() != save::Status::Ready) => {
                     source_go = pages::source::waiting(ui, lang, snap.save.as_ref().unwrap());
                 }
-                page if snap.save.is_some() && !matches!(page, Page::Farm | Page::Finances | Page::Settings) => pages::source::not_read(ui, lang, page_name(lang, page)),
+                page if snap.save.is_some() && !matches!(page, Page::Farm | Page::Finances | Page::Vehicles | Page::Settings) => pages::source::not_read(ui, lang, page_name(lang, page)),
                 Page::Farm => farm_go = pages::farm::show(ui, &snap, lang, &hist.current, &hist, self.money_start),
                 Page::Todo => todo_go = pages::todo::show(ui, &snap, lang, &self.settings, &hist, &mut self.todo),
                 Page::Contracts => pages::contracts::show(ui, &snap, lang, &mut self.contracts),
