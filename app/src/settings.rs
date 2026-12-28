@@ -8,6 +8,54 @@ use std::path::PathBuf;
 pub enum Lang {
     Fr,
     En,
+    Pl,
+}
+
+impl Lang {
+    /// Toutes les langues, dans l'ordre du sélecteur.
+    pub const ALL: [Lang; 3] = [Lang::Fr, Lang::En, Lang::Pl];
+
+    /// Le code passé par l'installeur (`--set-lang`), qui est aussi le nom du fichier de langue.
+    fn from_code(code: &str) -> Option<Lang> {
+        match code {
+            "fr" => Some(Lang::Fr),
+            "en" => Some(Lang::En),
+            "pl" => Some(Lang::Pl),
+            _ => None,
+        }
+    }
+
+    /// La langue d'un identifiant de langue Windows : français (toutes variantes) ou polonais, anglais sinon.
+    fn for_windows(id: Option<u16>) -> Lang {
+        match id.map(|i| i & 0x3ff) {
+            Some(0x0c) => Lang::Fr,
+            Some(0x15) => Lang::Pl,
+            _ => Lang::En,
+        }
+    }
+}
+
+/// Appel de l'installeur à la première installation : `--set-lang fr|en|pl`. `None` si ce n'est pas cette commande.
+pub fn cli(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<i32> {
+    if args.next()?.to_str()? != "--set-lang" {
+        return None;
+    }
+    let code = args.next();
+    Some(match settings_path() {
+        Some(path) => set_lang_at(&path, code.as_deref().and_then(|c| c.to_str()).unwrap_or("")),
+        None => 4,
+    })
+}
+
+/// 0 = enregistré ; 4 = code inconnu ou écriture impossible (les mêmes codes que la pose du mod).
+fn set_lang_at(path: &std::path::Path, code: &str) -> i32 {
+    let Some(lang) = Lang::from_code(code) else { return 4 };
+    let settings = Settings { lang, ..Settings::load_from(path) };
+    if settings.save_to(path).is_ok() {
+        0
+    } else {
+        4
+    }
 }
 
 /// Affichage des quantités : Auto suit le mod « Litres en Tonnes » (lu dans rules.json).
@@ -216,10 +264,16 @@ fn settings_path() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Self {
-        settings_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        settings_path().map_or_else(Self::first_run, |p| Self::load_from(&p))
+    }
+
+    fn load_from(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(Self::first_run)
+    }
+
+    /// Aucun réglage enregistré : la langue suit celle de Windows.
+    fn first_run() -> Self {
+        Self { lang: Lang::for_windows(system_language()), ..Self::default() }
     }
 
     pub fn save(&self) {
@@ -255,6 +309,22 @@ impl Settings {
         let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
         data_dir_in(known_documents(), &home)
     }
+}
+
+/// Langue d'affichage de Windows (celle que l'installeur propose aussi).
+#[cfg(windows)]
+fn system_language() -> Option<u16> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // SAFETY: fonction sans argument, qui ne peut pas échouer.
+    Some(unsafe { GetUserDefaultUILanguage() })
+}
+
+#[cfg(not(windows))]
+fn system_language() -> Option<u16> {
+    None
 }
 
 /// Cherche le dossier du mod dans le Documents déclaré par Windows (déplaçable), puis aux emplacements habituels.
@@ -321,6 +391,28 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"lang":"En","notify":false}"#).unwrap();
         assert_eq!(old.theme.palette(), Palette::forest());
         assert_eq!(old.lang, Lang::En);
+    }
+
+    #[test]
+    fn language_follows_windows_until_one_is_saved() {
+        assert_eq!(Lang::for_windows(Some(0x040c)), Lang::Fr, "français (France)");
+        assert_eq!(Lang::for_windows(Some(0x0c0c)), Lang::Fr, "français (Canada)");
+        assert_eq!(Lang::for_windows(Some(0x0409)), Lang::En);
+        assert_eq!(Lang::for_windows(Some(0x0407)), Lang::En, "allemand : pas encore traduit");
+        assert_eq!(Lang::for_windows(Some(0x0415)), Lang::Pl);
+        assert_eq!(Lang::for_windows(None), Lang::En);
+        let dir = std::env::temp_dir().join(format!("almanach_lang_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("settings.json");
+        assert_eq!(set_lang_at(&path, "fr"), 0);
+        assert_eq!(Settings::load_from(&path).lang, Lang::Fr);
+        Settings { notify: false, ..Settings::load_from(&path) }.save_to(&path).unwrap();
+        assert_eq!(set_lang_at(&path, "en"), 0);
+        let read = Settings::load_from(&path);
+        assert_eq!((read.lang, read.notify), (Lang::En, false), "les autres réglages sont gardés");
+        assert_eq!(set_lang_at(&path, "de"), 4);
+        assert_eq!(Settings::load_from(&path).lang, Lang::En);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

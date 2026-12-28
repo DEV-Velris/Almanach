@@ -1,4 +1,5 @@
 //! Notifications Windows (toast) via PowerShell : aucune dépendance, un processus court par notification.
+use crate::i18n::{trf, trn};
 
 fn b64(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -114,12 +115,11 @@ fn append_log(path: &std::path::Path, line: &str) {
 /// Plusieurs nouvelles alertes arrivées en même temps : un seul message au lieu d'un toast par alerte.
 /// Renvoie (titre, texte) : « 4 nouvelles alertes » + les 3 premières, puis « … et N autres ».
 pub fn digest(titles: &[String], lang: crate::settings::Lang) -> (String, String) {
-    let fr = lang == crate::settings::Lang::Fr;
     let n = titles.len();
-    let head = if fr { format!("{n} nouvelles alertes") } else { format!("{n} new alerts") };
+    let head = trf(lang, "notify.new_alerts", &[("n", &n)]);
     let mut body: Vec<String> = titles.iter().take(3).cloned().collect();
     if n > 3 {
-        body.push(if fr { format!("… et {} autre{}", n - 3, if n - 3 > 1 { "s" } else { "" }) } else { format!("… and {} more", n - 3) });
+        body.push(trn(lang, "notify.and_more", (n - 3) as i64, &[("n", &(n - 3))]));
     }
     (head, body.join("\n"))
 }

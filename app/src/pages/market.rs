@@ -1,6 +1,6 @@
 //! Écran « Marché » : prix par produit (meilleur acheteur, tendance, saison), fiche avec facteurs saisonniers, acheteurs, « attendre ou vendre ? ».
 use crate::data::*;
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{fmt_dec, fmt_int, tr, trf};
 use crate::pages::storage::{self, Trend};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
@@ -113,7 +113,6 @@ pub fn great_demands(snap: &Snapshot) -> Vec<Demand> {
 
 /// Bandeau « Grande demande » en haut de l'écran Marché.
 fn demand_banner(ui: &mut egui::Ui, lang: Lang, units: &Units, demands: &[Demand]) {
-    let fr = lang == Lang::Fr;
     egui::Frame::new()
         .fill(alpha(pal().accent, 28))
         .stroke(egui::Stroke::new(1.0, pal().accent))
@@ -122,42 +121,41 @@ fn demand_banner(ui: &mut egui::Ui, lang: Lang, units: &Units, demands: &[Demand
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                tag(ui, if fr { "Grande demande" } else { "Great demand" }, pal().accent);
-                ui.label(muted(if fr { "Un acheteur paie plus cher pour un temps limité." } else { "A buyer pays more for a limited time." }));
+                tag(ui, tr(lang, "market.great_demand"), pal().accent);
+                ui.label(muted(tr(lang, "market.great_demand_note")));
             });
             ui.add_space(4.0);
             for d in demands.iter().take(6) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&d.title).strong());
-                    ui.label(muted(format!("{} {}", if fr { "chez" } else { "at" }, d.station)));
+                    ui.label(muted(trf(lang, "market.demand_at", &[("station", &d.station)])));
                     ui.label(RichText::new(units.price(lang, &d.fill, d.price)).strong().color(pal().green));
                     if let Some(m) = d.multiplier {
                         ui.label(muted(format!("(×{})", fmt_dec(lang, m, 2))));
                     }
                     if let Some(h) = d.duration {
-                        ui.label(muted(format!("· {} {} h", if fr { "dure" } else { "lasts" }, fmt_int(lang, h))));
+                        ui.label(muted(trf(lang, "market.demand_lasts", &[("hours", &fmt_int(lang, h))])));
                     }
                     if d.stock > 0.0 {
-                        ui.label(RichText::new(format!("· {} {}", if fr { "en stock :" } else { "in stock:" }, units.qty(lang, &d.fill, d.stock))).color(pal().accent));
+                        ui.label(RichText::new(trf(lang, "market.demand_in_stock", &[("qty", &units.qty(lang, &d.fill, d.stock))])).color(pal().accent));
                     } else {
-                        ui.label(muted(if fr { "· rien en stock" } else { "· none in stock" }));
+                        ui.label(muted(tr(lang, "market.demand_no_stock")));
                     }
                 });
             }
             if demands.len() > 6 {
-                ui.label(muted(format!("+ {} {}", demands.len() - 6, if fr { "autres" } else { "more" })));
+                ui.label(muted(trf(lang, "market.more_demands", &[("n", &(demands.len() - 6))])));
             }
         });
     ui.add_space(12.0);
 }
 
 fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
-    let fr = lang == Lang::Fr;
     match t {
-        Trend::Demand => tag(ui, if fr { "Grande demande" } else { "Great demand" }, pal().accent),
-        Trend::Climbing => tag(ui, if fr { "Hausse" } else { "Rising" }, pal().green),
-        Trend::Falling => tag(ui, if fr { "Baisse" } else { "Falling" }, pal().red),
-        Trend::Stable => tag(ui, "Stable", pal().muted),
+        Trend::Demand => tag(ui, tr(lang, "market.great_demand"), pal().accent),
+        Trend::Climbing => tag(ui, tr(lang, "market.rising_tag"), pal().green),
+        Trend::Falling => tag(ui, tr(lang, "market.falling_tag"), pal().red),
+        Trend::Stable => tag(ui, tr(lang, "market.stable_tag"), pal().muted),
         Trend::None => {
             ui.label(muted("—"));
         }
@@ -203,7 +201,6 @@ fn rows(snap: &Snapshot) -> Vec<Row<'_>> {
 }
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &crate::history::HistoryView, st: &mut MarketState) {
-    let fr = lang == Lang::Fr;
     let units = Units::new(snap, settings);
     let period = snap.sections.get("farm").map(|s| f(&s.game_time, "period") as i64).unwrap_or(1).max(1);
     let market = snap.data("market");
@@ -231,13 +228,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     if !demands.is_empty() {
         demand_banner(ui, lang, &units, &demands);
     }
-    ui.label(muted(format!("{} {} · {} {}{}", stations.len(), if fr { "points de vente" } else { "selling points" }, all.len(), if fr { "produits cotés" } else { "listed products" }, if mult > 0.0 { format!(" · {} ×{}", if fr { "difficulté économique" } else { "economic difficulty" }, fmt_dec(lang, mult, 1)) } else { String::new() })));
+    let difficulty = if mult > 0.0 { trf(lang, "market.summary_difficulty", &[("mult", &fmt_dec(lang, mult, 1))]) } else { String::new() };
+    ui.label(muted(trf(lang, "market.summary", &[("stations", &stations.len()), ("products", &all.len()), ("difficulty", &difficulty)])));
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Points de vente" } else { "Selling points" }, &stations.len().to_string(), "", pal().muted, pal().text),
-        1 => kpi(ui, if fr { "Prix en hausse" } else { "Rising prices" }, &up.to_string(), if fr { "produit × acheteur" } else { "product × buyer" }, pal().green, pal().text),
-        2 => kpi(ui, if fr { "Prix en baisse" } else { "Falling prices" }, &down.to_string(), if fr { "produit × acheteur" } else { "product × buyer" }, pal().red, pal().text),
-        _ => kpi(ui, if fr { "Stock à bon prix" } else { "Stock at a good price" }, &format!("{} {}", good.len(), if fr { "produits" } else { "products" }), if fr { "en hausse ou saison favorable" } else { "rising or favourable season" }, pal().accent, pal().text),
+        0 => kpi(ui, tr(lang, "market.selling_points"), &stations.len().to_string(), "", pal().muted, pal().text),
+        1 => kpi(ui, tr(lang, "market.rising_prices"), &up.to_string(), tr(lang, "market.product_by_buyer"), pal().green, pal().text),
+        2 => kpi(ui, tr(lang, "market.falling_prices"), &down.to_string(), tr(lang, "market.product_by_buyer"), pal().red, pal().text),
+        _ => kpi(ui, tr(lang, "market.good_price_stock"), &trf(lang, "market.products_count", &[("n", &good.len())]), tr(lang, "market.good_price_stock_sub"), pal().accent, pal().text),
     });
     ui.add_space(16.0);
 
@@ -252,12 +250,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             st.page = 0;
                         }
                     };
-                    chip(ui, Filter::All, if fr { "Tous" } else { "All" });
-                    chip(ui, Filter::MyStock, if fr { "Mon stock" } else { "My stock" });
-                    chip(ui, Filter::Cereals, if fr { "Céréales" } else { "Cereals" });
-                    chip(ui, Filter::Fodder, if fr { "Fourrages" } else { "Fodder" });
-                    chip(ui, Filter::Dairy, if fr { "Produits laitiers" } else { "Dairy" });
-                    chip(ui, Filter::Rising, if fr { "En hausse" } else { "Rising" });
+                    chip(ui, Filter::All, tr(lang, "market.filter_all"));
+                    chip(ui, Filter::MyStock, tr(lang, "market.filter_my_stock"));
+                    chip(ui, Filter::Cereals, tr(lang, "market.filter_cereals"));
+                    chip(ui, Filter::Fodder, tr(lang, "market.filter_fodder"));
+                    chip(ui, Filter::Dairy, tr(lang, "market.filter_dairy"));
+                    chip(ui, Filter::Rising, tr(lang, "market.filter_rising"));
                 });
                 ui.add_space(8.0);
                 let mut shown: Vec<&Row> = all
@@ -288,7 +286,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 let per_page = if shown.len() <= fit { shown.len().max(1) } else { fit };
                 let pages = shown.len().div_ceil(per_page).max(1);
                 st.page = st.page.min(pages - 1);
-                let heads = [(Col::Name, if fr { "Produit" } else { "Product" }), (Col::Owned, if fr { "Quantité possédée" } else { "Owned" }), (Col::Price, if fr { "Prix" } else { "Price" }), (Col::Buyer, if fr { "Meilleur acheteur" } else { "Best buyer" }), (Col::Trend, if fr { "Tendance" } else { "Trend" }), (Col::Name, if fr { "Saison (12 mois)" } else { "Season (12 months)" })];
+                let heads = [(Col::Name, tr(lang, "market.col_product")), (Col::Owned, tr(lang, "market.col_owned")), (Col::Price, tr(lang, "market.col_price")), (Col::Buyer, tr(lang, "market.col_best_buyer")), (Col::Trend, tr(lang, "market.col_trend")), (Col::Name, tr(lang, "market.col_season"))];
                 let widths = col_widths(ui.available_width(), &[2.2, 1.8, 1.7, 2.2, 1.1, 1.6]);
                 table_header(ui, &widths, |i, ui| {
                     let (col, name) = heads[i];
@@ -325,7 +323,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 }
                 pin_footer(ui, 36.0);
                 ui.horizontal(|ui| {
-                    ui.label(muted(if pages > 1 { format!("{}–{} {} {}", st.page * per_page + 1, ((st.page + 1) * per_page).min(shown.len()), if fr { "sur" } else { "of" }, shown.len()) } else { format!("{} {}", shown.len(), if fr { "produits" } else { "products" }) }));
+                    ui.label(muted(if pages > 1 { trf(lang, "market.page_range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(shown.len())), ("total", &shown.len())]) } else { trf(lang, "market.products_count", &[("n", &shown.len())]) }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
@@ -344,7 +342,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.set_width(ui.available_width());
                 let sel = st.selected.as_deref().and_then(|k| all.iter().find(|r| r.fill == k)).or_else(|| all.iter().find(|r| owned.contains_key(r.fill))).or_else(|| all.first());
                 let Some(r) = sel else {
-                    ui.label(muted(if fr { "Aucun prix." } else { "No price." }));
+                    ui.label(muted(tr(lang, "market.no_price")));
                     return;
                 };
                 ui.horizontal(|ui| {
@@ -353,10 +351,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 });
                 ui.label(RichText::new(units.price(lang, r.fill, r.best)).size(22.0).strong().color(pal().accent));
                 let cur = season_factor(r.season, period);
-                ui.label(muted(format!("{} {} · {} ×{} · {} {}", if fr { "base" } else { "base" }, units.price(lang, r.fill, r.base), if fr { "saison" } else { "season" }, fmt_dec(lang, cur, 2), if fr { "meilleur acheteur" } else { "best buyer" }, r.buyer)));
+                ui.label(muted(trf(lang, "market.detail_summary", &[("price", &units.price(lang, r.fill, r.base)), ("factor", &fmt_dec(lang, cur, 2)), ("buyer", &r.buyer)])));
                 ui.add_space(8.0);
                 // courbe du meilleur prix mesuré (un point par heure de jeu, enregistré localement par sauvegarde), dans l'unité affichée
-                ui.label(RichText::new(if fr { "PRIX — 30 DERNIERS JOURS" } else { "PRICE — LAST 30 DAYS" }).size(10.0).color(pal().faint).strong());
+                ui.label(RichText::new(tr(lang, "market.price_30_days")).size(10.0).color(pal().faint).strong());
                 let series: Vec<(f64, f64)> = hist.prices.get(r.fill).map(|v| v.iter().map(|(h, p)| (*h, units.price_value(r.fill, *p))).collect()).unwrap_or_default();
                 let fill_name = r.fill.to_string();
                 crate::chart::line_chart(ui, lang, &series, 90.0, pal().accent, &|v| {
@@ -365,10 +363,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     format!("{} {}", fmt_int(lang, v), suffix)
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new(if fr { "FACTEUR SAISONNIER PAR MOIS" } else { "SEASONAL FACTOR PER MONTH" }).size(10.0).color(pal().faint).strong());
+                ui.label(RichText::new(tr(lang, "market.seasonal_factor_header")).size(10.0).color(pal().faint).strong());
                 season_chart(ui, r.season, period, 90.0);
                 if let Some((bp, bf)) = best_period(r.season) {
-                    ui.label(muted(format!("{} {} · {} ×{} — {} {} · ×{}", if fr { "mois actuel" } else { "current month" }, period, if fr { "meilleur" } else { "best" }, fmt_dec(lang, bf, 2), if fr { "mois" } else { "month" }, bp, fmt_dec(lang, cur, 2))));
+                    ui.label(muted(trf(lang, "market.season_summary", &[("period", &period), ("best", &fmt_dec(lang, bf, 2)), ("month", &bp), ("current", &fmt_dec(lang, cur, 2))])));
                     // « attendre ou vendre ? » : seulement si on a du stock de ce produit
                     let owned: f64 = owned.get(r.fill).copied().unwrap_or(0.0);
                     if owned > 0.0 && cur > 0.0 {
@@ -377,15 +375,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         let diff = later - now;
                         egui::Frame::new().fill(alpha(pal().accent, 30)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(if fr { "Attendre ou vendre ?" } else { "Wait or sell?" }).strong().color(pal().accent).size(12.5));
-                            let (word_now, word_later) = (if fr { "valent" } else { "are worth" }, if fr { "Au mois" } else { "At month" });
-                            ui.label(RichText::new(format!("{} {} {} {} € {}. {} {} : ≈ {} € ({}{} €).", if fr { "Vos" } else { "Your" }, units.qty(lang, r.fill, owned), word_now, fmt_int(lang, now), if fr { "aujourd'hui" } else { "today" }, word_later, bp, fmt_int(lang, later), if diff >= 0.0 { "+" } else { "" }, fmt_int(lang, diff))).size(11.5));
-                            ui.label(muted(if fr { "Estimation : le prix évolue seul selon le facteur saisonnier ; les tendances du marché ne sont pas prévues." } else { "Estimate: only the seasonal factor is applied; market trends are not forecast." }));
+                            ui.label(RichText::new(tr(lang, "market.wait_or_sell")).strong().color(pal().accent).size(12.5));
+                            ui.label(RichText::new(trf(lang, "market.wait_or_sell_text", &[("qty", &units.qty(lang, r.fill, owned)), ("now", &fmt_int(lang, now)), ("month", &bp), ("later", &fmt_int(lang, later)), ("sign", &if diff >= 0.0 { "+" } else { "" }), ("diff", &fmt_int(lang, diff))])).size(11.5));
+                            ui.label(muted(tr(lang, "market.estimate_note")));
                         });
                     }
                 }
                 ui.add_space(8.0);
-                ui.label(RichText::new(if fr { "ACHETEURS" } else { "BUYERS" }).size(10.0).color(pal().faint).strong());
+                ui.label(RichText::new(tr(lang, "market.buyers_header")).size(10.0).color(pal().faint).strong());
                 let mut buyers: Vec<(&str, f64, Trend)> = stations.iter().filter_map(|stn| arr(stn, "fillTypes").iter().find(|ft| s(ft, "fillType") == r.fill).map(|ft| (s(stn, "name"), f(ft, "price"), trend_of(s(ft, "trend"))))).collect();
                 buyers.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                 for (name, price, tr) in buyers.iter().take(12) {

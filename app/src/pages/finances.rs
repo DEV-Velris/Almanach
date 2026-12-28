@@ -2,7 +2,7 @@
 use crate::chart::line_chart;
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::fmt_int;
+use crate::i18n::{percent, fmt_int, tr, trf, trn};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -60,7 +60,7 @@ impl PeriodRow {
 /// Classe les postes d'un bloc de catégories du jeu : exploitation / investissements / capital du prêt.
 fn row_of(block: &Value, idx: Option<usize>, label: Option<(i64, i64)>) -> PeriodRow {
     let mut r = PeriodRow { idx, label, op_income: 0.0, op_expense: 0.0, interest: 0.0, invest_buy: 0.0, invest_sell: 0.0, capital: 0.0 };
-    for (key, _, _) in LABELS {
+    for (key, _) in LABELS {
         let v = f(block, key);
         if v.abs() < 0.5 {
             continue;
@@ -116,12 +116,12 @@ pub struct Groups {
 
 pub fn groups(block: &Value, lang: Lang) -> Groups {
     let mut g = Groups { op: Vec::new(), invest: Vec::new(), capital: 0.0 };
-    for (key, fr, en) in LABELS {
+    for (key, label) in LABELS {
         let v = f(block, key);
         if v.abs() < 0.5 {
             continue;
         }
-        let name = if lang == Lang::Fr { *fr } else { *en }.to_string();
+        let name = tr(lang, label).to_string();
         if INVEST_BUY.contains(key) || INVEST_SELL.contains(key) {
             g.invest.push((name, v));
         } else if *key == "bankLoanPrincipal" {
@@ -136,54 +136,54 @@ pub fn groups(block: &Value, lang: Lang) -> Groups {
     g
 }
 
-/// (clé du moteur, libellé FR, libellé EN)
-const LABELS: &[(&str, &str, &str)] = &[
-    ("harvestIncome", "Récoltes", "Harvests"),
-    ("soldProducts", "Produits vendus", "Products sold"),
-    ("soldMilk", "Lait vendu", "Milk sold"),
-    ("soldWood", "Bois vendu", "Wood sold"),
-    ("soldWool", "Laine vendue", "Wool sold"),
-    ("soldBales", "Balles vendues", "Bales sold"),
-    ("soldAnimals", "Animaux vendus", "Animals sold"),
-    ("soldVehicles", "Véhicules vendus", "Vehicles sold"),
-    ("soldBuildings", "Bâtiments vendus", "Buildings sold"),
-    ("soldHandtools", "Outils vendus", "Tools sold"),
-    ("fieldSelling", "Champs vendus", "Fields sold"),
-    ("missionIncome", "Contrats", "Contracts"),
-    ("propertyIncome", "Revenus de propriété", "Property income"),
-    ("incomeBga", "Biogaz", "Biogas"),
-    ("other", "Autres", "Other"),
-    ("vehicleLeasingCost", "Location de véhicules", "Vehicle leasing"),
-    ("vehicleRunningCost", "Frais des véhicules", "Vehicle running costs"),
-    ("bankLoanPrincipal", "Remboursement du prêt", "Loan repayment"),
-    ("bankLoanInterest", "Intérêts du prêt", "Loan interest"),
-    ("propertyMaintenance", "Entretien des bâtiments", "Property maintenance"),
-    ("wagePayment", "Salaires", "Wages"),
-    ("purchaseWater", "Eau", "Water"),
-    ("purchaseFuel", "Carburant", "Fuel"),
-    ("purchaseSeeds", "Semences", "Seeds"),
-    ("purchaseFertilizer", "Engrais", "Fertiliser"),
-    ("purchaseBales", "Balles achetées", "Bales bought"),
-    ("purchasePallets", "Palettes achetées", "Pallets bought"),
-    ("purchaseSaplings", "Jeunes plants", "Saplings"),
-    ("productionCosts", "Production", "Production"),
-    ("newVehiclesCost", "Véhicules achetés", "Vehicles bought"),
-    ("newAnimalsCost", "Animaux achetés", "Animals bought"),
-    ("newHandtoolsCost", "Outils achetés", "Tools bought"),
-    ("constructionCost", "Construction", "Construction"),
-    ("fieldPurchase", "Champs achetés", "Fields bought"),
+/// (clé du moteur, clé du libellé)
+const LABELS: &[(&str, &str)] = &[
+    ("harvestIncome", "finances.cat.harvest_income"),
+    ("soldProducts", "finances.cat.sold_products"),
+    ("soldMilk", "finances.cat.sold_milk"),
+    ("soldWood", "finances.cat.sold_wood"),
+    ("soldWool", "finances.cat.sold_wool"),
+    ("soldBales", "finances.cat.sold_bales"),
+    ("soldAnimals", "finances.cat.sold_animals"),
+    ("soldVehicles", "finances.cat.sold_vehicles"),
+    ("soldBuildings", "finances.cat.sold_buildings"),
+    ("soldHandtools", "finances.cat.sold_handtools"),
+    ("fieldSelling", "finances.cat.field_selling"),
+    ("missionIncome", "finances.cat.mission_income"),
+    ("propertyIncome", "finances.cat.property_income"),
+    ("incomeBga", "finances.cat.income_bga"),
+    ("other", "finances.cat.other"),
+    ("vehicleLeasingCost", "finances.cat.vehicle_leasing_cost"),
+    ("vehicleRunningCost", "finances.cat.vehicle_running_cost"),
+    ("bankLoanPrincipal", "finances.cat.bank_loan_principal"),
+    ("bankLoanInterest", "finances.cat.bank_loan_interest"),
+    ("propertyMaintenance", "finances.cat.property_maintenance"),
+    ("wagePayment", "finances.cat.wage_payment"),
+    ("purchaseWater", "finances.cat.purchase_water"),
+    ("purchaseFuel", "finances.cat.purchase_fuel"),
+    ("purchaseSeeds", "finances.cat.purchase_seeds"),
+    ("purchaseFertilizer", "finances.cat.purchase_fertilizer"),
+    ("purchaseBales", "finances.cat.purchase_bales"),
+    ("purchasePallets", "finances.cat.purchase_pallets"),
+    ("purchaseSaplings", "finances.cat.purchase_saplings"),
+    ("productionCosts", "finances.cat.production_costs"),
+    ("newVehiclesCost", "finances.cat.new_vehicles_cost"),
+    ("newAnimalsCost", "finances.cat.new_animals_cost"),
+    ("newHandtoolsCost", "finances.cat.new_handtools_cost"),
+    ("constructionCost", "finances.cat.construction_cost"),
+    ("fieldPurchase", "finances.cat.field_purchase"),
 ];
 
 /// Lignes non nulles d'un bloc de catégories, séparées en revenus (> 0) et dépenses (< 0), triées par montant.
 pub fn split_entries(block: &Value, lang: Lang) -> (Vec<(String, f64)>, Vec<(String, f64)>) {
     let mut income = Vec::new();
     let mut expense = Vec::new();
-    for (key, fr, en) in LABELS {
+    for (key, label) in LABELS {
         let v = f(block, key);
         if v.abs() < 0.5 {
             continue;
         }
-        let name = if lang == Lang::Fr { *fr } else { *en }.to_string();
+        let name = tr(lang, label).to_string();
         if v > 0.0 { income.push((name, v)) } else { expense.push((name, v)) }
     }
     income.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -202,7 +202,6 @@ fn session_reliable(fin: &Value) -> bool {
 }
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, st: &mut FinancesState) {
-    let fr = lang == Lang::Fr;
     let fin = snap.data("finances");
     let farm = snap.data("farm");
     // mod « Bank And Credit » : il remplace le prêt du jeu (farm.loan reste à 0), les prêts viennent de bank.json
@@ -217,19 +216,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     let (inc, exp, net) = session.map(|s_| (f(s_, "income"), f(s_, "expense"), f(s_, "net"))).unwrap_or_default();
     let reliable = session_reliable(fin);
     let session_money = |v: f64| if reliable { money(lang, v) } else { "—".to_string() };
-    let session_sub = |text: &'static str| if reliable { text } else if fr { "indisponible en multijoueur (client)" } else { "not available in multiplayer (client)" };
+    let session_sub = |text: &'static str| if reliable { text } else { tr(lang, "finances.session_unavailable") };
     let session_col = |c: egui::Color32| if reliable { c } else { pal().muted };
     let stats = fin.get("stats");
     let history = stats.map(|s_| arr(s_, "history")).unwrap_or(&[]);
     let cumulative = stats.and_then(|s_| s_.get("finances"));
 
-    ui.label(muted(if fr { "Historique conservé en local · revenus, dépenses, catégories" } else { "History kept locally · income, expenses, categories" }));
+    ui.label(muted(tr(lang, "finances.history_kept")));
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Solde" } else { "Balance" }, &format!("{} €", fmt_int(lang, f(fin, "money"))), &format!("{} {} €", if bank.is_some() { if fr { "dette" } else { "debt" } } else if fr { "prêt" } else { "loan" }, fmt_int(lang, loan)), if loan > 0.0 { pal().orange } else { pal().muted }, pal().text),
-        1 => kpi(ui, if fr { "Revenus (session)" } else { "Income (session)" }, &session_money(inc), session_sub(if fr { "depuis le lancement" } else { "since launch" }), session_col(pal().green), session_col(pal().green)),
-        2 => kpi(ui, if fr { "Dépenses (session)" } else { "Expenses (session)" }, &session_money(-exp.abs()), session_sub(if fr { "salaires, eau, production" } else { "wages, water, production" }), session_col(pal().red), session_col(pal().red)),
-        _ => kpi(ui, if fr { "Net (session)" } else { "Net (session)" }, &session_money(net), &if loan_max > 0.0 { format!("{} {} €", if bank.is_some() { if fr { "empruntable" } else { "can borrow" } } else if fr { "prêt max." } else { "max loan" }, fmt_int(lang, loan_max)) } else { String::new() }, pal().muted, session_col(if net >= 0.0 { pal().green } else { pal().red })),
+        0 => kpi(ui, tr(lang, "finances.balance"), &format!("{} €", fmt_int(lang, f(fin, "money"))), &trf(lang, if bank.is_some() { "finances.kpi_debt" } else { "finances.kpi_loan" }, &[("amount", &fmt_int(lang, loan))]), if loan > 0.0 { pal().orange } else { pal().muted }, pal().text),
+        1 => kpi(ui, tr(lang, "finances.income_session"), &session_money(inc), session_sub(tr(lang, "finances.since_launch")), session_col(pal().green), session_col(pal().green)),
+        2 => kpi(ui, tr(lang, "finances.expenses_session"), &session_money(-exp.abs()), session_sub(tr(lang, "finances.expenses_session_sub")), session_col(pal().red), session_col(pal().red)),
+        _ => kpi(ui, tr(lang, "finances.net_session"), &session_money(net), &if loan_max > 0.0 { trf(lang, if bank.is_some() { "finances.kpi_can_borrow" } else { "finances.kpi_max_loan" }, &[("amount", &fmt_int(lang, loan_max))]) } else { String::new() }, pal().muted, session_col(if net >= 0.0 { pal().green } else { pal().red })),
     });
     ui.add_space(16.0);
 
@@ -260,21 +259,21 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(if fr { "Solde — historique" } else { "Balance — history" }).strong());
+                ui.label(RichText::new(tr(lang, "finances.balance_history")).strong());
                 ui.add_space(4.0);
                 line_chart(ui, lang, &hist.money, 220.0, pal().accent, &|v| format!("{} €", fmt_int(lang, v)));
                 ui.add_space(6.0);
-                ui.label(muted(if fr { "Un point par heure de jeu, enregistré localement pour cette sauvegarde." } else { "One point per game hour, stored locally for this savegame." }));
+                ui.label(muted(tr(lang, "finances.history_note")));
             });
         } else {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 segmented(ui, |ui| {
-                    if segment(ui, st.pick.is_none() && !st.cumulative, &if fr { "Dernier mois" } else { "Last month" }).clicked() {
+                    if segment(ui, st.pick.is_none() && !st.cumulative, tr(lang, "finances.last_month")).clicked() {
                         st.cumulative = false;
                         st.pick = None;
                     }
-                    if segment(ui, st.pick.is_none() && st.cumulative, &if fr { "Mois en cours" } else { "Current month" }).clicked() {
+                    if segment(ui, st.pick.is_none() && st.cumulative, tr(lang, "finances.current_month")).clicked() {
                         st.cumulative = true;
                         st.pick = None;
                     }
@@ -286,7 +285,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                     None => history.last(),
                 };
                 let Some(block) = block else {
-                    ui.label(muted(if fr { "Pas encore de données." } else { "No data yet." }));
+                    ui.label(muted(tr(lang, "finances.no_data")));
                     return;
                 };
                 let g = groups(block, lang);
@@ -298,8 +297,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(money(lang, r.exploitation())).size(22.0).strong().color(if r.exploitation() >= 0.0 { pal().green } else { pal().red }));
-                    ui.label(muted(if fr { "d'exploitation" } else { "from operations" }));
-                    help(ui, if fr { "Ce que le métier a rapporté pendant le mois, sans les achats de gros matériel ni le capital remboursé. Les intérêts du prêt sont comptés : c'est un vrai coût." } else { "What the farm actually earned during the month, without big purchases or repaid loan capital. Loan interest is counted: it is a real cost." });
+                    ui.label(muted(tr(lang, "finances.from_operations")));
+                    help(ui, tr(lang, "finances.operating_result_help"));
                 });
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
@@ -317,37 +316,37 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                         });
                     };
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(if fr { "EXPLOITATION" } else { "OPERATIONS" }).size(10.0).color(pal().faint).strong());
-                        help(ui, if fr { "Ce que la ferme encaisse et dépense en travaillant : récoltes, ventes, salaires, semences, carburant, intérêts du prêt…" } else { "What the farm earns and spends while working: harvests, sales, wages, seeds, fuel, loan interest…" });
+                        ui.label(RichText::new(tr(lang, "finances.operations_header")).size(10.0).color(pal().faint).strong());
+                        help(ui, tr(lang, "finances.operations_help"));
                     });
                     for (n, v) in &g.op {
                         line(ui, n, *v, if *v >= 0.0 { pal().green } else { pal().red });
                     }
-                    total(ui, if fr { "Exploitation" } else { "Operations" }, r.exploitation(), if r.exploitation() >= 0.0 { pal().green } else { pal().red });
+                    total(ui, tr(lang, "finances.operations"), r.exploitation(), if r.exploitation() >= 0.0 { pal().green } else { pal().red });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(if fr { "INVESTISSEMENTS" } else { "INVESTMENTS" }).size(10.0).color(pal().faint).strong());
-                        help(ui, if fr { "Gros achats (véhicules, constructions, champs, outils) moins ce que tu as revendu. Ce n'est pas une perte : tu transformes de l'argent en matériel." } else { "Big purchases (vehicles, buildings, fields, tools) minus what you resold. Not a loss: you turn cash into equipment." });
+                        ui.label(RichText::new(tr(lang, "finances.investments_header")).size(10.0).color(pal().faint).strong());
+                        help(ui, tr(lang, "finances.investments_help"));
                     });
                     if g.invest.is_empty() {
-                        ui.label(muted(if fr { "Aucun achat ni revente" } else { "No purchase or resale" }));
+                        ui.label(muted(tr(lang, "finances.no_investment")));
                     }
                     for (n, v) in &g.invest {
                         line(ui, n, *v, if *v >= 0.0 { pal().green } else { pal().blue });
                     }
                     if !g.invest.is_empty() {
-                        total(ui, if fr { "Investissements nets" } else { "Net investments" }, r.invest(), pal().blue);
+                        total(ui, tr(lang, "finances.net_investments"), r.invest(), pal().blue);
                     }
                     if g.capital.abs() >= 0.5 {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(if fr { "PRÊT" } else { "LOAN" }).size(10.0).color(pal().faint).strong());
-                            help(ui, if fr { "Part du capital de ton prêt remboursée pendant le mois. Les intérêts, eux, sont dans l'exploitation." } else { "Part of your loan principal repaid during the month. Interest is counted in operations." });
+                            ui.label(RichText::new(tr(lang, "finances.loan_header")).size(10.0).color(pal().faint).strong());
+                            help(ui, tr(lang, "finances.loan_help"));
                         });
-                        line(ui, if fr { "Capital remboursé" } else { "Principal repaid" }, g.capital, pal().orange);
+                        line(ui, tr(lang, "finances.principal_repaid"), g.capital, pal().orange);
                     }
                     ui.add_space(8.0);
-                    total(ui, if fr { "Net total" } else { "Total net" }, r.net(), if r.net() >= 0.0 { pal().green } else { pal().red });
+                    total(ui, tr(lang, "finances.total_net_line"), r.net(), if r.net() >= 0.0 { pal().green } else { pal().red });
                 });
             });
         }
@@ -365,28 +364,23 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
 }
 
 fn period_name(lang: Lang, r: &PeriodRow) -> String {
-    let fr = lang == Lang::Fr;
     match (r.idx, r.label) {
-        (None, Some((p, y))) => format!("{} {p} · {} {y} ({})", if fr { "Mois" } else { "Month" }, if fr { "an" } else { "year" }, if fr { "en cours" } else { "current" }),
-        (None, None) => (if fr { "Mois en cours" } else { "Current month" }).to_string(),
-        (Some(_), Some((p, y))) => format!("{} {p} · {} {y}", if fr { "Mois" } else { "Month" }, if fr { "an" } else { "year" }),
-        (Some(i), None) => format!("{} #{}", if fr { "Mois" } else { "Month" }, i + 1),
+        (None, Some((p, y))) => trf(lang, "finances.period_current", &[("month", &p), ("year", &y)]),
+        (None, None) => tr(lang, "finances.current_month").to_string(),
+        (Some(_), Some((p, y))) => trf(lang, "finances.period_past", &[("month", &p), ("year", &y)]),
+        (Some(i), None) => trf(lang, "finances.period_number", &[("n", &(i + 1))]),
     }
 }
 
 /// Explication du mot « période » (le jeu découpe l'année en 12 périodes = 12 mois de jeu).
 fn period_help(lang: Lang, days_per_period: f64) -> String {
     let d = days_per_period.round() as i64;
-    if lang == Lang::Fr {
-        format!("Un « mois » du jeu est ce que le jeu appelle une période : l'année en compte 12. {}« an 8 » = huitième année de la partie. Le jeu ne garde que les 5 derniers mois terminés, plus celui en cours.", if d > 0 { format!("Dans ta partie, un mois dure {d} jour{} de jeu. ", if d > 1 { "s" } else { "" }) } else { String::new() })
-    } else {
-        format!("A game \"month\" is what the game calls a period: a year has 12 of them. {}\"year 8\" = the eighth year of the savegame. The game only keeps the last 5 finished months, plus the current one.", if d > 0 { format!("In your game a month lasts {d} game day{}. ", if d > 1 { "s" } else { "" }) } else { String::new() })
-    }
+    let length = if d > 0 { trn(lang, "finances.period_length", d, &[("d", &d)]) } else { String::new() };
+    trf(lang, "finances.period_help", &[("length", &length)])
 }
 
 /// Barre de répartition d'une période : exploitation (vert, rouge si négative), investissements (bleu), capital remboursé (orange).
 fn split_bar(ui: &mut egui::Ui, lang: Lang, r: &PeriodRow) {
-    let fr = lang == Lang::Fr;
     let w = ui.available_width().max(40.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 12.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, egui::CornerRadius::same(3), pal().panel2);
@@ -405,44 +399,32 @@ fn split_bar(ui: &mut egui::Ui, lang: Lang, r: &PeriodRow) {
         ui.painter().rect_filled(sr.intersect(rect), egui::CornerRadius::same(3), *color);
         x += seg;
     }
-    let pct = |v: f64| format!("{} %", fmt_int(lang, (v / total * 100.0).round()));
+    let pct = |v: f64| format!("{}{pc}", fmt_int(lang, (v / total * 100.0).round()), pc = percent(lang));
     resp.on_hover_ui(|ui| {
         ui.set_max_width(340.0);
-        ui.label(format!("{} {} · {} {} · {} {}", if fr { "Exploitation" } else { "Operations" }, pct(parts[0].0), if fr { "Investissements" } else { "Investments" }, pct(parts[1].0), if fr { "Capital remboursé" } else { "Principal repaid" }, pct(parts[2].0)));
-        ui.label(muted(if fr { "Part de chaque poste dans l'activité du mois (valeurs absolues). Vert = exploitation positive, rouge = exploitation négative, bleu = investissements, orange = capital remboursé." } else { "Share of each item in the month's activity (absolute values). Green = positive operations, red = negative operations, blue = investments, orange = principal repaid." }));
+        ui.label(trf(lang, "finances.split_summary", &[("operations", &pct(parts[0].0)), ("investments", &pct(parts[1].0)), ("principal", &pct(parts[2].0))]));
+        ui.label(muted(tr(lang, "finances.split_help")));
     });
 }
 
 fn periods_card(ui: &mut egui::Ui, rows: &[PeriodRow], st: &mut FinancesState, lang: Lang, days_per_period: f64) {
-    let fr = lang == Lang::Fr;
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if fr { "Bilan des mois" } else { "Monthly summary" }).strong());
+            ui.label(RichText::new(tr(lang, "finances.monthly_summary")).strong());
             help(ui, &period_help(lang, days_per_period));
         });
-        ui.label(muted(if fr { "Le net total mélange le métier et les gros achats : « Exploitation » isole ce que la ferme rapporte vraiment. Survole les en-têtes pour les définitions, clique une ligne pour la détailler ci-dessus." } else { "Total net mixes day-to-day work and big purchases: \"Operations\" isolates what the farm really earns. Hover the headers for definitions, click a row to see it above." }));
+        ui.label(muted(tr(lang, "finances.monthly_summary_note")));
         ui.add_space(6.0);
         let w = col_widths(ui.available_width(), &[1.9, 1.3, 1.2, 1.3, 1.2, 1.6]);
-        let heads: [(&str, &str); 6] = if fr {
-            [
-                ("Mois", "Un mois du jeu (12 par an). Survole le « ? » du titre pour le détail. La dernière ligne est le mois en cours, pas encore terminé."),
-                ("Revenus d'exploitation", "Ce que la ferme encaisse en travaillant : récoltes, ventes de produits, lait, bois, contrats, biogaz, revenus de propriétés. Les reventes de véhicules ou de bâtiments n'en font pas partie."),
-                ("Net total", "Tout ce qui est entré moins tout ce qui est sorti pendant le mois, achats de matériel et remboursement du capital du prêt compris."),
-                ("Investissements", "Achats moins reventes de véhicules, constructions, champs et outils. Négatif = tu as dépensé plus que tu n'as revendu. Un gros achat fait passer le net en rouge sans que la ferme perde d'argent."),
-                ("Exploitation", "Le net sans les investissements ni le capital remboursé : ce que le métier rapporte vraiment. Les intérêts du prêt restent comptés."),
-                ("Répartition", "Part de chaque poste dans le mois. Vert = exploitation, bleu = investissements, orange = capital remboursé."),
-            ]
-        } else {
-            [
-                ("Month", "A game month (12 per year). Hover the \"?\" next to the title for details. The last row is the current month, not finished yet."),
-                ("Operating income", "What the farm earns while working: harvests, product sales, milk, wood, contracts, biogas, property income. Resales of vehicles or buildings are not included."),
-                ("Total net", "Everything that came in minus everything that went out during the month, equipment purchases and loan principal included."),
-                ("Investments", "Purchases minus resales of vehicles, buildings, fields and tools. Negative = you spent more than you resold. A big purchase turns the net red without the farm losing money."),
-                ("Operations", "Net without investments or repaid principal: what the farm really earns. Loan interest is still counted."),
-                ("Breakdown", "Share of each item in the month. Green = operations, blue = investments, orange = principal repaid."),
-            ]
-        };
+        let heads: [(&str, &str); 6] = [
+            (tr(lang, "finances.col_month"), tr(lang, "finances.col_month_help")),
+            (tr(lang, "finances.col_operating_income"), tr(lang, "finances.col_operating_income_help")),
+            (tr(lang, "finances.col_total_net"), tr(lang, "finances.col_total_net_help")),
+            (tr(lang, "finances.col_investments"), tr(lang, "finances.col_investments_help")),
+            (tr(lang, "finances.operations"), tr(lang, "finances.col_operations_help")),
+            (tr(lang, "finances.col_breakdown"), tr(lang, "finances.col_breakdown_help")),
+        ];
         table_header(ui, &w, |i, ui| {
             let (name, tip) = heads[i];
             ui.add(egui::Label::new(RichText::new(name.to_uppercase()).size(11.0).color(pal().faint).strong()).truncate().sense(egui::Sense::hover()))
@@ -460,15 +442,15 @@ fn periods_card(ui: &mut egui::Ui, rows: &[PeriodRow], st: &mut FinancesState, l
             let resp = table_row(ui, &w, 28.0, selected, |i, ui| match i {
                 0 => cell_text(ui, RichText::new(period_name(lang, r)).size(12.0).strong()),
                 1 => cell_text(ui, RichText::new(money(lang, r.op_income)).size(12.0).color(pal().green)),
-                2 => cell_tip(ui, RichText::new(money(lang, r.net())).size(12.0).strong().color(if r.net() >= 0.0 { pal().green } else { pal().red }), &if fr { format!("Exploitation {} + investissements {} + capital remboursé {}", money(lang, r.exploitation()), money(lang, r.invest()), money(lang, r.capital)) } else { format!("Operations {} + investments {} + principal repaid {}", money(lang, r.exploitation()), money(lang, r.invest()), money(lang, r.capital)) }),
+                2 => cell_tip(ui, RichText::new(money(lang, r.net())).size(12.0).strong().color(if r.net() >= 0.0 { pal().green } else { pal().red }), &trf(lang, "finances.net_tip", &[("operations", &money(lang, r.exploitation())), ("investments", &money(lang, r.invest())), ("principal", &money(lang, r.capital))])),
                 3 => {
                     if r.invest().abs() < 0.5 {
                         cell_text(ui, RichText::new("—").size(12.0).color(pal().faint))
                     } else {
-                        cell_tip(ui, RichText::new(money(lang, r.invest())).size(12.0).color(if r.invest() >= 0.0 { pal().green } else { pal().blue }), &if fr { format!("Achats : {} · reventes : {}", money(lang, r.invest_buy), money(lang, r.invest_sell)) } else { format!("Purchases: {} · resales: {}", money(lang, r.invest_buy), money(lang, r.invest_sell)) })
+                        cell_tip(ui, RichText::new(money(lang, r.invest())).size(12.0).color(if r.invest() >= 0.0 { pal().green } else { pal().blue }), &trf(lang, "finances.invest_tip", &[("buy", &money(lang, r.invest_buy)), ("sell", &money(lang, r.invest_sell))]))
                     }
                 }
-                4 => cell_tip(ui, RichText::new(money(lang, r.exploitation())).size(12.0).strong().color(if r.exploitation() >= 0.0 { pal().green } else { pal().red }), &if fr { format!("Revenus d'exploitation {} − dépenses {} (dont intérêts du prêt {})", money(lang, r.op_income), money(lang, -r.op_expense), money(lang, -r.interest)) } else { format!("Operating income {} − expenses {} (loan interest {} included)", money(lang, r.op_income), money(lang, -r.op_expense), money(lang, -r.interest)) }),
+                4 => cell_tip(ui, RichText::new(money(lang, r.exploitation())).size(12.0).strong().color(if r.exploitation() >= 0.0 { pal().green } else { pal().red }), &trf(lang, "finances.operations_tip", &[("income", &money(lang, r.op_income)), ("expense", &money(lang, -r.op_expense)), ("interest", &money(lang, -r.interest))])),
                 _ => split_bar(ui, lang, r),
             });
             if resp.clicked() {

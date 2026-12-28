@@ -12,7 +12,7 @@
 local modName = g_currentModName or "FS25_Almanach"
 
 Almanach = {}
-Almanach.VERSION  = "1.3.7.0"
+Almanach.VERSION  = "1.3.8.0"
 Almanach.SCHEMA   = 2
 Almanach.dir      = nil
 Almanach.seq      = 0
@@ -1363,7 +1363,8 @@ function Almanach:collectStorage()
     end
     local itemSystem = g_currentMission.itemSystem
     if itemSystem ~= nil then
-        for _, item in ipairs(itemSystem.itemsToSave or {}) do
+        -- keyed by object, not a list: ipairs finds no bale at all
+        for _, item in pairs(itemSystem.itemsToSave or {}) do
             local b = item.item
             if b ~= nil and Bale ~= nil and b.isa ~= nil and b:isa(Bale) and (b.ownerFarmId == farmId or b.ownerFarmId == 0) then
                 local g = bales[b.fillType]
@@ -1560,6 +1561,17 @@ local function foodRules(typeIdx)
     return { consumptionType = str(ct), groups = groups }
 end
 
+-- The health row repeats `health`, and its title is in the game's language: dropped here, where that label is known.
+local function withoutHealthRow(rows)
+    local ok, label = pcall(function() return g_i18n:getText("ui_horseHealth") end)
+    if not ok then return rows end
+    local out = arr()
+    for _, row in ipairs(rows) do
+        if row.title ~= label then out[#out + 1] = row end
+    end
+    return out
+end
+
 local function clusterEntry(c)
     local infos = {}
     call(c, "addInfos", infos)
@@ -1580,7 +1592,7 @@ local function clusterEntry(c)
         health    = round(num(c.health), 1),
         sellPrice = moneyOf(call(c, "getSellPrice")),
         dirt      = moneyOf(call(c, "getDirtFactor"), 3),
-        infos     = infoRows(infos),
+        infos     = withoutHealthRow(infoRows(infos)),
         fields    = fields, -- raw engine fields of the cluster (reproduction, pregnancy, ...); layout checked via probe.json
     }
 end

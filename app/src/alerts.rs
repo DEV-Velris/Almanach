@@ -1,6 +1,6 @@
 //! Règles d'alerte calculées à partir du dernier instantané des données du mod.
 use crate::data::*;
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{fmt_dec, fmt_int, tr, trf, trn};
 use crate::settings::{Lang, Rules};
 use serde_json::Value;
 
@@ -129,57 +129,46 @@ pub fn category_of(kind: &str) -> &'static str {
 }
 
 pub fn title_for(lang: Lang, kind: &str, subject: &str, value: f64) -> String {
-    let fr = lang == Lang::Fr;
-    let field = if fr { "Champ" } else { "Field" };
+    // « nom : texte (x %) »
+    let percent = |key: &str| trf(lang, key, &[("name", &subject), ("pct", &format!("{value:.0}"))]);
     match kind {
-        "harvest" => format!("{field} {subject} {}", if fr { "prêt à récolter" } else { "ready to harvest" }),
-        "ph" => format!("{field} {subject} : {} ({})", if fr { "pH bas" } else { "low pH" }, fmt_dec(lang, value, 2)),
-        "weeds" => format!("{field} {subject} : {} ({:.0} %)", if fr { "mauvaises herbes" } else { "weeds" }, value),
-        "food" => format!("{subject} : {} ({:.0} %)", if fr { "nourriture basse" } else { "food running low" }, value),
-        "water" => format!("{subject} : {} ({:.0} %)", if fr { "eau basse" } else { "water running low" }, value),
-        "straw" => format!("{subject} : {} ({:.0} %)", if fr { "paille basse" } else { "straw running low" }, value),
+        "harvest" => trf(lang, "alerts.harvest", &[("id", &subject)]),
+        "ph" => trf(lang, "alerts.ph", &[("id", &subject), ("ph", &fmt_dec(lang, value, 2))]),
+        "weeds" => trf(lang, "alerts.weeds", &[("id", &subject), ("pct", &format!("{value:.0}"))]),
+        "food" => percent("alerts.food"),
+        "water" => percent("alerts.water"),
+        "straw" => percent("alerts.straw"),
         // value = jours de jeu restants au rythme de consommation du jeu
         "fooddays" | "waterdays" => {
-            let left = if value < 1.0 { format!("≈ {} h", (value * 24.0).round().max(1.0) as i64) } else { format!("≈ {} {}", value.round() as i64, if fr { "j" } else { "d" }) };
-            let what = match (kind, fr) {
-                ("fooddays", true) => "nourriture pour",
-                ("fooddays", false) => "food left for",
-                (_, true) => "eau pour",
-                (_, false) => "water left for",
-            };
-            format!("{subject} : {what} {left}")
+            let left = if value < 1.0 { format!("≈ {} h", (value * 24.0).round().max(1.0) as i64) } else { trf(lang, "alerts.about_days", &[("n", &(value.round() as i64))]) };
+            trf(lang, if kind == "fooddays" { "alerts.food_days" } else { "alerts.water_days" }, &[("name", &subject), ("left", &left)])
         }
-        "contract" => format!("{subject} : {} {:.0} h", if fr { "expire dans" } else { "expires in" }, value),
-        "fuel" => format!("{subject} : {} ({:.0} %)", if fr { "carburant bas" } else { "fuel low" }, value),
-        "silo" => format!("{subject} : {} ({:.0} %)", if fr { "presque plein" } else { "almost full" }, value),
+        "contract" => trf(lang, "alerts.contract", &[("name", &subject), ("hours", &format!("{value:.0}"))]),
+        "fuel" => percent("alerts.fuel"),
+        "silo" => percent("alerts.silo"),
         // subject = « prélèvement|heures de jeu avant le changement de période|1 si le solde est insuffisant » ; value = solde
         "loan" => {
             let mut p = subject.split('|');
             let due: f64 = p.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
             let hours: f64 = p.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
             let short = p.next() == Some("1");
-            let when = if hours < 24.0 { format!("{} h", hours.ceil() as i64) } else { format!("{} {}", (hours / 24.0).ceil() as i64, if fr { "j" } else { "d" }) };
+            let when = if hours < 24.0 { format!("{} h", hours.ceil() as i64) } else { trf(lang, "alerts.days", &[("n", &((hours / 24.0).ceil() as i64))]) };
             let (due_s, money_s) = (fmt_int(lang, due), fmt_int(lang, value));
-            match (fr, short) {
-                (true, true) => format!("Prêts : {due_s} € à payer dans {when}, solde insuffisant ({money_s} €)"),
-                (true, false) => format!("Prêts : {due_s} € à payer dans {when}, solde juste ({money_s} €)"),
-                (false, true) => format!("Loans: {due_s} € due in {when}, balance too low ({money_s} €)"),
-                (false, false) => format!("Loans: {due_s} € due in {when}, balance is tight ({money_s} €)"),
-            }
+            trf(lang, if short { "alerts.loan_short" } else { "alerts.loan_tight" }, &[("due", &due_s), ("when", &when), ("money", &money_s)])
         }
         // subject = « silo|produit » ; la fermentation est terminée, il suffit d'ouvrir le silo
         "bunker" => {
             let mut p = subject.split('|');
             let (silo, product) = (p.next().unwrap_or(""), p.next().unwrap_or(""));
             let what = if product.is_empty() { String::new() } else { format!(" ({product})") };
-            if fr { format!("{silo} : fermentation terminée{what}, prêt à ouvrir") } else { format!("{silo}: fermentation finished{what}, ready to open") }
+            trf(lang, "alerts.bunker", &[("silo", &silo), ("what", &what)])
         }
         // subject = « acheteur|produit » ; value = multiplicateur de prix (0 si inconnu)
         "demand" => {
             let mut p = subject.split('|');
             let (station, product) = (p.next().unwrap_or(""), p.next().unwrap_or(""));
             let mult = if value > 0.0 { format!(" (×{})", fmt_dec(lang, value, 2)) } else { String::new() };
-            if fr { format!("Grande demande : {product} chez {station}{mult}, tu en as en stock") } else { format!("Great demand: {product} at {station}{mult}, you have it in stock") }
+            trf(lang, "alerts.demand", &[("product", &product), ("station", &station), ("mult", &mult)])
         }
         // subject = « heure d'horloge de l'averse|champs prêts séparés par des virgules » ; value = heures avant l'averse
         "rain" => {
@@ -189,27 +178,21 @@ pub fn title_for(lang: Lang, kind: &str, subject: &str, value: f64) -> String {
             let shown = ids.iter().take(4).copied().collect::<Vec<_>>().join(", ");
             let more = if ids.len() > 4 { format!(" +{}", ids.len() - 4) } else { String::new() };
             let n = value.round() as i64;
-            if fr {
-                format!("Pluie à {hour} h (dans {n} h) : {} prêt{} à récolter {shown}{more}", if ids.len() > 1 { "champs" } else { "champ" }, if ids.len() > 1 { "s" } else { "" })
-            } else {
-                format!("Rain at {hour} h (in {n} h): {} ready to harvest {shown}{more}", if ids.len() > 1 { "fields" } else { "field" })
-            }
+            // le singulier vaut aussi pour une liste vide, dans toutes les langues
+            trn(lang, "alerts.rain", ids.len() as i64, &[("hour", &hour), ("hours", &n), ("shown", &shown), ("more", &more)])
         }
         // value : pourcentage restant (stock d'entrée) / pourcentage de place restante (sortie)
-        "prodin" => format!("{subject} : {} ({:.0} %)", if fr { "stock d'entrée bas" } else { "input stock low" }, value),
-        "prodout" => format!("{subject} : {} ({:.0} %)", if fr { "sortie presque pleine, place restante" } else { "output almost full, room left" }, value),
+        "prodin" => percent("alerts.input_low"),
+        "prodout" => percent("alerts.output_full"),
         // value : 1 entrée manquante, 2 sortie pleine, autre = arrêtée sans raison connue
-        "production" => format!(
-            "{subject} : {}",
-            match (value as i64, fr) {
-                (1, true) => "arrêtée, entrée manquante",
-                (1, false) => "stopped, missing input",
-                (2, true) => "arrêtée, sortie pleine",
-                (2, false) => "stopped, output full",
-                (_, true) => "arrêtée",
-                (_, false) => "stopped",
-            }
-        ),
+        "production" => {
+            let key = match value as i64 {
+                1 => "alerts.stopped_input",
+                2 => "alerts.stopped_output",
+                _ => "alerts.stopped",
+            };
+            trf(lang, key, &[("name", &subject)])
+        }
         _ => subject.to_string(),
     }
 }
@@ -293,15 +276,11 @@ pub fn is_idle(field: &Value) -> bool {
 }
 
 pub fn weed_level_name(lang: Lang, dominant: u8) -> &'static str {
-    match (dominant, lang) {
-        (3, Lang::Fr) => "petites",
-        (4, Lang::Fr) => "moyennes",
-        (5, Lang::Fr) => "grandes",
-        (6, Lang::Fr) => "affaiblies",
-        (3, Lang::En) => "small",
-        (4, Lang::En) => "medium",
-        (5, Lang::En) => "large",
-        (6, Lang::En) => "weakened",
+    match dominant {
+        3 => tr(lang, "alerts.weed_small"),
+        4 => tr(lang, "alerts.weed_medium"),
+        5 => tr(lang, "alerts.weed_large"),
+        6 => tr(lang, "alerts.weed_weakened"),
         _ => "",
     }
 }
@@ -835,7 +814,7 @@ mod tests {
 
     #[test]
     fn days_left_alert_uses_game_consumption() {
-        // porcherie (export réel du 19 déc.) : 23 420 L de nourriture à 4 675 L/jour = 5 jours, 27 % du silo (sous le seuil de 30 %)
+        // porcherie (export réel du 19 déc.) : 23 420 L de nourriture à 4 675 L/jour = 5 jours, 27 % du silo (sous le seuil de 30 %)
         let snap = husbandries_snapshot(json!([
             {"id": "p", "name": "Porcherie", "animals": 220.0, "maxAnimals": 286.0, "foodCapacity": 40000.0, "foodTotal": 30000.0, "foodPerDay": 4675.0},
             {"id": "q", "name": "Étable", "animals": 20.0, "maxAnimals": 20.0, "foodCapacity": 10000.0, "foodTotal": 4000.0, "foodPerDay": 6000.0},
@@ -1037,7 +1016,7 @@ mod tests {
         assert_eq!(run(&[(threshold_key("AUTRE", Dir::In, None), 1.0)]), run(&[]));
     }
 
-    /// Prêts de Bank And Credit de l'auteur après le prélèvement du 10 déc. : prochain prélèvement 36 308 €.
+    /// Prêts de Bank And Credit de l'auteur après le prélèvement du 10 déc. : prochain prélèvement 36 308 €.
     #[test]
     fn loan_alert_follows_balance_and_margin() {
         use crate::data::Section;
@@ -1053,7 +1032,7 @@ mod tests {
             snap
         };
         let r = Rules::default();
-        // confortable : 99 677 € pour 36 308 € (marge 20 % = 43 570 €)
+        // confortable : 99 677 € pour 36 308 € (marge 20 % = 43 570 €)
         assert!(loan_alert(&build(99677.0), &r).is_none());
         // juste : sous le prélèvement + 20 %
         let a = loan_alert(&build(40000.0), &r).unwrap();
@@ -1064,7 +1043,7 @@ mod tests {
         assert_eq!(a.severity, Severity::Critical);
         // 1 jour restant dans une période de 2 jours à 10 h 30 : 24 + 13,5 h = 38 h
         assert_eq!(a.subject, "36308|38|1");
-        assert_eq!(a.title(Lang::Fr), "Prêts : 36 308 € à payer dans 2 j, solde insuffisant (20 000 €)");
+        assert_eq!(a.title(Lang::Fr), "Prêts : 36 308 € à payer dans 2 j, solde insuffisant (20 000 €)");
         assert_eq!(a.title(Lang::En), "Loans: 36,308 € due in 2 d, balance too low (20,000 €)");
         // marge à 0 : seulement sous le prélèvement ; règle de prêt sans le mod = aucune alerte
         let mut r0 = Rules::default();
@@ -1121,7 +1100,7 @@ mod tests {
         assert_eq!(f(&m[0]["contents"][0], "level"), 178476.0);
         assert_eq!(f(&m[0]["contents"][0], "capacity"), 550000.0);
         assert!((silo_pct(&m[0]).unwrap() - 32.45).abs() < 0.01);
-        // ancien export (sans capacité par produit, 100 000 + 100 000) : jamais au-dessus de 100 %
+        // ancien export (sans capacité par produit, 100 000 + 100 000) : jamais au-dessus de 100 %
         let old = serde_json::json!({"silos": [
             {"id": "p1", "kind": "silo", "name": "R", "capacity": 100000.0, "contents": [{"fillType": "SUGARBEET", "level": 50000.0}]},
             {"id": "p1", "kind": "silo", "name": "R", "capacity": 100000.0, "contents": [{"fillType": "SUGARBEET", "level": 128476.0}]}

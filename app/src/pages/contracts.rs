@@ -1,6 +1,6 @@
 //! Écran « Contrats » : ce qui rapporte vraiment (gain moins location du matériel), tri par colonne, filtre par type, détail.
 use crate::data::*;
-use crate::i18n::fmt_int;
+use crate::i18n::{percent, fmt_int, tr, trf};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -65,11 +65,10 @@ fn sort_key(c: &Value, col: Col) -> (String, f64) {
 }
 
 fn state_tag(ui: &mut egui::Ui, lang: Lang, st: State) {
-    let fr = lang == Lang::Fr;
     match st {
-        State::Available => tag(ui, if fr { "Disponible" } else { "Available" }, pal().green),
-        State::InProgress => tag(ui, if fr { "En cours" } else { "In progress" }, pal().accent),
-        State::Done => tag(ui, if fr { "Terminé" } else { "Done" }, pal().muted),
+        State::Available => tag(ui, tr(lang, "contracts.state_available"), pal().green),
+        State::InProgress => tag(ui, tr(lang, "contracts.in_progress"), pal().accent),
+        State::Done => tag(ui, tr(lang, "contracts.state_done"), pal().muted),
     }
 }
 
@@ -84,20 +83,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
     let open_total: f64 = open.iter().map(|c| f(c, "reward")).sum();
     let best = open.iter().copied().max_by(|a, b2| net(a).partial_cmp(&net(b2)).unwrap_or(std::cmp::Ordering::Equal));
     let soon = open.iter().filter(|c| f(c, "minutesLeft") > 0.0 && f(c, "minutesLeft") < 720.0).count();
-    let fr = lang == Lang::Fr;
 
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Contrats disponibles" } else { "Available contracts" }, &open.len().to_string(), &format!("{} {} €", if fr { "valeur totale" } else { "total value" }, fmt_int(lang, open_total)), pal().muted, pal().text),
-        1 => kpi(ui, if fr { "En cours" } else { "In progress" }, &mine.len().to_string(), &format!("{} €", fmt_int(lang, mine.iter().map(|c| f(c, "reward")).sum())), pal().accent, pal().text),
+        0 => kpi(ui, tr(lang, "contracts.available"), &open.len().to_string(), &trf(lang, "contracts.total_value", &[("amount", &fmt_int(lang, open_total))]), pal().muted, pal().text),
+        1 => kpi(ui, tr(lang, "contracts.in_progress"), &mine.len().to_string(), &format!("{} €", fmt_int(lang, mine.iter().map(|c| f(c, "reward")).sum())), pal().accent, pal().text),
         2 => kpi(
             ui,
-            if fr { "Meilleur net" } else { "Best net" },
+            tr(lang, "contracts.best_net"),
             &best.map(|c| format!("{}{} €", if net(c) >= 0.0 { "+" } else { "" }, fmt_int(lang, net(c)))).unwrap_or("—".into()),
-            &best.map(|c| format!("{} · {} {}", s(c, "title"), if fr { "champ" } else { "field" }, f(c, "field") as i64)).unwrap_or_default(),
+            &best.map(|c| trf(lang, "contracts.title_field", &[("title", &s(c, "title")), ("field", &(f(c, "field") as i64))])).unwrap_or_default(),
             pal().green,
             pal().text,
         ),
-        _ => kpi(ui, if fr { "Expirent bientôt" } else { "Expiring soon" }, &soon.to_string(), if fr { "dans moins de 12 h de jeu" } else { "in under 12 game hours" }, if soon > 0 { pal().orange } else { pal().muted }, if soon > 0 { pal().orange } else { pal().text }),
+        _ => kpi(ui, tr(lang, "contracts.expiring_soon"), &soon.to_string(), tr(lang, "contracts.expiring_soon_sub"), if soon > 0 { pal().orange } else { pal().muted }, if soon > 0 { pal().orange } else { pal().text }),
     });
     ui.add_space(16.0);
 
@@ -105,14 +103,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
     if !mine.is_empty() {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(if fr { "En cours" } else { "In progress" }).strong());
+            ui.label(RichText::new(tr(lang, "contracts.in_progress")).strong());
             ui.add_space(4.0);
             for c in &mine {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} · {} {}", s(c, "title"), if fr { "champ" } else { "field" }, f(c, "field") as i64)).size(13.0).strong());
+                    ui.label(RichText::new(trf(lang, "contracts.title_field", &[("title", &s(c, "title")), ("field", &(f(c, "field") as i64))])).size(13.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
-                        ui.label(muted(format!("{:.0} % · {}", f(c, "completion"), hours(f(c, "minutesLeft")))));
+                        ui.label(muted(format!("{:.0}{pc} · {}", f(c, "completion"), hours(f(c, "minutesLeft")), pc = percent(lang))));
                     });
                 });
                 bar(ui, (f(c, "completion") / 100.0) as f32, pal().accent, ui.available_width());
@@ -132,7 +130,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    if chip(ui, st.filter.is_none(), &format!("{} {}", if fr { "Tous" } else { "All" }, all.len())).clicked() {
+                    if chip(ui, st.filter.is_none(), &trf(lang, "contracts.all_count", &[("n", &all.len())])).clicked() {
                         st.filter = None;
                         st.page = 0;
                     }
@@ -160,16 +158,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
 
                 let widths = col_widths(ui.available_width(), &[2.2, 0.9, 1.3, 1.3, 1.3, 1.0, 1.4]);
                 let heads: [(Col, &str); 6] = [
-                    (Col::Type, "Type"),
-                    (Col::Field, if fr { "Champ" } else { "Field" }),
-                    (Col::Reward, if fr { "Gain" } else { "Reward" }),
-                    (Col::Rental, if fr { "Location" } else { "Rental" }),
-                    (Col::Net, "Net"),
-                    (Col::Left, if fr { "Reste" } else { "Left" }),
+                    (Col::Type, tr(lang, "contracts.col_type")),
+                    (Col::Field, tr(lang, "contracts.col_field")),
+                    (Col::Reward, tr(lang, "contracts.reward")),
+                    (Col::Rental, tr(lang, "contracts.col_rental")),
+                    (Col::Net, tr(lang, "contracts.col_net")),
+                    (Col::Left, tr(lang, "contracts.col_left")),
                 ];
                 table_header(ui, &widths, |i, ui| {
                     if i == 6 {
-                        ui.label(RichText::new(if fr { "État" } else { "State" }).size(11.0).color(pal().faint).strong());
+                        ui.label(RichText::new(tr(lang, "contracts.col_state")).size(11.0).color(pal().faint).strong());
                         return;
                     }
                     let (col, name) = heads[i];
@@ -208,9 +206,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                 pin_footer(ui, 36.0);
                 ui.horizontal(|ui| {
                     ui.label(muted(if pages > 1 {
-                        format!("{}–{} {} {}", st.page * per_page + 1, ((st.page + 1) * per_page).min(rows.len()), if fr { "sur" } else { "of" }, rows.len())
+                        trf(lang, "contracts.page_range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(rows.len())), ("total", &rows.len())])
                     } else {
-                        format!("{} {}", rows.len(), if fr { "contrats" } else { "contracts" })
+                        trf(lang, "contracts.count", &[("n", &rows.len())])
                     }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -231,24 +229,24 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                 ui.set_width(ui.available_width());
                 let sel = st.selected.as_deref().and_then(|id| all.iter().copied().find(|c| s(c, "id") == id)).or(best);
                 let Some(c) = sel else {
-                    ui.label(muted(if fr { "Aucun contrat." } else { "No contract." }));
+                    ui.label(muted(tr(lang, "contracts.empty")));
                     return;
                 };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} · {} {}", s(c, "title"), if fr { "champ" } else { "field" }, f(c, "field") as i64)).strong());
+                    ui.label(RichText::new(trf(lang, "contracts.title_field", &[("title", &s(c, "title")), ("field", &(f(c, "field") as i64))])).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, state(c)));
                 });
                 ui.add_space(6.0);
                 let n = net(c);
                 ui.label(RichText::new(format!("{}{} €", if n >= 0.0 { "+" } else { "" }, fmt_int(lang, n))).size(28.0).strong().color(if n >= 0.0 { pal().green } else { pal().red }));
-                ui.label(muted(if fr { "net avec matériel loué" } else { "net with rented equipment" }));
-                ui.label(muted(format!("+{} € {}", fmt_int(lang, f(c, "reward")), if fr { "avec mes machines" } else { "with my machines" })));
+                ui.label(muted(tr(lang, "contracts.net_rented")));
+                ui.label(muted(trf(lang, "contracts.own_machines", &[("amount", &fmt_int(lang, f(c, "reward")))])));
                 ui.add_space(10.0);
                 for (k, v, col) in [
-                    (if fr { "Gain" } else { "Reward" }, format!("{} €", fmt_int(lang, f(c, "reward"))), pal().accent),
-                    (if fr { "Location du matériel" } else { "Equipment rental" }, format!("−{} €", fmt_int(lang, f(c, "vehicleCosts"))), pal().red),
-                    (if fr { "Temps restant" } else { "Time left" }, format!("{} {}", hours(f(c, "minutesLeft")), if fr { "de jeu" } else { "game time" }), pal().text),
-                    (if fr { "Avancement" } else { "Progress" }, format!("{:.0} %", f(c, "completion")), pal().text),
+                    (tr(lang, "contracts.reward"), format!("{} €", fmt_int(lang, f(c, "reward"))), pal().accent),
+                    (tr(lang, "contracts.equipment_rental"), format!("−{} €", fmt_int(lang, f(c, "vehicleCosts"))), pal().red),
+                    (tr(lang, "contracts.time_left"), trf(lang, "contracts.game_time_left", &[("time", &hours(f(c, "minutesLeft")))]), pal().text),
+                    (tr(lang, "contracts.progress"), format!("{:.0}{pc}", f(c, "completion"), pc = percent(lang)), pal().text),
                 ] {
                     ui.horizontal(|ui| {
                         ui.label(muted(k));
@@ -256,7 +254,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                     });
                 }
                 ui.add_space(8.0);
-                ui.label(muted(if fr { "Une alerte te prévient quand un contrat accepté va expirer." } else { "An alert warns you when an accepted contract is about to expire." }));
+                ui.label(muted(tr(lang, "contracts.alert_note")));
             });
         }
     });

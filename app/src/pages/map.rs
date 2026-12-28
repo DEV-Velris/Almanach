@@ -9,7 +9,7 @@
 use crate::alerts::{merged_silos, silo_pct};
 use crate::data::*;
 use crate::geom;
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
 use crate::mapimg;
 use crate::pages::map_layers;
 use crate::pages::{fields, productions, vehicles};
@@ -473,18 +473,17 @@ pub fn growth_stops() -> Vec<Color32> {
 }
 
 pub fn growth_label(lang: Lang, g: Growth) -> &'static str {
-    let fr = lang == Lang::Fr;
     match g {
-        Growth::Stubble => if fr { "Labour superficiel" } else { "Stubble tillage" },
-        Growth::Cultivated => if fr { "Travaillé" } else { "Cultivated" },
-        Growth::Plowed => if fr { "Labouré" } else { "Plowed" },
-        Growth::Seedbed => if fr { "Lit de semences" } else { "Seedbed" },
-        Growth::Growing => if fr { "Croissance en cours" } else { "Growing" },
-        Growth::Ready => if fr { "Prêt pour la récolte" } else { "Ready to harvest" },
-        Growth::Harvested => if fr { "Récolté" } else { "Harvested" },
-        Growth::Withered => if fr { "Fané" } else { "Withered" },
-        Growth::Other => if fr { "Sans culture" } else { "No crop" },
-        Growth::Unknown => if fr { "Pas encore lu" } else { "Not read yet" },
+        Growth::Stubble => tr(lang, "map.growth.stubble"),
+        Growth::Cultivated => tr(lang, "map.growth.cultivated"),
+        Growth::Plowed => tr(lang, "map.growth.plowed"),
+        Growth::Seedbed => tr(lang, "map.growth.seedbed"),
+        Growth::Growing => tr(lang, "map.growth.growing"),
+        Growth::Ready => tr(lang, "map.growth.ready"),
+        Growth::Harvested => tr(lang, "map.growth.harvested"),
+        Growth::Withered => tr(lang, "map.growth.withered"),
+        Growth::Other => tr(lang, "map.growth.no_crop"),
+        Growth::Unknown => tr(lang, "map.growth.unread"),
     }
 }
 
@@ -630,28 +629,26 @@ pub fn pages(has_pf: bool) -> Vec<Page> {
 }
 
 pub fn page_title(lang: Lang, p: Page) -> &'static str {
-    let fr = lang == Lang::Fr;
     match p {
-        Page::Crops => if fr { "Types de cultures" } else { "Crop types" },
-        Page::Growth => if fr { "Croissance" } else { "Growth" },
-        Page::Soil => if fr { "Composition du sol" } else { "Soil composition" },
-        Page::Points => if fr { "Points importants" } else { "Points of interest" },
-        Page::Lands => if fr { "Terres" } else { "Land" },
-        Page::Todo => if fr { "À faire" } else { "To do" },
-        Page::Pf => if fr { "Agriculture de précision" } else { "Precision farming" },
+        Page::Crops => tr(lang, "map.title.crop_types"),
+        Page::Growth => tr(lang, "map.title.growth"),
+        Page::Soil => tr(lang, "map.title.soil"),
+        Page::Points => tr(lang, "map.title.points"),
+        Page::Lands => tr(lang, "map.title.lands"),
+        Page::Todo => tr(lang, "map.title.todo"),
+        Page::Pf => tr(lang, "map.title.pf"),
     }
 }
 
 pub const PF_SUBS: usize = 5;
 
 pub fn pf_sub_title(lang: Lang, i: usize) -> &'static str {
-    let fr = lang == Lang::Fr;
     match i {
-        0 => if fr { "Types de sol" } else { "Soil types" },
+        0 => tr(lang, "map.title.soil_types"),
         1 => "pH",
-        2 => if fr { "Azote" } else { "Nitrogen" },
-        3 => if fr { "Rendement" } else { "Yield" },
-        _ => if fr { "Taux de semis" } else { "Seeding rate" },
+        2 => tr(lang, "map.title.nitrogen"),
+        3 => tr(lang, "map.title.yield"),
+        _ => tr(lang, "map.title.seed_rate"),
     }
 }
 
@@ -702,32 +699,30 @@ pub fn crop_cat(key: &str) -> CropCat {
 }
 
 pub fn crop_cat_label(lang: Lang, c: CropCat) -> &'static str {
-    let fr = lang == Lang::Fr;
     match c {
-        CropCat::Cereals => if fr { "Céréales" } else { "Cereals" },
-        CropCat::Oilseeds => if fr { "Oléagineux et protéagineux" } else { "Oilseeds and pulses" },
-        CropCat::Roots => if fr { "Racines et tubercules" } else { "Roots and tubers" },
-        CropCat::Vegetables => if fr { "Légumes" } else { "Vegetables" },
-        CropCat::Forage => if fr { "Fourrages et prairies" } else { "Forage and grassland" },
-        CropCat::Cover => if fr { "Couverts et engrais verts" } else { "Cover crops" },
-        CropCat::Special => if fr { "Cultures spéciales" } else { "Specialty crops" },
-        CropCat::Other => if fr { "Autres" } else { "Other" },
+        CropCat::Cereals => tr(lang, "map.cat.cereals"),
+        CropCat::Oilseeds => tr(lang, "map.cat.oilseeds"),
+        CropCat::Roots => tr(lang, "map.cat.roots"),
+        CropCat::Vegetables => tr(lang, "map.cat.vegetables"),
+        CropCat::Forage => tr(lang, "map.cat.forage"),
+        CropCat::Cover => tr(lang, "map.cat.cover"),
+        CropCat::Special => tr(lang, "map.cat.special"),
+        CropCat::Other => tr(lang, "map.cat.other"),
     }
 }
 
 pub fn mode_title(lang: Lang, m: Mode) -> &'static str {
-    let fr = lang == Lang::Fr;
     match m {
-        Mode::Crops => if fr { "Cultures" } else { "Crops" },
-        Mode::Growth => if fr { "Croissance" } else { "Growth" },
-        Mode::Soil => if fr { "Composition du sol" } else { "Soil composition" },
-        Mode::Lands => if fr { "Terres" } else { "Land" },
-        Mode::Todo => if fr { "À faire" } else { "To do" },
-        Mode::PfSoil => if fr { "Types de sol" } else { "Soil types" },
+        Mode::Crops => tr(lang, "map.title.crops"),
+        Mode::Growth => tr(lang, "map.title.growth"),
+        Mode::Soil => tr(lang, "map.title.soil"),
+        Mode::Lands => tr(lang, "map.title.lands"),
+        Mode::Todo => tr(lang, "map.title.todo"),
+        Mode::PfSoil => tr(lang, "map.title.soil_types"),
         Mode::PfPh => "pH",
-        Mode::PfNitrogen => if fr { "Azote" } else { "Nitrogen" },
-        Mode::PfYield => if fr { "Rendement" } else { "Yield" },
-        Mode::PfSeed => if fr { "Taux de semis" } else { "Seeding rate" },
+        Mode::PfNitrogen => tr(lang, "map.title.nitrogen"),
+        Mode::PfYield => tr(lang, "map.title.yield"),
+        Mode::PfSeed => tr(lang, "map.title.seed_rate"),
     }
 }
 
@@ -755,7 +750,6 @@ pub fn legend(lang: Lang, mode: Mode, shapes: &[FieldShape], infos: &HashMap<i64
     if !matches!(mode, Mode::Crops | Mode::Growth) {
         return map_layers::legend(lang, mode, shapes, infos, include_others);
     }
-    let fr = lang == Lang::Fr;
     let mut acc: HashMap<String, LegendEntry> = HashMap::new();
     for sh in shapes {
         let info = infos.get(&sh.farmland).cloned().unwrap_or_default();
@@ -765,8 +759,8 @@ pub fn legend(lang: Lang, mode: Mode, shapes: &[FieldShape], infos: &HashMap<i64
         let (key, color) = color_for(mode, &info);
         let label = match mode {
             Mode::Crops => match key.as_str() {
-                "" => (if fr { "Sans culture" } else { "No crop" }).to_string(),
-                "?" => (if fr { "Pas encore lu" } else { "Not read yet" }).to_string(),
+                "" => tr(lang, "map.growth.no_crop").to_string(),
+                "?" => tr(lang, "map.growth.unread").to_string(),
                 _ => if info.crop_title.is_empty() { key.clone() } else { info.crop_title.clone() },
             },
             Mode::Growth => growth_label(lang, growth_class(&info)).to_string(),
@@ -846,7 +840,6 @@ pub struct Marker {
 /// `field_dots` : dessiner aussi les champs que tu possèdes en ronds (utile seulement sans contours).
 #[allow(clippy::too_many_arguments)]
 pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[String], layers: &Layers, mode: Mode, infos: &HashMap<i64, FieldInfo>, field_dots: bool) -> Vec<Marker> {
-    let fr = lang == Lang::Fr;
     let mut out: Vec<Marker> = Vec::new();
     let xz = |v: &Value| (f(v, "x") as f32, f(v, "z") as f32);
 
@@ -858,7 +851,7 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
             let (_, color) = color_for(mode, &info);
             let ring = layers.contracts && r.id.parse::<i64>().map(|i| contract_fields.contains(&i)).unwrap_or(false);
             let (label, _) = fields::state_style(lang, r.state);
-            out.push(Marker { kind: Kind::Field, id: r.id.to_string(), title: format!("{} {}", if fr { "Champ" } else { "Field" }, r.id), sub: format!("{} · {}", if r.crop.is_empty() { "—" } else { r.crop }, label), pos: xz(r.v), color, ring });
+            out.push(Marker { kind: Kind::Field, id: r.id.to_string(), title: trf(lang, "map.field_n", &[("id", &r.id)]), sub: format!("{} · {}", if r.crop.is_empty() { "—" } else { r.crop }, label), pos: xz(r.v), color, ring });
         }
     }
 
@@ -881,7 +874,7 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
                 Some(p) if p > settings.rules.silo_max => pal().orange,
                 _ => pal().green,
             };
-            let sub = pct.map(|p| format!("{} {:.0} %", if fr { "rempli à" } else { "filled" }, p)).unwrap_or_default();
+            let sub = pct.map(|p| trf(lang, "map.marker.filled", &[("pct", &format!("{p:.0}"))])).unwrap_or_default();
             // plusieurs stockages dans un même bâtiment : un seul repère, le plus rempli
             match seen.get_mut(&id) {
                 Some((i, fullest)) => {
@@ -904,9 +897,9 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
             // par identifiant (deux usines peuvent porter le même nom) ; le nom ne sert que si l'identifiant est inconnu
             let Some(&pos) = by_id.get(s(p, "id")).or_else(|| by_name.get(s(p, "name"))) else { continue };
             let (label, color) = match productions::site_state(p) {
-                productions::Site::Running => (if fr { "en marche" } else { "running" }, pal().green),
-                productions::Site::Blocked => (if fr { "bloquée" } else { "blocked" }, pal().red),
-                productions::Site::Idle => (if fr { "à l'arrêt" } else { "idle" }, pal().muted),
+                productions::Site::Running => (tr(lang, "map.marker.running"), pal().green),
+                productions::Site::Blocked => (tr(lang, "map.marker.blocked"), pal().red),
+                productions::Site::Idle => (tr(lang, "map.marker.idle"), pal().muted),
             };
             out.push(Marker { kind: Kind::Production, id: s(p, "id").to_string(), title: s(p, "name").replace('\u{a0}', " "), sub: label.to_string(), pos, color, ring: false });
         }
@@ -914,7 +907,7 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
 
     if layers.animals {
         for h in list(snap.data("husbandries")) {
-            out.push(Marker { kind: Kind::Husbandry, id: s(h, "id").to_string(), title: s(h, "name").to_string(), sub: format!("{} {}", f(h, "animals") as i64, if fr { "animaux" } else { "animals" }), pos: xz(h), color: pal().accent, ring: false });
+            out.push(Marker { kind: Kind::Husbandry, id: s(h, "id").to_string(), title: s(h, "name").to_string(), sub: trf(lang, "map.marker.animals", &[("n", &(f(h, "animals") as i64))]), pos: xz(h), color: pal().accent, ring: false });
         }
     }
 
@@ -926,13 +919,13 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
             }
             let st = vehicles::state(v);
             let (label, color) = match st {
-                vehicles::St::Driven => (if fr { "conduit" } else { "driven" }, pal().green),
-                vehicles::St::Ai => (if fr { "ouvrier IA" } else { "AI worker" }, pal().blue),
-                vehicles::St::Engine => (if fr { "moteur allumé" } else { "engine on" }, pal().accent),
-                vehicles::St::Broken => (if fr { "en panne" } else { "broken down" }, pal().red),
-                vehicles::St::Workshop => (if fr { "à l'atelier" } else { "in workshop" }, pal().orange),
-                vehicles::St::Contract => (if fr { "prêt contrat" } else { "contract" }, pal().accent),
-                vehicles::St::Stopped => (if fr { "arrêté" } else { "stopped" }, Color32::from_rgb(214, 222, 216)),
+                vehicles::St::Driven => (tr(lang, "map.marker.driven"), pal().green),
+                vehicles::St::Ai => (tr(lang, "map.marker.ai"), pal().blue),
+                vehicles::St::Engine => (tr(lang, "map.marker.engine"), pal().accent),
+                vehicles::St::Broken => (tr(lang, "map.marker.broken"), pal().red),
+                vehicles::St::Workshop => (tr(lang, "map.marker.workshop"), pal().orange),
+                vehicles::St::Contract => (tr(lang, "map.marker.contract"), pal().accent),
+                vehicles::St::Stopped => (tr(lang, "map.marker.stopped"), Color32::from_rgb(214, 222, 216)),
             };
             out.push(Marker { kind: Kind::Vehicle, id: s(v, "id").to_string(), title: s(v, "fullName").to_string(), sub: label.to_string(), pos: xz(v), color, ring: false });
         }
@@ -987,22 +980,17 @@ fn map_hints(snap: &Snapshot, settings: &Settings) -> mapimg::Hints {
     }
 }
 
-fn no_background_message(loading: bool, why: Option<&mapimg::Missing>, fr: bool) -> String {
+fn no_background_message(loading: bool, why: Option<&mapimg::Missing>, lang: Lang) -> String {
     use mapimg::Missing::*;
     if loading {
-        return if fr { "Chargement du fond de carte…".into() } else { "Loading the map background…".into() };
+        return tr(lang, "map.bg.loading").into();
     }
-    match (why, fr) {
-        (Some(Dlc), true) => "Pas de fond pour cette carte : c'est un DLC officiel, son archive est chiffrée (seul le jeu peut la lire).".into(),
-        (Some(Dlc), false) => "No background for this map: it is an official DLC and its archive is encrypted (only the game can read it).".into(),
-        (Some(NoTerrain), true) => "Pas de fond : mets à jour le mod Almanach (≥ 1.2.0.0) et relance la partie pour connaître la taille de la carte.".into(),
-        (Some(NoTerrain), false) => "No background: update the Almanach mod (≥ 1.2.0.0) and restart the game so the map size is known.".into(),
-        (Some(Unreadable(e)), true) => format!("Image de la carte illisible : {e}"),
-        (Some(Unreadable(e)), false) => format!("Map image unreadable: {e}"),
-        (Some(NotFound), true) => "Image de la carte introuvable sur ce PC.".into(),
-        (Some(NotFound), false) => "Map image not found on this PC.".into(),
-        (None, true) => "Pas de fond de carte pour cette carte.".into(),
-        (None, false) => "No background for this map.".into(),
+    match why {
+        Some(Dlc) => tr(lang, "map.bg.dlc").into(),
+        Some(NoTerrain) => tr(lang, "map.bg.no_terrain").into(),
+        Some(Unreadable(e)) => trf(lang, "map.bg.unreadable", &[("error", &crate::i18n::detail(lang, e))]),
+        Some(NotFound) => tr(lang, "map.bg.not_found").into(),
+        None => tr(lang, "map.bg.none").into(),
     }
 }
 
@@ -1040,7 +1028,7 @@ fn draw_marker(p: &egui::Painter, m: &Marker, c: Pos2, zoom: f32, selected: bool
             }
             p.circle_filled(c, r, m.color);
             p.circle_stroke(c, r, egui::Stroke::new(1.5, dark));
-            let label = m.title.rsplit(' ').next().unwrap_or("");
+            let label = m.id.rsplit(' ').next().unwrap_or("");
             p.text(c, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(if label.len() > 2 { 8.5 } else { 10.0 }), dark);
         }
         Kind::Vehicle => {
@@ -1249,7 +1237,6 @@ fn swatch(ui: &mut egui::Ui, color: Color32, stops: &[Color32]) {
 // ---------------------------------------------------------------------------------------------------------------------------
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[String], st: &mut MapState) -> MapAction {
-    let fr = lang == Lang::Fr;
     let mut act = MapAction::default();
     let hints = map_hints(snap, settings);
     let map_id = hints.map_id.as_str();
@@ -1390,7 +1377,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         painter.line_segment([to_screen(bounds.min.x, z), to_screen(bounds.max.x, z)], grid);
                         z += 250.0;
                     }
-                    let msg = no_background_message(st.loading.is_some(), st.art_missing.as_ref(), fr);
+                    let msg = no_background_message(st.loading.is_some(), st.art_missing.as_ref(), lang);
                     painter.text(rect.left_top() + Vec2::new(12.0, 12.0), egui::Align2::LEFT_TOP, msg, egui::FontId::proportional(11.0), pal().muted);
                 }
             }
@@ -1507,9 +1494,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 let what = match mode {
                     Mode::Crops => {
                         if !info.known {
-                            (if fr { "pas encore lu" } else { "not read yet" }).to_string()
+                            tr(lang, "map.tip.unread").to_string()
                         } else if info.crop.is_empty() {
-                            (if fr { "sans culture" } else { "no crop" }).to_string()
+                            tr(lang, "map.tip.no_crop").to_string()
                         } else {
                             info.crop_title.clone()
                         }
@@ -1517,7 +1504,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     Mode::Growth => growth_label(lang, growth_class(&info)).to_lowercase(),
                     _ => map_layers::summary(lang, mode, &info),
                 };
-                pill(&painter, pp + Vec2::new(14.0, 18.0), &format!("{} {} · {} · {} ha", if sh.plantation { "Plantation" } else if fr { "Champ" } else { "Field" }, sh.id, what, fmt_dec(lang, sh.area_ha as f64, 1)), 11.0, Color32::WHITE);
+                let name = trf(lang, if sh.plantation { "map.plantation_n" } else { "map.field_n" }, &[("id", &sh.id)]);
+                pill(&painter, pp + Vec2::new(14.0, 18.0), &format!("{name} · {what} · {} ha", fmt_dec(lang, sh.area_ha as f64, 1)), 11.0, Color32::WHITE);
             }
             if hover_idx.is_some() || hover_field.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1568,7 +1556,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                     let on_map = group.iter().filter(|e| e.count > 0).count();
                                     // « présentes sur la carte / cultures de la catégorie »
                                     let title = format!("{} · {}/{}", crop_cat_label(lang, cat), on_map, group.len());
-                                    if group_title(ui, &title, Some(state), if fr { "Cliquer : tout afficher / tout masquer" } else { "Click: show / hide all" }) {
+                                    if group_title(ui, &title, Some(state), tr(lang, "map.group_toggle_tip")) {
                                         if state == Some(true) {
                                             for e in &group {
                                                 st.hidden[mi].insert(e.key.clone());
@@ -1593,51 +1581,51 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                 // mêmes couches que le jeu : champs, puis véhicules, puis bâtiments
                                 let n = |k: Kind| all.iter().filter(|m| m.kind == k).count();
                                 let l = &mut st.layers;
-                                group_title(ui, if fr { "Champs" } else { "Fields" }, None, "");
-                                checkbox(ui, &mut l.fields, if fr { "Champs" } else { "Fields" });
+                                group_title(ui, tr(lang, "map.layer.fields"), None, "");
+                                checkbox(ui, &mut l.fields, tr(lang, "map.layer.fields"));
                                 let fields_on = l.fields;
                                 ui.add_enabled_ui(fields_on, |ui| {
                                     ui.indent("map_field_opts", |ui| {
-                                        checkbox(ui, &mut l.others, if fr { "Champs des autres" } else { "Other people's fields" });
-                                        layer_row(ui, &mut l.contracts, if fr { "Contrats en cours" } else { "Active contracts" }, None, Some(pal().accent));
+                                        checkbox(ui, &mut l.others, tr(lang, "map.layer.others"));
+                                        layer_row(ui, &mut l.contracts, tr(lang, "map.layer.contracts"), None, Some(pal().accent));
                                     });
                                 });
-                                ui.label(muted(if fr { "Les champs gardent les couleurs de « Types de cultures »." } else { "Fields keep the « Crop types » colours." }));
-                                group_title(ui, if fr { "Véhicules" } else { "Vehicles" }, None, "");
-                                layer_row(ui, &mut l.vehicles, &format!("{} ({})", if fr { "Véhicules" } else { "Vehicles" }, n(Kind::Vehicle)), Some(Kind::Vehicle), None);
-                                group_title(ui, if fr { "Bâtiments" } else { "Buildings" }, None, "");
-                                layer_row(ui, &mut l.production, &format!("{} ({})", "Productions", n(Kind::Production)), Some(Kind::Production), None);
-                                layer_row(ui, &mut l.animals, &format!("{} ({})", if fr { "Animaux" } else { "Animals" }, n(Kind::Husbandry)), Some(Kind::Husbandry), None);
-                                layer_row(ui, &mut l.storage, &format!("{} ({})", if fr { "Stockage" } else { "Storage" }, n(Kind::Storage)), Some(Kind::Storage), None);
+                                ui.label(muted(tr(lang, "map.layer.colours_note")));
+                                group_title(ui, tr(lang, "map.layer.vehicles"), None, "");
+                                layer_row(ui, &mut l.vehicles, &format!("{} ({})", tr(lang, "map.layer.vehicles"), n(Kind::Vehicle)), Some(Kind::Vehicle), None);
+                                group_title(ui, tr(lang, "map.layer.buildings"), None, "");
+                                layer_row(ui, &mut l.production, &format!("{} ({})", tr(lang, "map.layer.productions"), n(Kind::Production)), Some(Kind::Production), None);
+                                layer_row(ui, &mut l.animals, &format!("{} ({})", tr(lang, "map.layer.animals"), n(Kind::Husbandry)), Some(Kind::Husbandry), None);
+                                layer_row(ui, &mut l.storage, &format!("{} ({})", tr(lang, "map.layer.storage"), n(Kind::Storage)), Some(Kind::Storage), None);
                             }
                             _ => {
-                                ui.label(muted(if fr { "Contours des champs indisponibles : mets à jour le mod Almanach (≥ 0.4.1.0) et relance la partie." } else { "Field outlines unavailable: update the Almanach mod (≥ 0.4.1.0) and restart the game." }));
+                                ui.label(muted(tr(lang, "map.no_outlines")));
                             }
                         }
                     });
                     if has_shapes && page != Page::Points {
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if chip(ui, false, if fr { "Tout masquer" } else { "Hide all" }).clicked() {
+                            if chip(ui, false, tr(lang, "map.hide_all")).clicked() {
                                 st.hidden[mi] = entries.iter().map(|e| e.key.clone()).collect();
                             }
-                            if chip(ui, false, if fr { "Tout afficher" } else { "Show all" }).clicked() {
+                            if chip(ui, false, tr(lang, "map.show_all")).clicked() {
                                 st.hidden[mi].clear();
                             }
                         });
                         if !snap.sections.contains_key("otherfields") {
-                            ui.label(muted(if fr { "Les champs des autres seront colorés avec le mod ≥ 0.4.1." } else { "Other fields get colours with mod ≥ 0.4.1." }));
+                            ui.label(muted(tr(lang, "map.note.old_mod")));
                         }
                         // notes de la page : toujours visibles (hors de la liste défilante)
                         match page {
                             Page::Soil => {
-                                ui.label(muted(if fr { "Pas encore lus : paillis et fongicide." } else { "Not read yet: mulch and fungicide." }));
+                                ui.label(muted(tr(lang, "map.note.soil")));
                                 if !infos.values().any(|i| !i.owned && i.soil.is_some()) {
-                                    ui.label(muted(if fr { "Les champs des autres demandent le mod ≥ 0.5." } else { "Other people's fields need mod ≥ 0.5." }));
+                                    ui.label(muted(tr(lang, "map.note.soil_others")));
                                 }
                             }
                             Page::Pf => {
-                                ui.label(muted(if fr { "Seulement tes champs : Precision Farming ne cartographie pas les autres. Rendement = moyenne de la dernière récolte du champ." } else { "Your fields only: Precision Farming does not map the others. Yield = average of the field's last harvest." }));
+                                ui.label(muted(tr(lang, "map.note.pf")));
                             }
                             _ => {}
                         }
@@ -1646,17 +1634,17 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
 
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if icon_button(ui, crate::icons::ZOOM_OUT, true).on_hover_text(if fr { "Dézoomer" } else { "Zoom out" }).clicked() {
+                        if icon_button(ui, crate::icons::ZOOM_OUT, true).on_hover_text(tr(lang, "map.zoom_out")).clicked() {
                             st.zoom = (st.zoom / 1.4).max(st.min_zoom);
                         }
-                        if icon_button(ui, crate::icons::ZOOM_IN, true).on_hover_text(if fr { "Zoomer" } else { "Zoom in" }).clicked() {
+                        if icon_button(ui, crate::icons::ZOOM_IN, true).on_hover_text(tr(lang, "map.zoom_in")).clicked() {
                             st.zoom = (st.zoom * 1.4).min(max_zoom(st.min_zoom));
                         }
-                        if icon_button(ui, crate::icons::MAXIMIZE, true).on_hover_text(if fr { "Tout voir" } else { "Fit all" }).clicked() {
+                        if icon_button(ui, crate::icons::MAXIMIZE, true).on_hover_text(tr(lang, "map.fit_all")).clicked() {
                             st.fit = true;
                         }
                     });
-                    ui.label(muted(if fr { "Molette : zoom · glisser : déplacer · double-clic : tout voir" } else { "Wheel: zoom · drag: pan · double-click: fit" }));
+                    ui.label(muted(tr(lang, "map.controls_help")));
                     ui.separator();
 
                     // --- fiche de l'objet cliqué
@@ -1664,26 +1652,26 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let sel_shape = st.selected.as_ref().and_then(|(k, id)| if *k == Kind::Field { st.shapes.iter().find(|sh| sh.id == *id) } else { None });
                     if let Some(sh) = sel_shape.filter(|_| sel_marker.is_none()) {
                         let info = infos.get(&sh.farmland).cloned().unwrap_or_default();
-                        ui.label(RichText::new(format!("{} {}", if sh.plantation { "Plantation" } else if fr { "Champ" } else { "Field" }, sh.id)).strong());
-                        ui.label(muted(if info.owned { if fr { "à toi" } else { "yours" } } else if fr { "pas à toi" } else { "not yours" }));
-                        kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha", fmt_dec(lang, sh.area_ha as f64, 2)), pal().text);
+                        ui.label(RichText::new(trf(lang, if sh.plantation { "map.plantation_n" } else { "map.field_n" }, &[("id", &sh.id)])).strong());
+                        ui.label(muted(tr(lang, if info.owned { "map.info.yours" } else { "map.info.not_yours" })));
+                        kv(ui, tr(lang, "map.info.area"), format!("{} ha", fmt_dec(lang, sh.area_ha as f64, 2)), pal().text);
                         if info.known {
-                            kv(ui, if fr { "Culture" } else { "Crop" }, if info.crop.is_empty() { (if fr { "aucune" } else { "none" }).to_string() } else { info.crop_title.clone() }, pal().text);
+                            kv(ui, tr(lang, "map.info.crop"), if info.crop.is_empty() { tr(lang, "map.info.no_crop").to_string() } else { info.crop_title.clone() }, pal().text);
                             let g = growth_class(&info);
-                            kv(ui, if fr { "État" } else { "State" }, growth_label(lang, g), growth_color(g, (info.gs / info.gmax) as f32));
+                            kv(ui, tr(lang, "map.info.state"), growth_label(lang, g), growth_color(g, (info.gs / info.gmax) as f32));
                             if g == Growth::Growing {
-                                kv(ui, if fr { "Croissance" } else { "Growth" }, format!("{:.0} %", (info.gs / info.gmax * 100.0).clamp(0.0, 100.0)), pal().text);
+                                kv(ui, tr(lang, "map.title.growth"), format!("{:.0}{pc}", (info.gs / info.gmax * 100.0).clamp(0.0, 100.0), pc = percent(lang)), pal().text);
                             }
                         } else {
-                            ui.label(muted(if fr { "État pas encore lu par le mod." } else { "State not read by the mod yet." }));
+                            ui.label(muted(tr(lang, "map.info.not_read")));
                         }
-                        if info.owned && primary_button(ui, if fr { "Ouvrir dans Champs" } else { "Open in Fields" }).clicked() {
+                        if info.owned && primary_button(ui, tr(lang, "map.open.fields")).clicked() {
                             act.go = Some(("fields", sh.id.clone()));
                         }
                     } else {
                         match sel_marker {
                             None => {
-                                ui.label(muted(if fr { "Clique sur un champ ou un repère pour voir sa fiche." } else { "Click a field or a marker to see its details." }));
+                                ui.label(muted(tr(lang, "map.info.click_hint")));
                             }
                             Some(m) => {
                                 ui.horizontal(|ui| {
@@ -1695,35 +1683,35 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                 match m.kind {
                                     Kind::Field => {
                                         if let Some(r) = fields::build_rows(snap, ignored, settings).into_iter().find(|r| r.id == m.id) {
-                                            kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha", fmt_dec(lang, r.area, 2)), pal().text);
+                                            kv(ui, tr(lang, "map.info.area"), format!("{} ha", fmt_dec(lang, r.area, 2)), pal().text);
                                             if r.ready {
-                                                kv(ui, if fr { "Récolte" } else { "Harvest" }, if fr { "prête" } else { "ready" }, pal().green);
+                                                kv(ui, tr(lang, "map.info.harvest"), tr(lang, "map.info.ready"), pal().green);
                                             } else if !r.empty {
-                                                kv(ui, if fr { "Croissance" } else { "Growth" }, format!("{:.0} %", (r.gs / r.gmax * 100.0).clamp(0.0, 100.0)), pal().text);
+                                                kv(ui, tr(lang, "map.title.growth"), format!("{:.0}{pc}", (r.gs / r.gmax * 100.0).clamp(0.0, 100.0), pc = percent(lang)), pal().text);
                                             }
                                             if m.ring {
-                                                kv(ui, if fr { "Contrat" } else { "Contract" }, if fr { "en cours" } else { "active" }, pal().accent);
+                                                kv(ui, tr(lang, "map.info.contract"), tr(lang, "map.info.active"), pal().accent);
                                             }
                                         }
                                     }
                                     Kind::Vehicle => {
                                         if let Some(v) = list(snap.data("vehicles")).iter().find(|v| s(v, "id") == m.id) {
                                             if let Some(fr_) = vehicles::diesel_frac(v) {
-                                                kv(ui, "Diesel", format!("{:.0} %", fr_ * 100.0), if fr_ * 100.0 < vehicles::FUEL_LOW { pal().orange } else { pal().text });
+                                                kv(ui, tr(lang, "map.info.diesel"), format!("{:.0}{pc}", fr_ * 100.0, pc = percent(lang)), if fr_ * 100.0 < vehicles::FUEL_LOW { pal().orange } else { pal().text });
                                             }
-                                            kv(ui, if fr { "État" } else { "Condition" }, vehicles::pct_text(lang, vehicles::condition_known(v), 0), if vehicles::condition_low(v) { pal().orange } else { pal().text });
-                                            kv(ui, if fr { "Valeur" } else { "Value" }, format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().text);
+                                            kv(ui, tr(lang, "map.info.condition"), vehicles::pct_text(lang, vehicles::condition_known(v), 0), if vehicles::condition_low(v) { pal().orange } else { pal().text });
+                                            kv(ui, tr(lang, "map.info.value"), format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().text);
                                         }
                                     }
                                     _ => {}
                                 }
                                 ui.add_space(6.0);
                                 let label = match m.kind {
-                                    Kind::Field => if fr { "Ouvrir dans Champs" } else { "Open in Fields" },
-                                    Kind::Vehicle => if fr { "Ouvrir dans Véhicules" } else { "Open in Vehicles" },
-                                    Kind::Husbandry => if fr { "Ouvrir dans Animaux" } else { "Open in Animals" },
-                                    Kind::Production => if fr { "Ouvrir dans Productions" } else { "Open in Productions" },
-                                    Kind::Storage => if fr { "Ouvrir dans Stockage" } else { "Open in Storage" },
+                                    Kind::Field => tr(lang, "map.open.fields"),
+                                    Kind::Vehicle => tr(lang, "map.open.vehicles"),
+                                    Kind::Husbandry => tr(lang, "map.open.animals"),
+                                    Kind::Production => tr(lang, "map.open.productions"),
+                                    Kind::Storage => tr(lang, "map.open.storage"),
                                 };
                                 if button(ui, label).clicked() {
                                     act.go = Some((m.kind.page(), m.id.clone()));

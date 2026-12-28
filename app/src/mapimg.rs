@@ -249,14 +249,14 @@ fn bc1_palette(c0: u16, c1: u16, force4: bool) -> [[u8; 3]; 4] {
 /// Décode le rectangle [x0, x1) × [y0, y1) du niveau principal d'un DDS en RVB.
 fn decode_dds_region(d: &[u8], rect: Option<(usize, usize, usize, usize)>) -> Result<([usize; 2], Vec<u8>, [usize; 2]), String> {
     if d.len() < 128 || &d[0..4] != b"DDS " {
-        return Err("pas un fichier DDS".into());
+        return Err("mapimg.not_dds".into());
     }
-    let h = u32le(d, 12).ok_or("en-tête")? as usize;
-    let w = u32le(d, 16).ok_or("en-tête")? as usize;
+    let h = u32le(d, 12).ok_or("mapimg.header")? as usize;
+    let w = u32le(d, 16).ok_or("mapimg.header")? as usize;
     if w == 0 || h == 0 || w > 16384 || h > 16384 {
-        return Err(format!("dimensions {w}×{h} non gérées"));
+        return Err(format!("{}|{w}×{h}", "mapimg.dimensions"));
     }
-    let pf_flags = u32le(d, 80).ok_or("en-tête")?;
+    let pf_flags = u32le(d, 80).ok_or("mapimg.header")?;
     let fourcc = &d[84..88];
     let bits = u32le(d, 88).unwrap_or(0);
     let (rm, gm, bm) = (u32le(d, 92).unwrap_or(0), u32le(d, 96).unwrap_or(0), u32le(d, 100).unwrap_or(0));
@@ -267,15 +267,15 @@ fn decode_dds_region(d: &[u8], rect: Option<(usize, usize, usize, usize)>) -> Re
             b"DXT5" => Fmt::Bc3,
             b"DX10" => {
                 data_at = 148;
-                match u32le(d, 128).ok_or("en-tête DX10")? {
+                match u32le(d, 128).ok_or("mapimg.header_dx10")? {
                     71 | 72 => Fmt::Bc1,
                     77 | 78 => Fmt::Bc3,
                     28 | 29 => Fmt::Raw32 { r: 0, g: 1, b: 2 },
                     87 | 91 => Fmt::Raw32 { r: 2, g: 1, b: 0 },
-                    n => return Err(format!("format DXGI {n} non géré (BC7 ?)")),
+                    n => return Err(format!("{}|{n}", "mapimg.dxgi_format")),
                 }
             }
-            other => return Err(format!("format {} non géré", String::from_utf8_lossy(other))),
+            other => return Err(format!("{}|{}", "mapimg.format", String::from_utf8_lossy(other))),
         }
     } else if pf_flags & 0x40 != 0 && bits == 32 {
         let pos = |m: u32| (m.trailing_zeros() / 8) as usize;
@@ -283,11 +283,11 @@ fn decode_dds_region(d: &[u8], rect: Option<(usize, usize, usize, usize)>) -> Re
     } else if pf_flags & 0x40 != 0 && bits == 24 {
         Fmt::Bgr24
     } else {
-        return Err("format de pixels non géré".into());
+        return Err("mapimg.pixel_format".into());
     };
     let (x0, y0, x1, y1) = rect.unwrap_or((0, 0, w, h));
     if x1 > w || y1 > h || x0 >= x1 || y0 >= y1 {
-        return Err("zone hors de l'image".into());
+        return Err("mapimg.out_of_image".into());
     }
     let (ow, oh) = (x1 - x0, y1 - y0);
     let mut out = vec![0u8; ow * oh * 3];
@@ -298,7 +298,7 @@ fn decode_dds_region(d: &[u8], rect: Option<(usize, usize, usize, usize)>) -> Re
             let bw = w.div_ceil(4);
             let bh = h.div_ceil(4);
             if body.len() < bw * bh * bs {
-                return Err("fichier tronqué".into());
+                return Err("mapimg.truncated".into());
             }
             for by in (y0 / 4)..=((y1 - 1) / 4) {
                 for bx in (x0 / 4)..=((x1 - 1) / 4) {
@@ -322,7 +322,7 @@ fn decode_dds_region(d: &[u8], rect: Option<(usize, usize, usize, usize)>) -> Re
         }
         Fmt::Raw32 { r, g, b } => {
             if body.len() < w * h * 4 {
-                return Err("fichier tronqué".into());
+                return Err("mapimg.truncated".into());
             }
             for y in y0..y1 {
                 for x in x0..x1 {
@@ -336,7 +336,7 @@ fn decode_dds_region(d: &[u8], rect: Option<(usize, usize, usize, usize)>) -> Re
         }
         Fmt::Bgr24 => {
             if body.len() < w * h * 3 {
-                return Err("fichier tronqué".into());
+                return Err("mapimg.truncated".into());
             }
             for y in y0..y1 {
                 for x in x0..x1 {
@@ -354,10 +354,10 @@ fn decode_dds_region(d: &[u8], rect: Option<(usize, usize, usize, usize)>) -> Re
 
 /// Moitié centrale d'une image DDS carrée (la carte proprement dite, voir l'en-tête du module).
 pub fn decode_center(d: &[u8]) -> Result<([usize; 2], Vec<u8>), String> {
-    let w = u32le(d, 16).ok_or("en-tête")? as usize;
-    let h = u32le(d, 12).ok_or("en-tête")? as usize;
+    let w = u32le(d, 16).ok_or("mapimg.header")? as usize;
+    let h = u32le(d, 12).ok_or("mapimg.header")? as usize;
     if w != h || w < 64 {
-        return Err(format!("image {w}×{h} : une image carrée est attendue"));
+        return Err(format!("{}|{w}×{h}", "mapimg.not_square"));
     }
     let (size, rgb, _) = decode_dds_region(d, Some((w / 4, h / 4, w - w / 4, h - h / 4)))?;
     Ok((size, rgb))
@@ -562,9 +562,9 @@ mod tests {
         assert!(decode_center(b"hello").is_err());
         let mut d = synthetic_bc1(64, 64, |_, _| 0);
         d.truncate(200);
-        assert!(decode_center(&d).unwrap_err().contains("tronqué"));
+        assert_eq!(decode_center(&d).unwrap_err(), "mapimg.truncated");
         let mut d = synthetic_bc1(64, 32, |_, _| 0);
-        assert!(decode_center(&d).unwrap_err().contains("carrée"));
+        assert!(decode_center(&d).unwrap_err().starts_with("mapimg.not_square|"));
         d[84..88].copy_from_slice(b"ATI2");
         assert!(decode_center(&d).is_err());
     }

@@ -2,7 +2,7 @@
 //! Couleurs : relevées pixel par pixel sur les légendes du jeu (captures de l'auteur du 9 déc.). Un champ n'a qu'une couleur (pas de
 //! texture ni de points comme le jeu) ; ce qu'on ne sait pas lire reste sans couleur.
 use super::map::{FieldInfo, FieldShape, LegendEntry, Mode};
-use crate::i18n::fmt_dec;
+use crate::i18n::{percent, fmt_dec, tr, trf};
 use crate::settings::Lang;
 use eframe::egui::Color32;
 use std::collections::{HashMap, HashSet};
@@ -60,13 +60,12 @@ pub fn cond_key(c: Cond) -> &'static str {
 }
 
 pub fn cond_label(lang: Lang, c: Cond) -> &'static str {
-    let fr = lang == Lang::Fr;
     match c {
-        Cond::Plow => if fr { "Doit être labouré" } else { "Needs plowing" },
-        Cond::Stones => if fr { "Pierres" } else { "Stones" },
-        Cond::Weeds => if fr { "Mauvaises herbes" } else { "Weeds" },
-        Cond::Roll => if fr { "Doit être plombé" } else { "Needs rolling" },
-        Cond::Water => if fr { "Arrosé" } else { "Irrigated" },
+        Cond::Plow => tr(lang, "map_layers.cond.plow"),
+        Cond::Stones => tr(lang, "map_layers.cond.stones"),
+        Cond::Weeds => tr(lang, "map_layers.cond.weeds"),
+        Cond::Roll => tr(lang, "map_layers.cond.roll"),
+        Cond::Water => tr(lang, "map_layers.cond.water"),
     }
 }
 
@@ -180,13 +179,10 @@ pub fn seed_color(rate: u8) -> Color32 {
 }
 
 pub fn seed_name(lang: Lang, rate: u8) -> &'static str {
-    match (rate, lang) {
-        (1, Lang::Fr) => "Faible",
-        (2, Lang::Fr) => "Standard",
-        (_, Lang::Fr) => "Élevé",
-        (1, Lang::En) => "Low",
-        (2, Lang::En) => "Standard",
-        (_, Lang::En) => "High",
+    match rate {
+        1 => tr(lang, "map_layers.seed.low"),
+        2 => tr(lang, "map_layers.seed.standard"),
+        _ => tr(lang, "map_layers.seed.high"),
     }
 }
 
@@ -301,7 +297,6 @@ fn entry(key: String, label: String, color: Color32, stops: Vec<Color32>) -> Leg
 
 /// Lignes de légende du filtre, toutes présentes (même à 0 champ), avec le nombre de champs et la surface de chacune.
 pub fn legend(lang: Lang, mode: Mode, shapes: &[FieldShape], infos: &HashMap<i64, FieldInfo>, include_others: bool) -> Vec<LegendEntry> {
-    let fr = lang == Lang::Fr;
     let mut rows: Vec<LegendEntry> = match mode {
         Mode::Soil => {
             let mut v: Vec<LegendEntry> = COND_LEGEND
@@ -313,46 +308,46 @@ pub fn legend(lang: Lang, mode: Mode, shapes: &[FieldShape], infos: &HashMap<i64
                 })
                 .collect();
             // les champs sans problème et ceux pas encore lus ont leur propre ligne (sinon leur couleur n'est expliquée nulle part)
-            v.push(entry("ok".into(), (if fr { "Rien à signaler" } else { "Nothing to report" }).into(), rgb(SOIL_OK), vec![]));
-            v.push(entry("?".into(), (if fr { "Pas encore lu" } else { "Not read yet" }).into(), rgb(UNKNOWN), vec![]));
+            v.push(entry("ok".into(), tr(lang, "map_layers.legend.ok").into(), rgb(SOIL_OK), vec![]));
+            v.push(entry("?".into(), tr(lang, "map_layers.legend.unread").into(), rgb(UNKNOWN), vec![]));
             v
         }
         Mode::Todo => {
             let mut v: Vec<LegendEntry> = TODO_KINDS.iter().map(|k| entry(todo_key(*k).into(), super::todo::label(lang, *k).to_string(), todo_color(*k), vec![])).collect();
-            v.push(entry("none".into(), (if fr { "Rien à faire" } else { "Nothing to do" }).into(), rgb(TODO_NONE), vec![]));
+            v.push(entry("none".into(), tr(lang, "map_layers.legend.todo_none").into(), rgb(TODO_NONE), vec![]));
             v
         }
         Mode::Lands => vec![
-            entry("other".into(), (if fr { "Non en votre possession" } else { "Not owned" }).into(), rgb(0x3a434a), vec![]),
-            entry("selected".into(), (if fr { "Actuellement sélectionné" } else { "Currently selected" }).into(), rgb(0x5f9a1c), vec![]),
-            entry("own".into(), (if fr { "Ma ferme" } else { "My farm" }).into(), rgb(0x93c421), vec![]),
+            entry("other".into(), tr(lang, "map_layers.legend.not_owned").into(), rgb(0x3a434a), vec![]),
+            entry("selected".into(), tr(lang, "map_layers.legend.selected").into(), rgb(0x5f9a1c), vec![]),
+            entry("own".into(), tr(lang, "map_layers.legend.own").into(), rgb(0x93c421), vec![]),
         ],
         Mode::PfSoil => {
             let mut v: Vec<LegendEntry> = (1..=4).map(|t| entry(t.to_string(), super::fields::soil_name(lang, t).to_string(), soil_type_color(t), vec![])).collect();
-            v.push(entry("?".into(), (if fr { "Non analysé" } else { "Not analysed" }).into(), rgb(UNKNOWN), vec![]));
+            v.push(entry("?".into(), tr(lang, "map_layers.legend.not_analysed").into(), rgb(UNKNOWN), vec![]));
             v
         }
         Mode::PfPh => {
             let cols = ph_colors();
             let mut v: Vec<LegendEntry> = PH_STOPS.iter().enumerate().map(|(i, p)| entry(format!("ph{i}"), fmt_dec(lang, *p as f64, 2), cols[i], vec![])).collect();
-            v.push(entry("?".into(), (if fr { "Non analysé" } else { "Not analysed" }).into(), rgb(UNKNOWN), vec![]));
+            v.push(entry("?".into(), tr(lang, "map_layers.legend.not_analysed").into(), rgb(UNKNOWN), vec![]));
             v
         }
         Mode::PfNitrogen => {
             let cols = n_colors();
             let mut v: Vec<LegendEntry> = (0..12).map(|i| entry(format!("n{i}"), format!("{} kg/ha", i * 20), cols[i], vec![])).collect();
-            v.push(entry("?".into(), (if fr { "Non analysé" } else { "Not analysed" }).into(), rgb(UNKNOWN), vec![]));
+            v.push(entry("?".into(), tr(lang, "map_layers.legend.not_analysed").into(), rgb(UNKNOWN), vec![]));
             v
         }
         Mode::PfYield => {
             let cols: Vec<Color32> = (0..7).map(|b| yield_color(50.0 + 12.5 * b as f64)).collect();
-            let mut v: Vec<LegendEntry> = (0..7).map(|b| entry(format!("y{b}"), format!("{} %", fmt_dec(lang, 50.0 + 12.5 * b as f64, 1)), cols[b], vec![])).collect();
-            v.push(entry("?".into(), (if fr { "Pas de récolte enregistrée" } else { "No harvest recorded" }).into(), rgb(UNKNOWN), vec![]));
+            let mut v: Vec<LegendEntry> = (0..7).map(|b| entry(format!("y{b}"), format!("{}{pc}", fmt_dec(lang, 50.0 + 12.5 * b as f64, 1), pc = percent(lang)), cols[b], vec![])).collect();
+            v.push(entry("?".into(), tr(lang, "map_layers.legend.no_harvest").into(), rgb(UNKNOWN), vec![]));
             v
         }
         Mode::PfSeed => {
             let mut v: Vec<LegendEntry> = (1..=3u8).map(|r| entry(format!("s{r}"), seed_name(lang, r).to_string(), seed_color(r), vec![])).collect();
-            v.push(entry("?".into(), (if fr { "Pas de semis enregistré" } else { "No sowing recorded" }).into(), rgb(UNKNOWN), vec![]));
+            v.push(entry("?".into(), tr(lang, "map_layers.legend.no_sowing").into(), rgb(UNKNOWN), vec![]));
             v
         }
         _ => Vec::new(),
@@ -385,25 +380,24 @@ pub fn legend(lang: Lang, mode: Mode, shapes: &[FieldShape], infos: &HashMap<i64
 
 /// Phrase de l'infobulle d'un champ pour ce filtre.
 pub fn summary(lang: Lang, mode: Mode, i: &FieldInfo) -> String {
-    let fr = lang == Lang::Fr;
     match mode {
         Mode::Soil => {
             let l: Vec<&str> = COND_ORDER.iter().filter(|c| cond_applies(**c, i)).map(|c| cond_label(lang, *c)).collect();
             if i.soil.is_none() {
-                (if fr { "pas encore lu" } else { "not read yet" }).to_string()
+                tr(lang, "map_layers.summary.unread").to_string()
             } else if l.is_empty() {
-                (if fr { "rien à signaler" } else { "nothing to report" }).to_string()
+                tr(lang, "map_layers.summary.ok").to_string()
             } else {
                 l.join(", ").to_lowercase()
             }
         }
         Mode::Todo => match i.todo {
             Some(k) => super::todo::label(lang, k).to_lowercase(),
-            None => (if fr { "rien à faire" } else { "nothing to do" }).to_string(),
+            None => tr(lang, "map_layers.summary.todo_none").to_string(),
         },
-        Mode::Lands => (if i.selected { if fr { "sélectionné" } else { "selected" } } else if i.owned { if fr { "ma ferme" } else { "my farm" } } else if fr { "pas à toi" } else { "not yours" }).to_string(),
+        Mode::Lands => tr(lang, if i.selected { "map_layers.summary.selected" } else if i.owned { "map_layers.summary.own" } else { "map_layers.summary.not_owned" }).to_string(),
         Mode::PfSoil | Mode::PfPh | Mode::PfNitrogen => match i.pf.as_ref().filter(|p| p.analysed) {
-            None => (if fr { "non analysé" } else { "not analysed" }).to_string(),
+            None => tr(lang, "map_layers.summary.not_analysed").to_string(),
             Some(p) => match mode {
                 Mode::PfSoil => super::fields::soil_name(lang, p.soil).to_string(),
                 Mode::PfPh => format!("pH {}", fmt_dec(lang, p.ph, 2)),
@@ -411,12 +405,12 @@ pub fn summary(lang: Lang, mode: Mode, i: &FieldInfo) -> String {
             },
         },
         Mode::PfYield => match i.pf.as_ref().and_then(|p| p.yield_pct) {
-            None => (if fr { "pas de récolte enregistrée" } else { "no harvest recorded" }).to_string(),
-            Some(y) => format!("{} % {}", fmt_dec(lang, y, 1), if fr { "du rendement attendu" } else { "of the expected yield" }),
+            None => tr(lang, "map_layers.summary.no_harvest").to_string(),
+            Some(y) => trf(lang, "map_layers.summary.yield", &[("pct", &fmt_dec(lang, y, 1))]),
         },
         Mode::PfSeed => match i.pf.as_ref().and_then(|p| p.seed_rate) {
-            None => (if fr { "pas de semis enregistré" } else { "no sowing recorded" }).to_string(),
-            Some(r) => format!("{} {}", if fr { "taux de semis" } else { "seeding rate" }, seed_name(lang, r).to_lowercase()),
+            None => tr(lang, "map_layers.summary.no_sowing").to_string(),
+            Some(r) => trf(lang, "map_layers.summary.seed_rate", &[("rate", &seed_name(lang, r).to_lowercase())]),
         },
         _ => String::new(),
     }

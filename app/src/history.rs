@@ -1,4 +1,5 @@
 //! Historique local (SQLite), une base par sauvegarde. On n'y garde que ce que le jeu ne conserve pas (argent dans le temps, etc.).
+use crate::i18n::trf;
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
 
@@ -81,12 +82,9 @@ pub enum Problem {
 
 impl Problem {
     pub fn text(&self, lang: crate::settings::Lang) -> String {
-        let fr = lang == crate::settings::Lang::Fr;
-        match (self, fr) {
-            (Problem::Open(e), true) => format!("Historique et alertes indisponibles : la base de cette sauvegarde ne s'ouvre pas ({e}). Nouvel essai automatique."),
-            (Problem::Open(e), false) => format!("History and alerts unavailable: this savegame's database cannot be opened ({e}). Retrying automatically."),
-            (Problem::Backup(e), true) => format!("Historique en pause : la partie est revenue en arrière et la copie de sécurité a échoué ({e}). Nouvel essai automatique."),
-            (Problem::Backup(e), false) => format!("History paused: the game went back in time and the safety copy failed ({e}). Retrying automatically."),
+        match self {
+            Problem::Open(e) => trf(lang, "history.open_failed", &[("error", e)]),
+            Problem::Backup(e) => trf(lang, "history.backup_failed", &[("error", &crate::i18n::detail(lang, e))]),
         }
     }
 }
@@ -158,7 +156,7 @@ impl History {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         if path.exists() {
-            return Err("copie déjà présente".to_string());
+            return Err("history.copy_exists".to_string());
         }
         self.conn.execute("VACUUM INTO ?1", params![path.to_string_lossy()]).map(|_| ()).map_err(|e| {
             let _ = std::fs::remove_file(path); // copie incomplète

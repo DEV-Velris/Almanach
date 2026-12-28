@@ -6,7 +6,7 @@ A local dashboard for your **Farming Simulator 25** farm. A small read-only mod 
 
 - **Everything stays on your PC.** No server, no account, no web view. The only network access is the update check (github.com, nothing from your game is sent), and you can turn it off. The app is a single ~18 MB executable (egui, Rust) and uses about 90 MB of RAM.
 - **Read-only.** The mod never changes your game. It observes.
-- **French and English** interface, with a settings page (units, language, thresholds, notifications).
+- **English, French and Polish** interface, with a settings page (units, language, thresholds, notifications).
 - Developed and tested on the **Le Mechet** map in single player, with Precision Farming, Advanced Damage System, Bank And Credit and a litres-to-tonnes mod, and also tried on **Catuaí** (the Beans & Alpacas DLC map) and **Kinlaig** (the Highlands Fishing DLC map). Every map loads; the map screen shows a background for most of them (see *Map backgrounds* below).
 
 > Not affiliated with GIANTS Software. *Farming Simulator* is a trademark of GIANTS Software.
@@ -107,6 +107,8 @@ A journal of the alerts that are still true (harvest ready, weeds, low pH, low f
 1. Close the game and run **`Almanach-Setup.exe`** (no administrator rights). It installs the app, adds it to the Start menu and copies the mod into your mods folder, including a moved one.
 2. Start the game, activate the mod for your savegame and load it. The mod writes its files when the savegame starts (a short pause of about 4 seconds at the "Start" click) and keeps them up to date while you play.
 3. Open **Almanach** from the Start menu.
+
+On a first install the setup asks for the language (your Windows language is preselected); you can change it later in Settings.
 
 **Updates**: the app tells you when a new version is out and installs it in one click, app and mod together (close the game first). It only runs an installer signed with the project's update key. The check at startup can be turned off in Settings.
 

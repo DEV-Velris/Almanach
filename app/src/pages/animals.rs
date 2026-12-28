@@ -1,6 +1,6 @@
 //! Écran « Animaux » : un bâtiment par ligne (animaux, santé, productivité, nourriture, paille), fiche du bâtiment.
 use crate::data::*;
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
 use crate::history::HistoryView;
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
@@ -46,30 +46,22 @@ impl Default for AnimalsState {
 }
 
 pub fn type_label(lang: Lang, ty: &str, plural: bool) -> &'static str {
-    let fr = lang == Lang::Fr;
-    match (ty, fr, plural) {
-        ("COW", true, true) => "Vaches",
-        ("COW", true, false) => "Vache",
-        ("COW", false, _) => "Cows",
-        ("SHEEP", true, true) => "Moutons",
-        ("SHEEP", true, false) => "Mouton",
-        ("SHEEP", false, _) => "Sheep",
-        ("PIG", true, true) => "Porcs",
-        ("PIG", true, false) => "Porc",
-        ("PIG", false, _) => "Pigs",
-        ("HORSE", true, true) => "Chevaux",
-        ("HORSE", true, false) => "Cheval",
-        ("HORSE", false, _) => "Horses",
-        ("CHICKEN", true, _) => "Poules",
-        ("CHICKEN", false, _) => "Chickens",
-        ("ALPACA", true, _) => "Alpagas",
-        ("ALPACA", false, _) => "Alpacas",
-        ("GOAT", true, _) => "Chèvres",
-        ("GOAT", false, _) => "Goats",
-        ("WATERBUFFALO", true, _) | ("WATER_BUFFALO", true, _) => "Buffles",
-        ("WATERBUFFALO", false, _) | ("WATER_BUFFALO", false, _) => "Buffalo",
-        _ => "?",
-    }
+    let key = match (ty, plural) {
+        ("COW", true) => "animals.type.cow",
+        ("COW", false) => "animals.type.cow_single",
+        ("SHEEP", true) => "animals.type.sheep",
+        ("SHEEP", false) => "animals.type.sheep_single",
+        ("PIG", true) => "animals.type.pig",
+        ("PIG", false) => "animals.type.pig_single",
+        ("HORSE", true) => "animals.type.horse",
+        ("HORSE", false) => "animals.type.horse_single",
+        ("CHICKEN", _) => "animals.type.chicken",
+        ("ALPACA", _) => "animals.type.alpaca",
+        ("GOAT", _) => "animals.type.goat",
+        ("WATERBUFFALO", _) | ("WATER_BUFFALO", _) => "animals.type.buffalo",
+        _ => return "?",
+    };
+    tr(lang, key)
 }
 
 /// Espèces présentes dans un bâtiment. Le jeu range les chèvres dans le type « SHEEP » (une bergerie accueille les deux) : pour ce type
@@ -97,46 +89,46 @@ pub fn building_label(lang: Lang, h: &Value) -> String {
     species(h).iter().map(|t| type_label(lang, t, true)).collect::<Vec<_>>().join(" · ")
 }
 
-/// Races et robes : (clé du jeu, français, anglais). Le jeu fournit ces noms en anglais seulement, on les traduit ici.
-const BREEDS: &[(&str, &str, &str)] = &[
-    ("COW_HOLSTEIN", "Holstein", "Holstein"),
-    ("COW_ANGUS", "Angus", "Angus"),
-    ("COW_LIMOUSIN", "Limousine", "Limousin"),
-    ("COW_SWISS_BROWN", "Brune suisse", "Swiss brown"),
-    ("COW_BROWN_SWISS", "Brune suisse", "Brown Swiss"),
-    ("COW_CHAROLAISE", "Charolaise", "Charolais"),
-    ("COW_MONTBELIARDE", "Montbéliarde", "Montbéliarde"),
-    ("COW_HEREFORD", "Hereford", "Hereford"),
-    ("COW_WATERBUFFALO", "Buffle", "Water buffalo"),
-    ("WATERBUFFALO_BULL", "Buffle", "Water buffalo"),
-    ("PIG_LANDRACE", "Landrace", "Landrace"),
-    ("PIG_BLACK_PIED", "Noir pie", "Black pied"),
-    ("PIG_PIETRAIN", "Piétrain", "Pietrain"),
-    ("HORSE_GRAY", "Gris", "Gray"),
-    ("HORSE_GREY", "Gris", "Grey"),
-    ("HORSE_BAY", "Bai", "Bay"),
-    ("HORSE_BLACK", "Noir", "Black"),
-    ("HORSE_CHESTNUT", "Alezan", "Chestnut"),
-    ("HORSE_DUN", "Louvet", "Dun"),
-    ("HORSE_PALOMINO", "Palomino", "Palomino"),
-    ("HORSE_SEAL_BROWN", "Bai brun", "Seal brown"),
-    ("HORSE_PINTO", "Pie", "Pinto"),
-    ("HORSE_BUCKSKIN", "Isabelle", "Buckskin"),
-    ("HORSE_ROAN", "Rouan", "Roan"),
-    ("GOAT", "Chèvre", "Goat"),
-    ("SHEEP_BLACK_WELSH", "Welsh noir", "Black Welsh"),
-    ("SHEEP_LANDRACE", "Landrace", "Landrace"),
-    ("SHEEP_SWISS_MOUNTAIN", "Montagne suisse", "Swiss mountain"),
-    ("CHICKEN_BROWN", "Poule brune", "Brown chicken"),
-    ("CHICKEN_WHITE", "Poule blanche", "White chicken"),
-    ("CHICKEN_ROOSTER", "Coq", "Rooster"),
-    ("ALPACA", "Alpaga", "Alpaca"),
+/// Races et robes : (clé du jeu, clé de traduction). Le jeu fournit ces noms en anglais seulement, on les traduit ici.
+const BREEDS: &[(&str, &str)] = &[
+    ("COW_HOLSTEIN", "animals.breed.cow_holstein"),
+    ("COW_ANGUS", "animals.breed.cow_angus"),
+    ("COW_LIMOUSIN", "animals.breed.cow_limousin"),
+    ("COW_SWISS_BROWN", "animals.breed.cow_swiss_brown"),
+    ("COW_BROWN_SWISS", "animals.breed.cow_brown_swiss"),
+    ("COW_CHAROLAISE", "animals.breed.cow_charolaise"),
+    ("COW_MONTBELIARDE", "animals.breed.cow_montbeliarde"),
+    ("COW_HEREFORD", "animals.breed.cow_hereford"),
+    ("COW_WATERBUFFALO", "animals.breed.cow_waterbuffalo"),
+    ("WATERBUFFALO_BULL", "animals.breed.waterbuffalo_bull"),
+    ("PIG_LANDRACE", "animals.breed.pig_landrace"),
+    ("PIG_BLACK_PIED", "animals.breed.pig_black_pied"),
+    ("PIG_PIETRAIN", "animals.breed.pig_pietrain"),
+    ("HORSE_GRAY", "animals.breed.horse_gray"),
+    ("HORSE_GREY", "animals.breed.horse_grey"),
+    ("HORSE_BAY", "animals.breed.horse_bay"),
+    ("HORSE_BLACK", "animals.breed.horse_black"),
+    ("HORSE_CHESTNUT", "animals.breed.horse_chestnut"),
+    ("HORSE_DUN", "animals.breed.horse_dun"),
+    ("HORSE_PALOMINO", "animals.breed.horse_palomino"),
+    ("HORSE_SEAL_BROWN", "animals.breed.horse_seal_brown"),
+    ("HORSE_PINTO", "animals.breed.horse_pinto"),
+    ("HORSE_BUCKSKIN", "animals.breed.horse_buckskin"),
+    ("HORSE_ROAN", "animals.breed.horse_roan"),
+    ("GOAT", "animals.breed.goat"),
+    ("SHEEP_BLACK_WELSH", "animals.breed.sheep_black_welsh"),
+    ("SHEEP_LANDRACE", "animals.breed.sheep_landrace"),
+    ("SHEEP_SWISS_MOUNTAIN", "animals.breed.sheep_swiss_mountain"),
+    ("CHICKEN_BROWN", "animals.breed.chicken_brown"),
+    ("CHICKEN_WHITE", "animals.breed.chicken_white"),
+    ("CHICKEN_ROOSTER", "animals.breed.chicken_rooster"),
+    ("ALPACA", "animals.breed.alpaca"),
 ];
 
 /// « COW_MONTBELIARDE » -> « Montbéliarde » (traduit si connu, sinon le nom du jeu mis en forme)
 pub fn subtype_label(lang: Lang, sub: &str) -> String {
-    if let Some((_, fr, en)) = BREEDS.iter().find(|(k, _, _)| *k == sub) {
-        return (if lang == Lang::Fr { *fr } else { *en }).to_string();
+    if let Some((_, text)) = BREEDS.iter().find(|(k, _)| *k == sub) {
+        return tr(lang, text).to_string();
     }
     let name = sub.split_once('_').map(|(_, r)| r).unwrap_or(sub).replace('_', " ").to_lowercase();
     let mut c = name.chars();
@@ -193,10 +185,10 @@ fn average_health(buildings: &[&Value]) -> Option<f64> {
     (n > 0.0).then(|| known.iter().map(|x| x.0 * x.1).sum::<f64>() / n)
 }
 
-fn pct_cell(ui: &mut egui::Ui, v: Option<f64>, low: f64) {
+fn pct_cell(ui: &mut egui::Ui, lang: Lang, v: Option<f64>, low: f64) {
     match v {
         Some(p) => {
-            ui.label(RichText::new(format!("{:.0} %", p)).size(12.0).color(if p < low { pal().orange } else { pal().text }));
+            ui.label(RichText::new(format!("{:.0}{pc}", p, pc = percent(lang))).size(12.0).color(if p < low { pal().orange } else { pal().text }));
         }
         None => {
             ui.label(muted("—"));
@@ -232,29 +224,28 @@ fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>, color: Color32) {
 }
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut AnimalsState) -> AnimalsAction {
-    let fr = lang == Lang::Fr;
     let mut act = AnimalsAction::default();
     let units = Units::new(snap, settings);
     let all: Vec<&Value> = list(snap.data("husbandries")).iter().collect();
     let with_animals: Vec<&Value> = all.iter().copied().filter(|h| f(h, "animals") > 0.0 && !is_muted(hist, s(h, "id"))).collect();
     let total: f64 = all.iter().map(|h| f(h, "animals")).sum();
     let health_avg = average_health(&with_animals);
-    let (health_txt, health_ok) = (health_avg.map(|v| format!("{} %", fmt_dec(lang, v, 0))).unwrap_or("—".into()), health_avg.map(|v| v >= 99.5).unwrap_or(true));
+    let (health_txt, health_ok) = (health_avg.map(|v| format!("{}{pc}", fmt_dec(lang, v, 0), pc = percent(lang))).unwrap_or("—".into()), health_avg.map(|v| v >= 99.5).unwrap_or(true));
     let min_prod = with_animals.iter().filter_map(|h| h.get("productivity").and_then(Value::as_f64).map(|p| (p, s(h, "name")))).min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let food_min = settings.rules.food_min;
     let critical: Vec<(&str, f64)> = with_animals.iter().filter_map(|h| food_pct(h).filter(|p| *p < food_min).map(|p| (s(h, "name"), p))).collect();
 
-    ui.label(muted(format!("{} {} · {} {}", fmt_int(lang, total), if fr { "animaux" } else { "animals" }, all.len(), if fr { "bâtiments" } else { "buildings" })));
+    ui.label(muted(trf(lang, "animals.summary", &[("animals", &fmt_int(lang, total)), ("buildings", &all.len())])));
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Animaux" } else { "Animals" }, &fmt_int(lang, total), &format!("{} {} {}", if fr { "dans" } else { "in" }, all.len(), if fr { "bâtiments" } else { "buildings" }), pal().muted, pal().text),
-        1 => kpi(ui, if fr { "Santé moyenne" } else { "Average health" }, &health_txt, if health_avg.is_none() { "" } else if health_ok { if fr { "aucun animal malade" } else { "no sick animal" } } else if fr { "à surveiller" } else { "keep an eye" }, if health_ok { pal().green } else { pal().orange }, pal().text),
-        2 => kpi(ui, if fr { "Productivité minimale" } else { "Lowest productivity" }, &min_prod.map(|(p, _)| format!("{p:.0} %")).unwrap_or("—".into()), &min_prod.map(|(_, n)| n.to_string()).unwrap_or_default(), pal().orange, pal().text),
+        0 => kpi(ui, tr(lang, "animals.animals"), &fmt_int(lang, total), &trf(lang, "animals.kpi.in_buildings", &[("n", &all.len())]), pal().muted, pal().text),
+        1 => kpi(ui, tr(lang, "animals.kpi.avg_health"), &health_txt, if health_avg.is_none() { "" } else { tr(lang, if health_ok { "animals.kpi.no_sick" } else { "animals.kpi.watch" }) }, if health_ok { pal().green } else { pal().orange }, pal().text),
+        2 => kpi(ui, tr(lang, "animals.kpi.min_productivity"), &min_prod.map(|(p, _)| format!("{p:.0}{pc}", pc = percent(lang))).unwrap_or("—".into()), &min_prod.map(|(_, n)| n.to_string()).unwrap_or_default(), pal().orange, pal().text),
         _ => kpi(
             ui,
-            if fr { "Nourriture critique" } else { "Critical food" },
-            &format!("{} {}", critical.len(), if fr { "bâtiments" } else { "buildings" }),
-            &critical.iter().map(|(n, p)| format!("{} {:.0} %", n, p)).collect::<Vec<_>>().join(" · "),
+            tr(lang, "animals.kpi.critical_food"),
+            &trf(lang, "animals.kpi.n_buildings", &[("n", &critical.len())]),
+            &critical.iter().map(|(n, p)| format!("{} {:.0}{pc}", n, p, pc = percent(lang))).collect::<Vec<_>>().join(" · "),
             pal().red,
             if critical.is_empty() { pal().text } else { pal().red },
         ),
@@ -266,7 +257,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    if chip(ui, st.filter.is_none(), &format!("{} {}", if fr { "Tous" } else { "All" }, all.len())).clicked() {
+                    if chip(ui, st.filter.is_none(), &format!("{} {}", tr(lang, "animals.filter.all"), all.len())).clicked() {
                         st.filter = None;
                     }
                     let mut types: Vec<&str> = all.iter().flat_map(|h| species(h)).collect();
@@ -286,13 +277,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     if st.asc { o } else { o.reverse() }
                 });
                 let heads = [
-                    (Col::Name, if fr { "Bâtiment" } else { "Building" }),
-                    (Col::Animals, if fr { "Animaux" } else { "Animals" }),
-                    (Col::Health, if fr { "Santé" } else { "Health" }),
-                    (Col::Productivity, if fr { "Product." } else { "Product." }),
-                    (Col::Food, if fr { "Nourriture" } else { "Food" }),
-                    (Col::Straw, if fr { "Paille" } else { "Straw" }),
-                    (Col::Water, if fr { "Eau" } else { "Water" }),
+                    (Col::Name, tr(lang, "animals.col.building")),
+                    (Col::Animals, tr(lang, "animals.animals")),
+                    (Col::Health, tr(lang, "animals.col.health")),
+                    (Col::Productivity, tr(lang, "animals.col.productivity")),
+                    (Col::Food, tr(lang, "animals.col.food")),
+                    (Col::Straw, tr(lang, "animals.straw")),
+                    (Col::Water, tr(lang, "animals.col.water")),
                 ];
                 let widths = col_widths(ui.available_width(), &[3.0, 2.0, 1.0, 1.1, 1.4, 1.0, 1.0]);
                 table_header(ui, &widths, |i, ui| {
@@ -315,7 +306,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         0 => {
                             ui.vertical(|ui| {
                                 ui.add(egui::Label::new(RichText::new(s(h, "name")).size(12.5).strong().color(if is_muted(hist, id) { pal().muted } else { pal().text })).truncate());
-                                ui.label(muted(format!("{}{}", building_label(lang, h), if is_muted(hist, id) { if fr { " · non surveillé" } else { " · not monitored" } } else { "" })));
+                                ui.label(muted(format!("{}{}", building_label(lang, h), if is_muted(hist, id) { tr(lang, "animals.not_monitored") } else { "" })));
                             });
                         }
                         1 => {
@@ -324,7 +315,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         }
                         2 => match health(h) {
                             Some(v) if n > 0.0 => {
-                                ui.label(RichText::new(format!("{v:.0} %")).size(12.0));
+                                ui.label(RichText::new(format!("{v:.0}{pc}", pc = percent(lang))).size(12.0));
                             }
                             _ => {
                                 ui.label(muted("—"));
@@ -332,7 +323,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         },
                         3 => match h.get("productivity").and_then(Value::as_f64) {
                             Some(v) if n > 0.0 => {
-                                ui.label(RichText::new(format!("{v:.0} %")).size(12.0));
+                                ui.label(RichText::new(format!("{v:.0}{pc}", pc = percent(lang))).size(12.0));
                             }
                             _ => {
                                 ui.label(muted("—"));
@@ -343,10 +334,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             if let Some(p) = p {
                                 bar(ui, (p / 100.0) as f32, if p < food_min / 2.0 { pal().red } else if p < food_min { pal().orange } else { pal().green }, 44.0);
                             }
-                            pct_cell(ui, p, food_min);
+                            pct_cell(ui, lang, p, food_min);
                         }
-                        5 => pct_cell(ui, straw_pct(h), settings.rules.straw_min),
-                        _ => pct_cell(ui, water_pct(h), settings.rules.water_min),
+                        5 => pct_cell(ui, lang, straw_pct(h), settings.rules.straw_min),
+                        _ => pct_cell(ui, lang, water_pct(h), settings.rules.water_min),
                     });
                     if resp.clicked() {
                         st.selected = Some(id.to_string());
@@ -358,7 +349,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.set_width(ui.available_width());
                 let sel = st.selected.as_deref().and_then(|id| all.iter().copied().find(|h| s(h, "id") == id)).or_else(|| with_animals.first().copied());
                 let Some(h) = sel else {
-                    ui.label(muted(if fr { "Aucun bâtiment." } else { "No building." }));
+                    ui.label(muted(tr(lang, "animals.sheet.no_building")));
                     return;
                 };
                 ui.horizontal(|ui| {
@@ -366,25 +357,25 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, &building_label(lang, h), pal().accent));
                 });
                 let muted_now = is_muted(hist, s(h, "id"));
-                if button(ui, if muted_now { if fr { "Surveiller à nouveau ce bâtiment" } else { "Monitor this building again" } } else if fr { "Ne plus surveiller (alertes, bandeaux)" } else { "Stop monitoring (alerts, banners)" }).clicked() {
+                if button(ui, tr(lang, if muted_now { "animals.sheet.monitor" } else { "animals.sheet.mute" })).clicked() {
                     act.mute = Some((format!("husb:{}", s(h, "id")), !muted_now));
                 }
                 ui.add_space(4.0);
                 let clusters = arr(h, "clusters");
                 if clusters.is_empty() {
-                    ui.label(muted(if fr { "Aucun animal dans ce bâtiment." } else { "No animal in this building." }));
+                    ui.label(muted(tr(lang, "animals.sheet.no_animal")));
                 } else {
-                    ui.label(RichText::new(if fr { "GROUPES" } else { "GROUPS" }).size(10.0).color(pal().faint).strong());
+                    ui.label(RichText::new(tr(lang, "animals.section.groups")).size(10.0).color(pal().faint).strong());
                     for c in clusters {
                         egui::Frame::new().fill(pal().panel2).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 let n_c = f(c, "animals") as i64;
-                                ui.label(RichText::new(format!("{} · {} {}", subtype_label(lang, s(c, "subType")), n_c, if fr { if n_c > 1 { "têtes" } else { "tête" } } else { "head" })).size(12.5).strong());
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} € / {}", fmt_int(lang, f(c, "sellPrice")), if fr { "tête" } else { "head" })).size(12.0).strong().color(pal().accent)));
+                                ui.label(RichText::new(trn(lang, "animals.group.title", n_c, &[("breed", &subtype_label(lang, s(c, "subType"))), ("n", &n_c)])).size(12.5).strong());
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(trf(lang, "animals.group.price", &[("price", &fmt_int(lang, f(c, "sellPrice")))])).size(12.0).strong().color(pal().accent)));
                             });
                             let extra = arr(c, "infos").iter().filter(|i| s(i, "title") != "Santé").map(|i| format!("{} {}", s(i, "title").to_lowercase(), s(i, "text"))).collect::<Vec<_>>().join(" · ");
-                            ui.label(muted(format!("{} {} {} · {} {:.0} %{}", if fr { "âge" } else { "age" }, f(c, "age") as i64, if fr { "mois" } else { "months" }, if fr { "santé" } else { "health" }, f(c, "health"), if extra.is_empty() { String::new() } else { format!(" · {extra}") })));
+                            ui.label(muted(trf(lang, "animals.group.details", &[("age", &(f(c, "age") as i64)), ("health", &format!("{:.0}", f(c, "health"))), ("extra", &if extra.is_empty() { String::new() } else { format!(" · {extra}") })])));
                         });
                         ui.add_space(4.0);
                     }
@@ -392,12 +383,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 let food = arr(h, "food");
                 if !food.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(if fr { "NOURRITURE" } else { "FOOD" }).size(10.0).color(pal().faint).strong());
+                    ui.label(RichText::new(tr(lang, "animals.section.food")).size(10.0).color(pal().faint).strong());
                     // durée restante : d'abord au rythme de consommation du jeu (mod 1.3.4+), sinon d'après la baisse observée du stock total
                     let food_flow = f(h, "foodPerDay");
                     let food_est = crate::autonomy::flow_days(f(h, "foodTotal"), food_flow).map(crate::autonomy::Estimate::Observed).or_else(|| crate::autonomy::from_points(hist.levels.get(&format!("food:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), f(h, "foodTotal")));
                     if food_flow > 0.0 {
-                        ui.label(muted(format!("{} {} / {}", if fr { "consomme" } else { "uses" }, units.liters(lang, food_flow), if fr { "jour" } else { "day" })));
+                        ui.label(muted(trf(lang, "animals.sheet.uses_per_day", &[("qty", &units.liters(lang, food_flow))])));
                     }
                     if let Some(e) = food_est {
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
@@ -419,13 +410,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     }
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new(if fr { "STOCKS DU BÂTIMENT" } else { "BUILDING STOCKS" }).size(10.0).color(pal().faint).strong());
+                ui.label(RichText::new(tr(lang, "animals.section.stocks")).size(10.0).color(pal().faint).strong());
                 if let Some(stw) = h.get("straw") {
                     let (v, cap) = (f(stw, "level"), f(stw, "capacity"));
-                    kv(ui, if fr { "Paille" } else { "Straw" }, format!("{} / {}", units.qty(lang, "STRAW", v), units.qty(lang, "STRAW", cap)), pal().text);
+                    kv(ui, tr(lang, "animals.straw"), format!("{} / {}", units.qty(lang, "STRAW", v), units.qty(lang, "STRAW", cap)), pal().text);
                     let straw_flow = f(h, "strawPerDay");
                     if straw_flow > 0.0 {
-                        ui.label(muted(format!("{} {} / {}", if fr { "consomme" } else { "uses" }, units.qty(lang, "STRAW", straw_flow), if fr { "jour" } else { "day" })));
+                        ui.label(muted(trf(lang, "animals.sheet.uses_per_day", &[("qty", &units.qty(lang, "STRAW", straw_flow))])));
                     }
                     if let Some(e) = crate::autonomy::flow_days(v, straw_flow).map(crate::autonomy::Estimate::Observed).or_else(|| crate::autonomy::from_points(hist.levels.get(&format!("straw:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), v)) {
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
@@ -436,10 +427,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 }
                 if let Some(w) = h.get("water") {
                     let (v, cap) = (f(w, "level"), f(w, "capacity"));
-                    kv(ui, if fr { "Eau (cuve manuelle)" } else { "Water (manual trough)" }, format!("{} / {}", units.liters(lang, v), units.liters(lang, cap)), if water_pct(h).map(|p| p < settings.rules.water_min).unwrap_or(false) { pal().orange } else { pal().text });
+                    kv(ui, tr(lang, "animals.sheet.water_manual"), format!("{} / {}", units.liters(lang, v), units.liters(lang, cap)), if water_pct(h).map(|p| p < settings.rules.water_min).unwrap_or(false) { pal().orange } else { pal().text });
                     let water_flow = f(h, "waterPerDay");
                     if water_flow > 0.0 {
-                        ui.label(muted(format!("{} {} / {}", if fr { "consomme" } else { "uses" }, units.liters(lang, water_flow), if fr { "jour" } else { "day" })));
+                        ui.label(muted(trf(lang, "animals.sheet.uses_per_day", &[("qty", &units.liters(lang, water_flow))])));
                     }
                     if let Some(e) = crate::autonomy::flow_days(v, water_flow).map(crate::autonomy::Estimate::Observed).or_else(|| crate::autonomy::from_points(hist.levels.get(&format!("water:{}", s(h, "id"))).map(|v| v.as_slice()).unwrap_or(&[]), v)) {
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
@@ -458,7 +449,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         _ => 0.0,
                     };
                     if made > 0.0 {
-                        ui.label(muted(format!("{} {} / {}", if fr { "produit jusqu'à" } else { "makes up to" }, units.qty(lang, s(o, "fillType"), made), if fr { "jour" } else { "day" })));
+                        ui.label(muted(trf(lang, "animals.sheet.makes_per_day", &[("qty", &units.qty(lang, s(o, "fillType"), made))])));
                         if let Some(t) = crate::autonomy::describe_fill(lang, cap - v, made) {
                             ui.label(muted(t));
                         }

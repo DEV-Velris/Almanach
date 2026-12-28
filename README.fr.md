@@ -6,7 +6,7 @@ Un tableau de bord local pour ta ferme **Farming Simulator 25**. Un petit mod en
 
 - **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas de navigateur intégré. Le seul accès réseau est la recherche de mise à jour (github.com, rien de ta partie n'est envoyé), et tu peux la désactiver. L'application est un seul exécutable d'environ 18 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
 - **Lecture seule.** Le mod ne modifie jamais ta partie. Il observe.
-- Interface en **français et en anglais**, avec une page Paramètres (unités, langue, seuils, notifications).
+- Interface en **français, anglais et polonais**, avec une page Paramètres (unités, langue, seuils, notifications).
 - Développé et testé sur la carte **Le Mechet** en solo, avec Precision Farming, Advanced Damage System, Bank And Credit et un mod litres → tonnes, et essayé aussi sur **Catuaí** (la carte du DLC Beans & Alpacas) et **Kinlaig** (la carte du DLC Highlands Fishing). Toutes les cartes se chargent ; l'écran Carte affiche un fond pour la plupart d'entre elles (voir *Fonds de carte* plus bas).
 
 > Sans lien avec GIANTS Software. *Farming Simulator* est une marque de GIANTS Software.
@@ -107,6 +107,8 @@ Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourritur
 1. Ferme le jeu et lance **`Almanach-Setup.exe`** (sans droits administrateur). Il installe l'application, l'ajoute au menu Démarrer et copie le mod dans ton dossier de mods, même déplacé.
 2. Lance le jeu, active le mod pour ta sauvegarde et charge-la. Le mod écrit ses fichiers au démarrage de la sauvegarde (une courte pause d'environ 4 secondes au clic sur « Démarrer ») puis les tient à jour pendant la partie.
 3. Ouvre **Almanach** depuis le menu Démarrer.
+
+À la première installation, l'installeur demande la langue (celle de Windows est proposée) ; tu peux la changer ensuite dans les Paramètres.
 
 **Mises à jour** : l'application te signale une nouvelle version et l'installe en un clic, application et mod ensemble (ferme le jeu d'abord). Elle ne lance qu'un installeur signé avec la clé de mise à jour du projet. La recherche au démarrage se désactive dans Paramètres.
 

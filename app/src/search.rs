@@ -2,7 +2,7 @@
 //! La logique (`hits`) est pure et testée ; `show` dessine la fenêtre et rend l'élément choisi.
 
 use crate::data::{b, f, list, s, Snapshot};
-use crate::i18n::fmt_dec;
+use crate::i18n::{fmt_dec, tr, trf};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Align2, CornerRadius, Key, Modifiers};
@@ -36,6 +36,14 @@ pub fn fold(text: &str) -> String {
             'ô' | 'ö' => 'o',
             'û' | 'ù' | 'ü' => 'u',
             'ç' => 'c',
+            'ą' => 'a',
+            'ć' => 'c',
+            'ę' => 'e',
+            'ł' => 'l',
+            'ń' => 'n',
+            'ó' => 'o',
+            'ś' => 's',
+            'ź' | 'ż' => 'z',
             '\u{a0}' | '\u{202f}' => ' ',
             c => c,
         })
@@ -43,14 +51,13 @@ pub fn fold(text: &str) -> String {
 }
 
 fn cat_label(lang: Lang, cat: &str) -> &'static str {
-    let fr = lang == Lang::Fr;
     match cat {
-        "fields" => if fr { "Champ" } else { "Field" },
-        "machines" => if fr { "Machine" } else { "Machine" },
-        "animals" => if fr { "Animaux" } else { "Animals" },
-        "contracts" => if fr { "Contrat" } else { "Contract" },
-        "productions" => if fr { "Usine" } else { "Factory" },
-        "page" => if fr { "Écran" } else { "Screen" },
+        "fields" => tr(lang, "search.cat_field"),
+        "machines" => tr(lang, "search.cat_machine"),
+        "animals" => tr(lang, "search.cat_animals"),
+        "contracts" => tr(lang, "search.cat_contract"),
+        "productions" => tr(lang, "search.cat_factory"),
+        "page" => tr(lang, "search.cat_screen"),
         _ => "",
     }
 }
@@ -63,7 +70,6 @@ pub fn hits(snap: &Snapshot, lang: Lang, pages: &[(&'static str, &str)], query: 
         return Vec::new();
     }
     let words: Vec<&str> = q.split_whitespace().collect();
-    let fr = lang == Lang::Fr;
     let mut out: Vec<Hit> = Vec::new();
     let mut push = |cat: &'static str, id: String, title: String, sub: String, base: u8| {
         // l'identifiant ne compte que pour un champ (son numéro) : les autres sont des empreintes illisibles qui feraient des faux résultats
@@ -82,7 +88,7 @@ pub fn hits(snap: &Snapshot, lang: Lang, pages: &[(&'static str, &str)], query: 
         push(
             "fields",
             s(v, "id").to_string(),
-            format!("{} {}", if fr { "Champ" } else { "Field" }, s(v, "id")),
+            trf(lang, "search.field_title", &[("id", &s(v, "id"))]),
             if crop.is_empty() { format!("{} ha", fmt_dec(lang, area, 1)) } else { format!("{crop} · {} ha", fmt_dec(lang, area, 1)) },
             2,
         );
@@ -97,7 +103,7 @@ pub fn hits(snap: &Snapshot, lang: Lang, pages: &[(&'static str, &str)], query: 
     for v in list(snap.data("contracts")) {
         if !b(v, "finished") {
             let field = f(v, "field") as i64;
-            push("contracts", s(v, "id").to_string(), s(v, "title").to_string(), if field > 0 { format!("{} {field}", if fr { "champ" } else { "field" }) } else { String::new() }, 3);
+            push("contracts", s(v, "id").to_string(), s(v, "title").to_string(), if field > 0 { trf(lang, "search.contract_field", &[("n", &field)]) } else { String::new() }, 3);
         }
     }
     for v in list(snap.data("productions")) {
@@ -114,7 +120,6 @@ pub fn hits(snap: &Snapshot, lang: Lang, pages: &[(&'static str, &str)], query: 
 /// Dessine la fenêtre de recherche (Ctrl+K pour l'ouvrir ou la fermer, Échap pour fermer, flèches + Entrée ou clic pour choisir).
 /// Rend le résultat choisi, s'il y en a un.
 pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: Lang, pages: &[(&'static str, &str)]) -> Option<Hit> {
-    let fr = lang == Lang::Fr;
     if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
         st.open = !st.open;
         st.query.clear();
@@ -149,16 +154,16 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
                 ui.set_width(560.0);
-                let resp = text_input(ui, &mut st.query, if fr { "Rechercher un champ, une machine, un bâtiment, un contrat…" } else { "Search a field, machine, building, contract…" }, f32::INFINITY);
+                let resp = text_input(ui, &mut st.query, tr(lang, "search.placeholder"), f32::INFINITY);
                 resp.request_focus();
                 if resp.changed() {
                     st.sel = 0;
                 }
                 ui.add_space(6.0);
                 if st.query.trim().is_empty() {
-                    ui.label(muted(if fr { "Tape « 39 », « valtra », « blé »… · flèches haut / bas, Entrée, Échap pour fermer" } else { "Type “39”, “valtra”, “wheat”… · up / down arrows, Enter, Esc to close" }));
+                    ui.label(muted(tr(lang, "search.help")));
                 } else if results.is_empty() {
-                    ui.label(muted(if fr { "Aucun résultat." } else { "No result." }));
+                    ui.label(muted(tr(lang, "search.none")));
                 }
                 for (i, h) in results.iter().enumerate() {
                     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());

@@ -4,7 +4,7 @@
 use crate::alerts::weed_level_name;
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{fmt_dec, fmt_int, tr, trf, trn};
 use crate::pages::fields::{build_rows, n_target, LIME_LOW};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
@@ -162,17 +162,17 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
 }
 
 pub fn label(lang: Lang, k: Kind) -> &'static str {
-    let fr = lang == Lang::Fr;
-    match k {
-        Kind::Contract => if fr { "Contrat" } else { "Contract" },
-        Kind::Withered => if fr { "Retourner" } else { "Till under" },
-        Kind::Harvest => if fr { "Récolter" } else { "Harvest" },
-        Kind::Weeds => if fr { "Désherber" } else { "Weed" },
-        Kind::Nitrogen => if fr { "Fertiliser" } else { "Fertilise" },
-        Kind::Lime => if fr { "Chauler" } else { "Lime" },
-        Kind::Sow => if fr { "Semer" } else { "Sow" },
-        Kind::Stones => if fr { "Ramasser les pierres" } else { "Pick stones" },
-    }
+    let key = match k {
+        Kind::Contract => "todo.kind.contract",
+        Kind::Withered => "todo.kind.withered",
+        Kind::Harvest => "todo.kind.harvest",
+        Kind::Weeds => "todo.kind.weeds",
+        Kind::Nitrogen => "todo.kind.nitrogen",
+        Kind::Lime => "todo.kind.lime",
+        Kind::Sow => "todo.kind.sow",
+        Kind::Stones => "todo.kind.stones",
+    };
+    tr(lang, key)
 }
 
 fn dot_color(t: &Task) -> Color32 {
@@ -188,27 +188,28 @@ fn dot_color(t: &Task) -> Color32 {
 
 /// Phrase de détail d'un travail.
 pub fn detail(lang: Lang, t: &Task) -> String {
-    let fr = lang == Lang::Fr;
     match t.kind {
-        Kind::Contract => format!("{} · {} € · {} {} · {:.0} %", t.text, fmt_int(lang, t.b), (t.a).ceil() as i64, if fr { "h restantes" } else { "h left" }, t.c),
-        Kind::Withered => (if fr { "Culture flétrie : à retourner avant de ressemer" } else { "Withered crop: till it under before sowing again" }).to_string(),
-        Kind::Harvest => (if fr { "Prêt à récolter" } else { "Ready to harvest" }).to_string(),
-        Kind::Weeds => format!(
-            "{:.0} % {}{}",
-            t.a * 100.0,
-            if fr { "du champ" } else { "of the field" },
-            if t.b > 0.0 { format!(" · {}", weed_level_name(lang, t.b as u8)) } else { String::new() }
-        ),
-        Kind::Nitrogen => format!("{} {} / {} kg/ha", if fr { "Azote" } else { "Nitrogen" }, t.a.round() as i64, t.b.round() as i64),
-        Kind::Lime => {
-            if t.c > 0.0 {
-                format!("pH {} ({} {})", fmt_dec(lang, t.a, 2), if fr { "visé" } else { "target" }, fmt_dec(lang, t.b, 2))
+        Kind::Contract => trf(lang, "todo.detail.contract", &[("title", &t.text), ("reward", &fmt_int(lang, t.b)), ("hours", &((t.a).ceil() as i64)), ("pct", &format!("{:.0}", t.c))]),
+        Kind::Withered => tr(lang, "todo.detail.withered").to_string(),
+        Kind::Harvest => tr(lang, "todo.detail.ready").to_string(),
+        Kind::Weeds => {
+            let pct = format!("{:.0}", t.a * 100.0);
+            if t.b > 0.0 {
+                trf(lang, "todo.detail.weeds_named", &[("pct", &pct), ("weed", &weed_level_name(lang, t.b as u8))])
             } else {
-                format!("{} {} / 3", if fr { "Niveau de chaux" } else { "Lime level" }, fmt_dec(lang, t.a, 1))
+                trf(lang, "todo.detail.weeds", &[("pct", &pct)])
             }
         }
-        Kind::Sow => (if t.a > 0.0 { if fr { "Sol préparé : prêt à semer" } else { "Soil prepared: ready to sow" } } else if fr { "Sol à travailler, puis semer" } else { "Work the soil, then sow" }).to_string(),
-        Kind::Stones => format!("{} {}", if fr { "Niveau de pierres" } else { "Stone level" }, fmt_dec(lang, t.a, 1)),
+        Kind::Nitrogen => trf(lang, "todo.detail.nitrogen", &[("level", &(t.a.round() as i64)), ("target", &(t.b.round() as i64))]),
+        Kind::Lime => {
+            if t.c > 0.0 {
+                trf(lang, "todo.detail.ph", &[("ph", &fmt_dec(lang, t.a, 2)), ("target", &fmt_dec(lang, t.b, 2))])
+            } else {
+                trf(lang, "todo.detail.lime_level", &[("level", &fmt_dec(lang, t.a, 1))])
+            }
+        }
+        Kind::Sow => tr(lang, if t.a > 0.0 { "todo.detail.sow_ready" } else { "todo.detail.sow_work" }).to_string(),
+        Kind::Stones => trf(lang, "todo.detail.stones", &[("level", &fmt_dec(lang, t.a, 1))]),
     }
 }
 
@@ -272,7 +273,8 @@ pub fn forecast(snap: &Snapshot) -> Forecast {
 }
 
 /// « 12 h–14 h, 22 h » : heures consécutives regroupées.
-pub fn wet_ranges(hours: &[i64]) -> String {
+pub fn wet_ranges(lang: Lang, hours: &[i64]) -> String {
+    let at = |h: i64| trf(lang, "fmt.hour", &[("h", &h)]);
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
     while i < hours.len() {
@@ -280,7 +282,7 @@ pub fn wet_ranges(hours: &[i64]) -> String {
         while j + 1 < hours.len() && hours[j + 1] == (hours[j] + 1) % 24 {
             j += 1;
         }
-        out.push(if j > i { format!("{} h–{} h", hours[i], hours[j]) } else { format!("{} h", hours[i]) });
+        out.push(if j > i { format!("{}–{}", at(hours[i]), at(hours[j])) } else { at(hours[i]) });
         i = j + 1;
     }
     if out.len() > 3 {
@@ -291,38 +293,30 @@ pub fn wet_ranges(hours: &[i64]) -> String {
 }
 
 fn in_days(lang: Lang, n: i64) -> String {
-    let fr = lang == Lang::Fr;
-    match (n, fr) {
-        (0, true) => "aujourd'hui".into(),
-        (0, false) => "today".into(),
-        (1, true) => "demain".into(),
-        (1, false) => "tomorrow".into(),
-        (n, true) => format!("dans {n} j"),
-        (n, false) => format!("in {n} d"),
+    match n {
+        0 => tr(lang, "todo.days.today").into(),
+        1 => tr(lang, "todo.days.tomorrow").into(),
+        n => trf(lang, "todo.days.in", &[("n", &n)]),
     }
 }
 
 pub fn forecast_sentence(lang: Lang, fc: &Forecast) -> String {
-    let fr = lang == Lang::Fr;
     if fc.days.is_empty() {
-        return (if fr { "Pas de prévisions." } else { "No forecast." }).to_string();
+        return tr(lang, "todo.forecast.none").to_string();
     }
     if fc.raining_now {
-        return match (fc.rain_until, fr) {
-            (Some(h), true) => format!("Pluie jusqu'à {h} h"),
-            (Some(h), false) => format!("Rain until {h} h"),
-            (None, true) => "Il pleut en ce moment.".to_string(),
-            (None, false) => "It is raining right now.".to_string(),
+        return match fc.rain_until {
+            Some(h) => trf(lang, "todo.forecast.rain_until", &[("h", &h)]),
+            None => tr(lang, "todo.forecast.raining").to_string(),
         };
     }
     if !fc.wet_hours.is_empty() {
-        let r = wet_ranges(&fc.wet_hours);
-        return if fr { format!("Pluie prévue à {r}") } else { format!("Rain expected at {r}") };
+        return trf(lang, "todo.forecast.rain_at", &[("hours", &wet_ranges(lang, &fc.wet_hours))]);
     }
     match fc.next_wet {
-        Some(n) => format!("{} {}", if fr { "Prochaine pluie :" } else { "Next rain:" }, in_days(lang, n)),
-        None if fc.hourly_span > 0 => if fr { format!("Aucune pluie annoncée ({} h, puis {} jours)", fc.hourly_span, fc.days.len()) } else { format!("No rain announced ({} h, then {} days)", fc.hourly_span, fc.days.len()) },
-        None => format!("{} {}", if fr { "Aucune pluie sur" } else { "No rain over" }, if fr { format!("{} jours", fc.days.len()) } else { format!("{} days", fc.days.len()) }),
+        Some(n) => trf(lang, "todo.forecast.next_rain", &[("when", &in_days(lang, n))]),
+        None if fc.hourly_span > 0 => trf(lang, "todo.forecast.no_rain_hourly", &[("hours", &fc.hourly_span), ("days", &fc.days.len())]),
+        None => trf(lang, "todo.forecast.no_rain", &[("days", &fc.days.len())]),
     }
 }
 
@@ -355,7 +349,6 @@ impl Default for TodoState {
 const ROW_H: f32 = 30.0;
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut TodoState) -> Option<(&'static str, String)> {
-    let fr = lang == Lang::Fr;
     let tasks = compute(snap, &hist.ignored, settings);
     let fc = forecast(snap);
     let mut go: Option<(&'static str, String)> = None;
@@ -363,9 +356,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let rain_tag: Option<String> = {
         let o = crate::weather::outlook(&crate::weather::slots(snap));
         if o.wet_now {
-            Some(if fr { "il pleut".to_string() } else { "raining now".to_string() })
+            Some(tr(lang, "todo.rain.now").to_string())
         } else {
-            o.rain_at.filter(|(n, _)| *n <= 12).map(|(n, h)| if fr { format!("pluie à {h} h (dans {n} h)") } else { format!("rain at {h} h (in {n} h)") })
+            o.rain_at.filter(|(n, _)| *n <= 12).map(|(n, h)| trf(lang, "todo.rain.at", &[("h", &h), ("n", &n)]))
         }
     };
 
@@ -374,10 +367,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let ha = |ks: &[Kind]| tasks.iter().filter(|t| ks.contains(&t.kind)).fold(0.0, |acc, t| acc + t.area);
     let treat = [Kind::Weeds, Kind::Nitrogen, Kind::Lime];
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Travaux à faire" } else { "Jobs to do" }, &tasks.len().to_string(), &forecast_sentence(lang, &fc), if fc.next_wet == Some(1) || fc.raining_now || !fc.wet_hours.is_empty() { pal().blue } else { pal().muted }, pal().text),
-        1 => kpi(ui, if fr { "À récolter" } else { "To harvest" }, &count(&[Kind::Harvest]).to_string(), &format!("{} ha", fmt_dec(lang, ha(&[Kind::Harvest]), 1)), pal().green, if count(&[Kind::Harvest]) > 0 { pal().green } else { pal().text }),
-        2 => kpi(ui, if fr { "Traitements" } else { "Treatments" }, &count(&treat).to_string(), &format!("{} · {} · {}", if fr { "herbes" } else { "weeds" }, if fr { "azote" } else { "nitrogen" }, if fr { "chaux" } else { "lime" }), pal().muted, pal().text),
-        _ => kpi(ui, if fr { "À semer" } else { "To sow" }, &count(&[Kind::Sow]).to_string(), &format!("{} ha", fmt_dec(lang, ha(&[Kind::Sow]), 1)), pal().accent, pal().text),
+        0 => kpi(ui, tr(lang, "todo.kpi.jobs"), &tasks.len().to_string(), &forecast_sentence(lang, &fc), if fc.next_wet == Some(1) || fc.raining_now || !fc.wet_hours.is_empty() { pal().blue } else { pal().muted }, pal().text),
+        1 => kpi(ui, tr(lang, "todo.kpi.harvest"), &count(&[Kind::Harvest]).to_string(), &format!("{} ha", fmt_dec(lang, ha(&[Kind::Harvest]), 1)), pal().green, if count(&[Kind::Harvest]) > 0 { pal().green } else { pal().text }),
+        2 => kpi(ui, tr(lang, "todo.treatments"), &count(&treat).to_string(), tr(lang, "todo.kpi.treatments_sub"), pal().muted, pal().text),
+        _ => kpi(ui, tr(lang, "todo.kpi.sow"), &count(&[Kind::Sow]).to_string(), &format!("{} ha", fmt_dec(lang, ha(&[Kind::Sow]), 1)), pal().accent, pal().text),
     });
     ui.add_space(16.0);
 
@@ -387,11 +380,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     for (flt, name, ks) in [
-                        (Filter::All, if fr { "Tout" } else { "All" }, None),
-                        (Filter::Contracts, if fr { "Contrats" } else { "Contracts" }, Some(Filter::Contracts)),
-                        (Filter::Harvest, if fr { "Récolte" } else { "Harvest" }, Some(Filter::Harvest)),
-                        (Filter::Treat, if fr { "Traitements" } else { "Treatments" }, Some(Filter::Treat)),
-                        (Filter::Sow, if fr { "Semis" } else { "Sowing" }, Some(Filter::Sow)),
+                        (Filter::All, tr(lang, "todo.filter.all"), None),
+                        (Filter::Contracts, tr(lang, "todo.filter.contracts"), Some(Filter::Contracts)),
+                        (Filter::Harvest, tr(lang, "todo.filter.harvest"), Some(Filter::Harvest)),
+                        (Filter::Treat, tr(lang, "todo.treatments"), Some(Filter::Treat)),
+                        (Filter::Sow, tr(lang, "todo.filter.sow"), Some(Filter::Sow)),
                     ] {
                         let n = tasks.iter().filter(|t| in_filter(t.kind, ks.unwrap_or(Filter::All))).count();
                         if chip(ui, st.filter == flt, &format!("{name} {n}")).clicked() {
@@ -414,7 +407,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 });
                 if rows.is_empty() {
                     ui.add_space(20.0);
-                    ui.label(muted(if tasks.is_empty() { if fr { "Rien à faire pour le moment." } else { "Nothing to do right now." } } else if fr { "Aucun travail dans cette catégorie." } else { "No job in this category." }));
+                    ui.label(muted(tr(lang, if tasks.is_empty() { "todo.empty.all" } else { "todo.empty.filter" })));
                 }
                 let fit = rows_that_fit(ui, ROW_H + ui.spacing().item_spacing.y, 100.0);
                 let per_page = if rows.len() <= fit { rows.len().max(1) } else { fit };
@@ -423,11 +416,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
 
                 let widths = col_widths(ui.available_width(), &[1.7, 0.7, 1.5, 3.3, 0.8]);
                 let heads: [(Option<Col>, &str); 5] = [
-                    (Some(Col::Priority), if fr { "Travail" } else { "Job" }),
-                    (Some(Col::Field), if fr { "Champ" } else { "Field" }),
-                    (Some(Col::Crop), if fr { "Culture" } else { "Crop" }),
-                    (None, if fr { "Détail" } else { "Detail" }),
-                    (Some(Col::Area), if fr { "Surface" } else { "Area" }),
+                    (Some(Col::Priority), tr(lang, "todo.col.job")),
+                    (Some(Col::Field), tr(lang, "todo.col.field")),
+                    (Some(Col::Crop), tr(lang, "todo.col.crop")),
+                    (None, tr(lang, "todo.col.detail")),
+                    (Some(Col::Area), tr(lang, "todo.col.area")),
                 ];
                 table_header(ui, &widths, |i, ui| {
                     let (col, name) = heads[i];
@@ -464,9 +457,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 pin_footer(ui, 36.0);
                 ui.horizontal(|ui| {
                     ui.label(muted(if pages > 1 {
-                        format!("{}–{} {} {}", st.page * per_page + 1, ((st.page + 1) * per_page).min(rows.len()), if fr { "sur" } else { "of" }, rows.len())
+                        trf(lang, "todo.footer.range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(rows.len())), ("total", &rows.len())])
                     } else {
-                        format!("{} {}", rows.len(), if fr { "travaux" } else { "jobs" })
+                        trf(lang, "todo.footer.jobs", &[("n", &rows.len())])
                     }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -485,7 +478,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             // --- prévisions + détail du travail sélectionné ---
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(if fr { "Prévisions" } else { "Forecast" }).strong());
+                ui.label(RichText::new(tr(lang, "todo.forecast.title")).strong());
                 ui.add_space(4.0);
                 if crate::weather::slots(snap).is_empty() {
                     ui.label(RichText::new(forecast_sentence(lang, &fc)).size(13.0).strong().color(if fc.raining_now || fc.next_wet.is_some() { pal().blue } else { pal().green }));
@@ -493,19 +486,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     crate::pages::farm::outlook_lines(ui, snap, lang);
                 }
                 if let Some((start, n)) = fc.dry_run {
-                    ui.label(muted(format!(
-                        "{} : {} {} ({})",
-                        if fr { "Plus longue période sèche" } else { "Longest dry spell" },
-                        n,
-                        if fr { if n > 1 { "jours" } else { "jour" } } else if n > 1 { "days" } else { "day" },
-                        in_days(lang, start)
-                    )));
+                    ui.label(muted(trn(lang, "todo.forecast.dry_spell", n, &[("n", &n), ("when", &in_days(lang, start))])));
                 }
                 ui.add_space(6.0);
                 for (off, ty) in fc.days.iter().take(7) {
                     let (name, glyph, color) = crate::pages::farm::weather(lang, ty);
                     ui.horizontal(|ui| {
-                        ui.add_sized([74.0, 18.0], egui::Label::new(muted(match *off { 1 => if fr { "Demain".to_string() } else { "Tomorrow".to_string() }, o => format!("+{o} {}", if fr { "j" } else { "d" }) })));
+                        ui.add_sized([74.0, 18.0], egui::Label::new(muted(match *off { 1 => tr(lang, "todo.forecast.tomorrow").to_string(), o => trf(lang, "todo.forecast.plus_days", &[("n", &o)]) })));
                         let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                         crate::icons::paint(ui, r.center(), glyph, 14.0, color);
                         ui.label(RichText::new(name).size(12.0).color(if is_wet(ty) { pal().blue } else { pal().text }));
@@ -517,12 +504,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.set_width(ui.available_width());
                 let sel = st.selected.as_ref().and_then(|(k, id)| tasks.iter().find(|t| t.kind == *k && t.field == *id)).or_else(|| tasks.first());
                 let Some(t) = sel else {
-                    ui.label(muted(if fr { "Aucun travail à détailler." } else { "No job to show." }));
+                    ui.label(muted(tr(lang, "todo.selection.none")));
                     return;
                 };
                 ui.horizontal(|ui| {
                     dot(ui, dot_color(t));
-                    ui.label(RichText::new(format!("{} · {} {}", label(lang, t.kind), if fr { "champ" } else { "field" }, t.field)).strong());
+                    ui.label(RichText::new(trf(lang, "todo.selection.title", &[("job", &label(lang, t.kind)), ("field", &t.field)])).strong());
                 });
                 ui.add_space(4.0);
                 ui.label(RichText::new(detail(lang, t)).size(12.5));
@@ -530,7 +517,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.label(muted(format!("{} · {} ha", t.crop, fmt_dec(lang, t.area, 1))));
                 }
                 ui.add_space(8.0);
-                if chip(ui, true, if fr { "Ouvrir dans Champs" } else { "Open in Fields" }).clicked() {
+                if chip(ui, true, tr(lang, "todo.selection.open")).clicked() {
                     go = Some(("fields", t.field.clone()));
                 }
             });
@@ -646,7 +633,8 @@ mod tests {
         assert_eq!(forecast_sentence(Lang::Fr, &fc), "Pluie prévue à 12 h–14 h, 22 h");
         assert_eq!(forecast_sentence(Lang::En, &fc), "Rain expected at 12 h–14 h, 22 h");
         // passage minuit : 23 h, 0 h, 1 h = une seule plage
-        assert_eq!(wet_ranges(&[23, 0, 1]), "23 h–1 h");
+        assert_eq!(wet_ranges(Lang::Fr, &[23, 0, 1]), "23 h–1 h");
+        assert_eq!(wet_ranges(Lang::Pl, &[23, 0, 1]), "23:00–1:00");
     }
 
     #[test]
