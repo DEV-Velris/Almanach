@@ -108,6 +108,8 @@ Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourritur
 2. Lance le jeu, active le mod pour ta sauvegarde et charge-la. Le mod écrit ses fichiers au démarrage de la sauvegarde (une courte pause d'environ 4 secondes au clic sur « Démarrer ») puis les tient à jour pendant la partie.
 3. Ouvre **Almanach** depuis le menu Démarrer.
 
+À la première installation, l'installeur demande la langue (celle de Windows est proposée) ; tu peux la changer ensuite dans les Paramètres.
+
 **Mises à jour** : l'application te signale une nouvelle version et l'installe en un clic, application et mod ensemble (ferme le jeu d'abord). Elle ne lance qu'un installeur signé avec la clé de mise à jour du projet. La recherche au démarrage se désactive dans Paramètres.
 
 **Désinstallation** dans les Paramètres de Windows → Applications. Le mod est retiré aussi ; ton historique et tes réglages sont gardés, sauf si tu coches la case.

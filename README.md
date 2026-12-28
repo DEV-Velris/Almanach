@@ -108,6 +108,8 @@ A journal of the alerts that are still true (harvest ready, weeds, low pH, low f
 2. Start the game, activate the mod for your savegame and load it. The mod writes its files when the savegame starts (a short pause of about 4 seconds at the "Start" click) and keeps them up to date while you play.
 3. Open **Almanach** from the Start menu.
 
+On a first install the setup asks for the language (your Windows language is preselected); you can change it later in Settings.
+
 **Updates**: the app tells you when a new version is out and installs it in one click, app and mod together (close the game first). It only runs an installer signed with the project's update key. The check at startup can be turned off in Settings.
 
 **Uninstall** from Windows Settings → Apps. The mod is removed too; your history and settings are kept unless you tick the box.

@@ -548,7 +548,10 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
-    // appel de l'installeur : poser ou retirer le mod, sans ouvrir de fenêtre
+    // appels de l'installeur (langue choisie, pose ou retrait du mod), sans ouvrir de fenêtre
+    if let Some(code) = settings::cli(std::env::args_os().skip(1)) {
+        std::process::exit(code);
+    }
     if let Some(code) = modinstall::cli(std::env::args_os().skip(1)) {
         std::process::exit(code);
     }

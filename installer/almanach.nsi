@@ -32,6 +32,8 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0"
 
 ; /UPDATE (lancé par l'application) : ni choix ni page de fin, l'application et le mod sont mis à jour puis Almanach est relancé
 Var IsUpdate
+; première installation : la langue choisie dans l'installeur devient celle de l'application
+Var SetAppLang
 
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnUpdate
 !insertmacro MUI_PAGE_COMPONENTS
@@ -43,6 +45,7 @@ Var IsUpdate
 
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "French"
+!insertmacro MUI_RESERVEFILE_LANGDLL
 
 LangString SecApp ${LANG_ENGLISH} "Almanach application"
 LangString SecApp ${LANG_FRENCH} "Application Almanach"
@@ -115,6 +118,15 @@ Function .onInit
     StrCpy $IsUpdate 1
     SetAutoClose true
   ${EndIf}
+  ; choix de la langue (celle de Windows est proposée) : seulement à la première installation. Ensuite les réglages de
+  ; l'application font foi ; en mise à jour ou en silencieux, aucune question
+  StrCpy $SetAppLang 0
+  ${If} $IsUpdate = 0
+  ${AndIfNot} ${Silent}
+  ${AndIfNot} ${FileExists} "$APPDATA\Almanach\settings.json"
+    !insertmacro MUI_LANGDLL_DISPLAY
+    StrCpy $SetAppLang 1
+  ${EndIf}
 FunctionEnd
 
 ; En mise à jour, l'application et le mod avancent ensemble : jeu ouvert et abandon = rien ne change, Almanach est relancé.
@@ -151,6 +163,13 @@ Section "$(SecApp)" SEC_APP
   File "/oname=almanach.exe" "${EXE}"
   File "/oname=FS25_Almanach.zip" "${MODZIP}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  ${If} $SetAppLang = 1
+    ${If} $LANGUAGE = ${LANG_FRENCH}
+      ExecWait '"$INSTDIR\almanach.exe" --set-lang fr'
+    ${Else}
+      ExecWait '"$INSTDIR\almanach.exe" --set-lang en'
+    ${EndIf}
+  ${EndIf}
   CreateShortcut "$SMPROGRAMS\Almanach.lnk" "$INSTDIR\almanach.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Almanach"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
