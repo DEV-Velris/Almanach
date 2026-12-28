@@ -9,7 +9,7 @@
 use crate::alerts::{merged_silos, silo_pct};
 use crate::data::*;
 use crate::geom;
-use crate::i18n::{fmt_dec, fmt_int, tr, trf};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
 use crate::mapimg;
 use crate::pages::map_layers;
 use crate::pages::{fields, productions, vehicles};
@@ -1660,7 +1660,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             let g = growth_class(&info);
                             kv(ui, tr(lang, "map.info.state"), growth_label(lang, g), growth_color(g, (info.gs / info.gmax) as f32));
                             if g == Growth::Growing {
-                                kv(ui, tr(lang, "map.title.growth"), format!("{:.0} %", (info.gs / info.gmax * 100.0).clamp(0.0, 100.0)), pal().text);
+                                kv(ui, tr(lang, "map.title.growth"), format!("{:.0}{pc}", (info.gs / info.gmax * 100.0).clamp(0.0, 100.0), pc = percent(lang)), pal().text);
                             }
                         } else {
                             ui.label(muted(tr(lang, "map.info.not_read")));
@@ -1687,7 +1687,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                             if r.ready {
                                                 kv(ui, tr(lang, "map.info.harvest"), tr(lang, "map.info.ready"), pal().green);
                                             } else if !r.empty {
-                                                kv(ui, tr(lang, "map.title.growth"), format!("{:.0} %", (r.gs / r.gmax * 100.0).clamp(0.0, 100.0)), pal().text);
+                                                kv(ui, tr(lang, "map.title.growth"), format!("{:.0}{pc}", (r.gs / r.gmax * 100.0).clamp(0.0, 100.0), pc = percent(lang)), pal().text);
                                             }
                                             if m.ring {
                                                 kv(ui, tr(lang, "map.info.contract"), tr(lang, "map.info.active"), pal().accent);
@@ -1697,7 +1697,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                     Kind::Vehicle => {
                                         if let Some(v) = list(snap.data("vehicles")).iter().find(|v| s(v, "id") == m.id) {
                                             if let Some(fr_) = vehicles::diesel_frac(v) {
-                                                kv(ui, tr(lang, "map.info.diesel"), format!("{:.0} %", fr_ * 100.0), if fr_ * 100.0 < vehicles::FUEL_LOW { pal().orange } else { pal().text });
+                                                kv(ui, tr(lang, "map.info.diesel"), format!("{:.0}{pc}", fr_ * 100.0, pc = percent(lang)), if fr_ * 100.0 < vehicles::FUEL_LOW { pal().orange } else { pal().text });
                                             }
                                             kv(ui, tr(lang, "map.info.condition"), vehicles::pct_text(lang, vehicles::condition_known(v), 0), if vehicles::condition_low(v) { pal().orange } else { pal().text });
                                             kv(ui, tr(lang, "map.info.value"), format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().text);

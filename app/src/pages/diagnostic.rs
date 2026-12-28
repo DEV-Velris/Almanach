@@ -2,7 +2,7 @@
 //! d'un coup d'œil pourquoi une donnée manque (mod trop ancien, fichier pas réécrit, erreur du mod) et à me transmettre l'état exact
 //! (bouton « Copier le diagnostic »).
 use crate::data::*;
-use crate::i18n::{tr, trf};
+use crate::i18n::{fmt_dec, tr, trf};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -247,7 +247,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, app_version: &str) {
         collapsing(ui, "diag_timing", RichText::new(tr(lang, "diagnostic.timing_title")).size(12.0), |ui| {
             ui.label(muted(tr(lang, "diagnostic.timing_help")));
             for t in &r.timings {
-                row(ui, &format!("{} ({}×)", t.section, t.runs), &format!("{:.1} / {:.1}", t.last, t.max), if t.last > 40.0 { pal().red } else if t.last > 25.0 { pal().orange } else { pal().text });
+                row(ui, &format!("{} ({}×)", t.section, t.runs), &format!("{} / {}", fmt_dec(lang, t.last, 1), fmt_dec(lang, t.max, 1)), if t.last > 40.0 { pal().red } else if t.last > 25.0 { pal().orange } else { pal().text });
             }
         });
         collapsing(ui, "diag_files", RichText::new(tr(lang, "diagnostic.files_title")).size(12.0), |ui| {

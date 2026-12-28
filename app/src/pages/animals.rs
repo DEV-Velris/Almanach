@@ -1,6 +1,6 @@
 //! Écran « Animaux » : un bâtiment par ligne (animaux, santé, productivité, nourriture, paille), fiche du bâtiment.
 use crate::data::*;
-use crate::i18n::{fmt_dec, fmt_int, tr, trf, trn};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
 use crate::history::HistoryView;
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
@@ -185,10 +185,10 @@ fn average_health(buildings: &[&Value]) -> Option<f64> {
     (n > 0.0).then(|| known.iter().map(|x| x.0 * x.1).sum::<f64>() / n)
 }
 
-fn pct_cell(ui: &mut egui::Ui, v: Option<f64>, low: f64) {
+fn pct_cell(ui: &mut egui::Ui, lang: Lang, v: Option<f64>, low: f64) {
     match v {
         Some(p) => {
-            ui.label(RichText::new(format!("{:.0} %", p)).size(12.0).color(if p < low { pal().orange } else { pal().text }));
+            ui.label(RichText::new(format!("{:.0}{pc}", p, pc = percent(lang))).size(12.0).color(if p < low { pal().orange } else { pal().text }));
         }
         None => {
             ui.label(muted("—"));
@@ -230,7 +230,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let with_animals: Vec<&Value> = all.iter().copied().filter(|h| f(h, "animals") > 0.0 && !is_muted(hist, s(h, "id"))).collect();
     let total: f64 = all.iter().map(|h| f(h, "animals")).sum();
     let health_avg = average_health(&with_animals);
-    let (health_txt, health_ok) = (health_avg.map(|v| format!("{} %", fmt_dec(lang, v, 0))).unwrap_or("—".into()), health_avg.map(|v| v >= 99.5).unwrap_or(true));
+    let (health_txt, health_ok) = (health_avg.map(|v| format!("{}{pc}", fmt_dec(lang, v, 0), pc = percent(lang))).unwrap_or("—".into()), health_avg.map(|v| v >= 99.5).unwrap_or(true));
     let min_prod = with_animals.iter().filter_map(|h| h.get("productivity").and_then(Value::as_f64).map(|p| (p, s(h, "name")))).min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let food_min = settings.rules.food_min;
     let critical: Vec<(&str, f64)> = with_animals.iter().filter_map(|h| food_pct(h).filter(|p| *p < food_min).map(|p| (s(h, "name"), p))).collect();
@@ -240,12 +240,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
         0 => kpi(ui, tr(lang, "animals.animals"), &fmt_int(lang, total), &trf(lang, "animals.kpi.in_buildings", &[("n", &all.len())]), pal().muted, pal().text),
         1 => kpi(ui, tr(lang, "animals.kpi.avg_health"), &health_txt, if health_avg.is_none() { "" } else { tr(lang, if health_ok { "animals.kpi.no_sick" } else { "animals.kpi.watch" }) }, if health_ok { pal().green } else { pal().orange }, pal().text),
-        2 => kpi(ui, tr(lang, "animals.kpi.min_productivity"), &min_prod.map(|(p, _)| format!("{p:.0} %")).unwrap_or("—".into()), &min_prod.map(|(_, n)| n.to_string()).unwrap_or_default(), pal().orange, pal().text),
+        2 => kpi(ui, tr(lang, "animals.kpi.min_productivity"), &min_prod.map(|(p, _)| format!("{p:.0}{pc}", pc = percent(lang))).unwrap_or("—".into()), &min_prod.map(|(_, n)| n.to_string()).unwrap_or_default(), pal().orange, pal().text),
         _ => kpi(
             ui,
             tr(lang, "animals.kpi.critical_food"),
             &trf(lang, "animals.kpi.n_buildings", &[("n", &critical.len())]),
-            &critical.iter().map(|(n, p)| format!("{} {:.0} %", n, p)).collect::<Vec<_>>().join(" · "),
+            &critical.iter().map(|(n, p)| format!("{} {:.0}{pc}", n, p, pc = percent(lang))).collect::<Vec<_>>().join(" · "),
             pal().red,
             if critical.is_empty() { pal().text } else { pal().red },
         ),
@@ -315,7 +315,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         }
                         2 => match health(h) {
                             Some(v) if n > 0.0 => {
-                                ui.label(RichText::new(format!("{v:.0} %")).size(12.0));
+                                ui.label(RichText::new(format!("{v:.0}{pc}", pc = percent(lang))).size(12.0));
                             }
                             _ => {
                                 ui.label(muted("—"));
@@ -323,7 +323,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         },
                         3 => match h.get("productivity").and_then(Value::as_f64) {
                             Some(v) if n > 0.0 => {
-                                ui.label(RichText::new(format!("{v:.0} %")).size(12.0));
+                                ui.label(RichText::new(format!("{v:.0}{pc}", pc = percent(lang))).size(12.0));
                             }
                             _ => {
                                 ui.label(muted("—"));
@@ -334,10 +334,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             if let Some(p) = p {
                                 bar(ui, (p / 100.0) as f32, if p < food_min / 2.0 { pal().red } else if p < food_min { pal().orange } else { pal().green }, 44.0);
                             }
-                            pct_cell(ui, p, food_min);
+                            pct_cell(ui, lang, p, food_min);
                         }
-                        5 => pct_cell(ui, straw_pct(h), settings.rules.straw_min),
-                        _ => pct_cell(ui, water_pct(h), settings.rules.water_min),
+                        5 => pct_cell(ui, lang, straw_pct(h), settings.rules.straw_min),
+                        _ => pct_cell(ui, lang, water_pct(h), settings.rules.water_min),
                     });
                     if resp.clicked() {
                         st.selected = Some(id.to_string());

@@ -4,7 +4,7 @@
 //! Ce mod remplace le prêt du jeu de base (`farm.loan` est remis à 0 au lancement) : sans lui, l'écran Finances garde son
 //! affichage d'origine. Les règles de calcul des mensualités viennent de `LoanService.lua` (prélèvement au changement de période).
 use crate::data::*;
-use crate::i18n::{fmt_dec, fmt_int, tr, trf};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -222,7 +222,7 @@ pub fn loans_card(ui: &mut egui::Ui, bank: &Bank, lang: Lang) {
                     0 => cell_text(ui, RichText::new(format!("#{} {}", l.id, type_name(l.kind, lang))).size(12.5)),
                     1 => cell_text(ui, RichText::new(eur(lang, l.amount)).size(12.5).color(if l.kind == Kind::Revolving { pal().muted } else { pal().text })),
                     2 => cell_text(ui, RichText::new(eur(lang, l.rest)).size(12.5).strong().color(if l.rest > 0.0 { pal().orange } else { pal().muted })),
-                    3 => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, l.rate, 2))).size(12.5)),
+                    3 => cell_text(ui, RichText::new(format!("{}{pc}", fmt_dec(lang, l.rate, 2), pc = percent(lang))).size(12.5)),
                     4 => cell_text(ui, RichText::new(eur(lang, due.total())).size(12.5)),
                     5 => cell_text(ui, RichText::new(if l.kind == Kind::Revolving { "—".to_string() } else { format!("{} / {}", l.rest_duration, l.duration) }).size(12.5).color(pal().muted)),
                     _ => {
@@ -257,7 +257,7 @@ pub fn bank_card(ui: &mut egui::Ui, bank: &Bank, money: f64, lang: Lang) {
         ui.label(RichText::new(tr(lang, "bank.bank")).strong());
         ui.add_space(4.0);
         let (tt, tc) = trend_text(bank.trend, lang);
-        row(ui, tr(lang, "bank.base_rate"), format!("{} %", fmt_dec(lang, bank.base_rate, 2)), pal().text);
+        row(ui, tr(lang, "bank.base_rate"), format!("{}{pc}", fmt_dec(lang, bank.base_rate, 2), pc = percent(lang)), pal().text);
         row(ui, tr(lang, "bank.trend"), tt.to_string(), tc);
         ui.add_space(6.0);
         let due = bank.next_due();

@@ -1,6 +1,6 @@
 //! Écran « Contrats » : ce qui rapporte vraiment (gain moins location du matériel), tri par colonne, filtre par type, détail.
 use crate::data::*;
-use crate::i18n::{fmt_int, tr, trf};
+use crate::i18n::{percent, fmt_int, tr, trf};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -110,7 +110,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                     ui.label(RichText::new(trf(lang, "contracts.title_field", &[("title", &s(c, "title")), ("field", &(f(c, "field") as i64))])).size(13.0).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
-                        ui.label(muted(format!("{:.0} % · {}", f(c, "completion"), hours(f(c, "minutesLeft")))));
+                        ui.label(muted(format!("{:.0}{pc} · {}", f(c, "completion"), hours(f(c, "minutesLeft")), pc = percent(lang))));
                     });
                 });
                 bar(ui, (f(c, "completion") / 100.0) as f32, pal().accent, ui.available_width());
@@ -246,7 +246,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                     (tr(lang, "contracts.reward"), format!("{} €", fmt_int(lang, f(c, "reward"))), pal().accent),
                     (tr(lang, "contracts.equipment_rental"), format!("−{} €", fmt_int(lang, f(c, "vehicleCosts"))), pal().red),
                     (tr(lang, "contracts.time_left"), trf(lang, "contracts.game_time_left", &[("time", &hours(f(c, "minutesLeft")))]), pal().text),
-                    (tr(lang, "contracts.progress"), format!("{:.0} %", f(c, "completion")), pal().text),
+                    (tr(lang, "contracts.progress"), format!("{:.0}{pc}", f(c, "completion"), pc = percent(lang)), pal().text),
                 ] {
                     ui.horizontal(|ui| {
                         ui.label(muted(k));

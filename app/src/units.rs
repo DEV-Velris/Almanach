@@ -133,33 +133,33 @@ mod tests {
     fn solids_in_tonnes_liquids_stay_liters() {
         let u = units(true, Price::PerTonne);
         assert_eq!(u.qty(Lang::Fr, "WHEAT", 48200.0), "38,56 t");
-        assert_eq!(u.qty(Lang::Fr, "MILK", 3476.0), "3 476 L");
+        assert_eq!(u.qty(Lang::Fr, "MILK", 3476.0), "3 476 L");
         assert_eq!(u.qty(Lang::Fr, "UNKNOWN", 100.0), "100 L");
     }
 
     #[test]
     fn sort_value_follows_displayed_unit() {
-        // seau léger (0,2 kg/L) à 3,7 €/L = 18 500 €/t ; blé (0,8 kg/L) à 0,64 €/L = 800 €/t ; jus (1 kg/L) à 58 €/L = 58 000 €/t
+        // seau léger (0,2 kg/L) à 3,7 €/L = 18 500 €/t ; blé (0,8 kg/L) à 0,64 €/L = 800 €/t ; jus (1 kg/L) à 58 €/L = 58 000 €/t
         let mut mass = HashMap::new();
         mass.insert("PAINT".to_string(), 0.0002);
         mass.insert("WHEAT".to_string(), 0.0008);
         mass.insert("JUICE".to_string(), 0.001);
         let u = Units { tonnes: true, price: Price::PerTonne, mass };
-        // au litre : le jus (58) > le seau (3,7) ; à la tonne : le jus (58 000) > le seau (18 500) > le blé (800)
+        // au litre : le jus (58) > le seau (3,7) ; à la tonne : le jus (58 000) > le seau (18 500) > le blé (800)
         assert!(u.price_value("JUICE", 58.0) > u.price_value("PAINT", 3.7));
         assert!(u.price_value("PAINT", 3.7) > u.price_value("WHEAT", 0.64));
         // un produit lourd peut dépasser en €/L mais pas en €/t : l'ordre doit suivre l'unité affichée
-        assert!(u.price_value("PAINT", 0.5) > u.price_value("JUICE", 1.0)); // 2 500 €/t > 1 000 €/t alors que 0,5 €/L < 1 €/L
-        assert_eq!(u.price(Lang::Fr, "PAINT", 3.7), "18 500 € / t");
+        assert!(u.price_value("PAINT", 0.5) > u.price_value("JUICE", 1.0)); // 2 500 €/t > 1 000 €/t alors que 0,5 €/L < 1 €/L
+        assert_eq!(u.price(Lang::Fr, "PAINT", 3.7), "18 500 € / t");
     }
 
     #[test]
     fn prices_follow_the_mode() {
         // blé : 0,64 €/L et 0,8 kg/L -> 800 €/t = 640 €/1000 L = 80 €/100 kg
         assert_eq!(units(true, Price::PerTonne).price(Lang::Fr, "WHEAT", 0.64), "800 € / t");
-        assert_eq!(units(false, Price::Per1000L).price(Lang::Fr, "WHEAT", 0.64), "640 € / 1 000 L");
+        assert_eq!(units(false, Price::Per1000L).price(Lang::Fr, "WHEAT", 0.64), "640 € / 1 000 L");
         assert_eq!(units(true, Price::Per100Kg).price(Lang::Fr, "WHEAT", 0.64), "80,0 € / 100 kg");
         // un liquide garde le prix aux 1000 L même en mode tonne
-        assert_eq!(units(true, Price::PerTonne).price(Lang::Fr, "MILK", 1.12), "1 120 € / 1 000 L");
+        assert_eq!(units(true, Price::PerTonne).price(Lang::Fr, "MILK", 1.12), "1 120 € / 1 000 L");
     }
 }

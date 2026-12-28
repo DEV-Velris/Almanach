@@ -1,7 +1,7 @@
 //! Écran « Alertes » : journal daté (conservé par sauvegarde), règles réglables, notifications Windows.
 use crate::alerts::{category_of, title_for, Severity};
 use crate::history::{AlertRow, HistoryView};
-use crate::i18n::{tr, trf, trn};
+use crate::i18n::{percent, tr, trf, trn};
 use crate::icons;
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
@@ -56,7 +56,7 @@ fn category_label(lang: Lang, cat: &str) -> &'static str {
     }
 }
 
-fn rule_row(ui: &mut egui::Ui, label: &str, on: &mut bool, threshold: Option<(&mut f64, f64, f64, &str)>) -> bool {
+fn rule_row(ui: &mut egui::Ui, lang: Lang, label: &str, on: &mut bool, threshold: Option<(&mut f64, f64, f64, &str)>) -> bool {
     let mut changed = false;
     // largeur gardée pour l'interrupteur (et le champ) : le libellé passe à la ligne plutôt que de glisser dessous
     let controls_w = if threshold.is_some() { 156.0 } else { 52.0 };
@@ -69,7 +69,7 @@ fn rule_row(ui: &mut egui::Ui, label: &str, on: &mut bool, threshold: Option<(&m
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             changed |= toggle(ui, on);
             if let Some((v, lo, hi, unit)) = threshold {
-                changed |= drag_value(ui, v, lo..=hi, 0.1, unit, false).changed();
+                changed |= drag_value(ui, lang, v, lo..=hi, 0.1, unit, false).changed();
             }
         });
     });
@@ -214,9 +214,9 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                     ui.add_space(6.0);
                     let r = &mut settings.rules;
                     let mut ch = false;
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_harvest"), &mut r.harvest, None);
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_ph"), &mut r.ph, Some((&mut r.ph_margin, 0.0, 1.0, "")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_weeds"), &mut r.weeds, Some((&mut r.weeds_pct, 5.0, 100.0, " %")));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_harvest"), &mut r.harvest, None);
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_ph"), &mut r.ph, Some((&mut r.ph_margin, 0.0, 1.0, "")));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_weeds"), &mut r.weeds, Some((&mut r.weeds_pct, 5.0, 100.0, percent(lang))));
                     ui.horizontal_wrapped(|ui| {
                         ui.label(muted(tr(lang, "alerts_page.weeds_min_stage")));
                         for st in 3u8..=6 {
@@ -227,20 +227,20 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                         }
                     });
                     ch |= checkbox(ui, &mut r.weeds_idle, tr(lang, "alerts_page.weeds_idle")).changed();
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_food"), &mut r.food, Some((&mut r.food_min, 5.0, 90.0, " %")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_water"), &mut r.water, Some((&mut r.water_min, 5.0, 90.0, " %")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_days_left"), &mut r.days_left, Some((&mut r.days_min, 0.25, 10.0, tr(lang, "alerts_page.unit_days"))));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_straw"), &mut r.straw, Some((&mut r.straw_min, 5.0, 90.0, " %")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_contract"), &mut r.contract, Some((&mut r.contract_hours, 1.0, 48.0, " h")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_fuel"), &mut r.fuel, Some((&mut r.fuel_min, 5.0, 50.0, " %")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_silo"), &mut r.silo, Some((&mut r.silo_max, 50.0, 100.0, " %")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_production"), &mut r.production, None);
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_prod_in"), &mut r.prod_in, Some((&mut r.prod_in_min, 2.0, 80.0, " %")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_prod_out"), &mut r.prod_out, Some((&mut r.prod_out_free, 2.0, 80.0, " %")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_loan"), &mut r.loan_due, Some((&mut r.loan_margin, 0.0, 200.0, " %")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_bunker"), &mut r.bunker, None);
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_rain"), &mut r.rain, Some((&mut r.rain_hours, 1.0, 24.0, " h")));
-                    ch |= rule_row(ui, tr(lang, "alerts_page.rule_demand"), &mut r.demand, None);
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_food"), &mut r.food, Some((&mut r.food_min, 5.0, 90.0, percent(lang))));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_water"), &mut r.water, Some((&mut r.water_min, 5.0, 90.0, percent(lang))));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_days_left"), &mut r.days_left, Some((&mut r.days_min, 0.25, 10.0, tr(lang, "alerts_page.unit_days"))));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_straw"), &mut r.straw, Some((&mut r.straw_min, 5.0, 90.0, percent(lang))));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_contract"), &mut r.contract, Some((&mut r.contract_hours, 1.0, 48.0, " h")));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_fuel"), &mut r.fuel, Some((&mut r.fuel_min, 5.0, 50.0, percent(lang))));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_silo"), &mut r.silo, Some((&mut r.silo_max, 50.0, 100.0, percent(lang))));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_production"), &mut r.production, None);
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_prod_in"), &mut r.prod_in, Some((&mut r.prod_in_min, 2.0, 80.0, percent(lang))));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_prod_out"), &mut r.prod_out, Some((&mut r.prod_out_free, 2.0, 80.0, percent(lang))));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_loan"), &mut r.loan_due, Some((&mut r.loan_margin, 0.0, 200.0, percent(lang))));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_bunker"), &mut r.bunker, None);
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_rain"), &mut r.rain, Some((&mut r.rain_hours, 1.0, 24.0, " h")));
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_demand"), &mut r.demand, None);
                     act.settings_changed |= ch;
                 });
                 if !hist.snoozed.is_empty() {
@@ -273,8 +273,8 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                     ui.label(RichText::new(tr(lang, "alerts_page.notifications")).strong());
                     ui.add_space(6.0);
                     let mut ch = false;
-                    ch |= rule_row(ui, tr(lang, "alerts_page.notify_show"), &mut settings.notify, None);
-                    ch |= rule_row(ui, tr(lang, "alerts_page.notify_critical"), &mut settings.notify_critical_only, None);
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.notify_show"), &mut settings.notify, None);
+                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.notify_critical"), &mut settings.notify_critical_only, None);
                     ui.horizontal(|ui| {
                         if button(ui, tr(lang, "alerts_page.notify_test")).clicked() {
                             act.test_toast = true;

@@ -3,7 +3,7 @@
 use crate::alerts::silo_pct;
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_dec, fmt_int, tr, trf};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
 use crate::units::Units;
@@ -197,7 +197,7 @@ fn silo_state_label(lang: Lang, si: &Value) -> Option<(String, Color32)> {
     match s(si, "state") {
         "FILL" => Some((tr(lang, "storage.filling").to_string(), pal().accent)),
         "CLOSED" => {
-            let pct = si.get("fermentingPct").and_then(Value::as_f64).map(|p| format!(" {:.0} %", p.clamp(0.0, 100.0))).unwrap_or_default();
+            let pct = si.get("fermentingPct").and_then(Value::as_f64).map(|p| format!(" {:.0}{pc}", p.clamp(0.0, 100.0), pc = percent(lang))).unwrap_or_default();
             Some((trf(lang, "storage.fermenting", &[("pct", &pct)]), pal().blue))
         }
         "FERMENTED" => Some((tr(lang, "storage.ready_to_open").to_string(), pal().green)),

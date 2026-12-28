@@ -100,6 +100,11 @@ pub fn fmt_dec(lang: Lang, v: f64, dec: usize) -> String {
     s.replace('.', tr(lang, "fmt.decimal"))
 }
 
+/// Le signe « % » tel qu'il suit un nombre : précédé d'une espace (français, anglais) ou collé (polonais).
+pub fn percent(lang: Lang) -> &'static str {
+    tr(lang, "fmt.percent")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,7 +112,7 @@ mod tests {
 
     #[test]
     fn numbers() {
-        assert_eq!(fmt_int(Lang::Fr, 1234567.8), "1 234 568");
+        assert_eq!(fmt_int(Lang::Fr, 1234567.8), "1 234 568");
         assert_eq!(fmt_int(Lang::En, -171818.19), "-171,818");
         assert_eq!(fmt_dec(Lang::Fr, 6.6, 1), "6,6");
     }

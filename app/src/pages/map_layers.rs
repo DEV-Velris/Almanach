@@ -2,7 +2,7 @@
 //! Couleurs : relevées pixel par pixel sur les légendes du jeu (captures de l'auteur du 9 déc.). Un champ n'a qu'une couleur (pas de
 //! texture ni de points comme le jeu) ; ce qu'on ne sait pas lire reste sans couleur.
 use super::map::{FieldInfo, FieldShape, LegendEntry, Mode};
-use crate::i18n::{fmt_dec, tr, trf};
+use crate::i18n::{percent, fmt_dec, tr, trf};
 use crate::settings::Lang;
 use eframe::egui::Color32;
 use std::collections::{HashMap, HashSet};
@@ -341,7 +341,7 @@ pub fn legend(lang: Lang, mode: Mode, shapes: &[FieldShape], infos: &HashMap<i64
         }
         Mode::PfYield => {
             let cols: Vec<Color32> = (0..7).map(|b| yield_color(50.0 + 12.5 * b as f64)).collect();
-            let mut v: Vec<LegendEntry> = (0..7).map(|b| entry(format!("y{b}"), format!("{} %", fmt_dec(lang, 50.0 + 12.5 * b as f64, 1)), cols[b], vec![])).collect();
+            let mut v: Vec<LegendEntry> = (0..7).map(|b| entry(format!("y{b}"), format!("{}{pc}", fmt_dec(lang, 50.0 + 12.5 * b as f64, 1), pc = percent(lang)), cols[b], vec![])).collect();
             v.push(entry("?".into(), tr(lang, "map_layers.legend.no_harvest").into(), rgb(UNKNOWN), vec![]));
             v
         }

@@ -2,7 +2,7 @@
 use crate::autonomy;
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_dec, fmt_int, tr, trf};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
 use crate::settings::{Lang, Rules, Settings};
 use crate::theme::*;
 use crate::units::Units;
@@ -296,7 +296,7 @@ fn thr_row(ui: &mut egui::Ui, lang: Lang, indent: bool, label: &str, value: f64,
                 }
             });
             let mut v = value;
-            if drag_value(ui, &mut v, 2.0..=80.0, 0.1, " %", custom).changed() {
+            if drag_value(ui, lang, &mut v, 2.0..=80.0, 0.1, percent(lang), custom).changed() {
                 out = Some(Some(v));
             }
             if !custom {

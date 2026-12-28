@@ -1,7 +1,7 @@
 //! Écran « Véhicules » : liste triable, filtres, fiche de la machine (réservoirs, moteur, état, valeur).
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_dec, fmt_int, tr, trf};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -96,7 +96,7 @@ fn known(v: &Value, key: &str) -> Option<f64> {
 }
 
 pub fn pct_text(lang: Lang, v: Option<f64>, dec: usize) -> String {
-    v.map(|x| format!("{} %", fmt_dec(lang, x, dec))).unwrap_or_else(|| "—".into())
+    v.map(|x| format!("{}{pc}", fmt_dec(lang, x, dec), pc = percent(lang))).unwrap_or_else(|| "—".into())
 }
 
 /// Pannes découvertes par le joueur (ADS) : « engine_overheat » -> « Engine overheat ».
@@ -471,7 +471,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                         ui.label(muted(tr(lang, "vehicles.sheet.no_breakdown")));
                     }
                     for (name, level) in &bds {
-                        kv(ui, name, level.map(|l| if l <= 1.0 { format!("{:.0} %", l * 100.0) } else { trf(lang, "vehicles.sheet.stage", &[("n", &(l as i64))]) }).unwrap_or_default(), pal().orange);
+                        kv(ui, name, level.map(|l| if l <= 1.0 { format!("{:.0}{pc}", l * 100.0, pc = percent(lang)) } else { trf(lang, "vehicles.sheet.stage", &[("n", &(l as i64))]) }).unwrap_or_default(), pal().orange);
                     }
                 }
 

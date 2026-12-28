@@ -814,7 +814,7 @@ mod tests {
 
     #[test]
     fn days_left_alert_uses_game_consumption() {
-        // porcherie (export réel du 19 déc.) : 23 420 L de nourriture à 4 675 L/jour = 5 jours, 27 % du silo (sous le seuil de 30 %)
+        // porcherie (export réel du 19 déc.) : 23 420 L de nourriture à 4 675 L/jour = 5 jours, 27 % du silo (sous le seuil de 30 %)
         let snap = husbandries_snapshot(json!([
             {"id": "p", "name": "Porcherie", "animals": 220.0, "maxAnimals": 286.0, "foodCapacity": 40000.0, "foodTotal": 30000.0, "foodPerDay": 4675.0},
             {"id": "q", "name": "Étable", "animals": 20.0, "maxAnimals": 20.0, "foodCapacity": 10000.0, "foodTotal": 4000.0, "foodPerDay": 6000.0},
@@ -1016,7 +1016,7 @@ mod tests {
         assert_eq!(run(&[(threshold_key("AUTRE", Dir::In, None), 1.0)]), run(&[]));
     }
 
-    /// Prêts de Bank And Credit de l'auteur après le prélèvement du 10 déc. : prochain prélèvement 36 308 €.
+    /// Prêts de Bank And Credit de l'auteur après le prélèvement du 10 déc. : prochain prélèvement 36 308 €.
     #[test]
     fn loan_alert_follows_balance_and_margin() {
         use crate::data::Section;
@@ -1032,7 +1032,7 @@ mod tests {
             snap
         };
         let r = Rules::default();
-        // confortable : 99 677 € pour 36 308 € (marge 20 % = 43 570 €)
+        // confortable : 99 677 € pour 36 308 € (marge 20 % = 43 570 €)
         assert!(loan_alert(&build(99677.0), &r).is_none());
         // juste : sous le prélèvement + 20 %
         let a = loan_alert(&build(40000.0), &r).unwrap();
@@ -1043,7 +1043,7 @@ mod tests {
         assert_eq!(a.severity, Severity::Critical);
         // 1 jour restant dans une période de 2 jours à 10 h 30 : 24 + 13,5 h = 38 h
         assert_eq!(a.subject, "36308|38|1");
-        assert_eq!(a.title(Lang::Fr), "Prêts : 36 308 € à payer dans 2 j, solde insuffisant (20 000 €)");
+        assert_eq!(a.title(Lang::Fr), "Prêts : 36 308 € à payer dans 2 j, solde insuffisant (20 000 €)");
         assert_eq!(a.title(Lang::En), "Loans: 36,308 € due in 2 d, balance too low (20,000 €)");
         // marge à 0 : seulement sous le prélèvement ; règle de prêt sans le mod = aucune alerte
         let mut r0 = Rules::default();
@@ -1100,7 +1100,7 @@ mod tests {
         assert_eq!(f(&m[0]["contents"][0], "level"), 178476.0);
         assert_eq!(f(&m[0]["contents"][0], "capacity"), 550000.0);
         assert!((silo_pct(&m[0]).unwrap() - 32.45).abs() < 0.01);
-        // ancien export (sans capacité par produit, 100 000 + 100 000) : jamais au-dessus de 100 %
+        // ancien export (sans capacité par produit, 100 000 + 100 000) : jamais au-dessus de 100 %
         let old = serde_json::json!({"silos": [
             {"id": "p1", "kind": "silo", "name": "R", "capacity": 100000.0, "contents": [{"fillType": "SUGARBEET", "level": 50000.0}]},
             {"id": "p1", "kind": "silo", "name": "R", "capacity": 100000.0, "contents": [{"fillType": "SUGARBEET", "level": 128476.0}]}

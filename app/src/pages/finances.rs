@@ -2,7 +2,7 @@
 use crate::chart::line_chart;
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_int, tr, trf, trn};
+use crate::i18n::{percent, fmt_int, tr, trf, trn};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -399,7 +399,7 @@ fn split_bar(ui: &mut egui::Ui, lang: Lang, r: &PeriodRow) {
         ui.painter().rect_filled(sr.intersect(rect), egui::CornerRadius::same(3), *color);
         x += seg;
     }
-    let pct = |v: f64| format!("{} %", fmt_int(lang, (v / total * 100.0).round()));
+    let pct = |v: f64| format!("{}{pc}", fmt_int(lang, (v / total * 100.0).round()), pc = percent(lang));
     resp.on_hover_ui(|ui| {
         ui.set_max_width(340.0);
         ui.label(trf(lang, "finances.split_summary", &[("operations", &pct(parts[0].0)), ("investments", &pct(parts[1].0)), ("principal", &pct(parts[2].0))]));

@@ -2,7 +2,7 @@
 use crate::alerts::{Alert, Severity};
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_dec, fmt_int, tr, trf, trn};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
 use crate::icons;
 use crate::settings::Lang;
 use crate::theme::*;
@@ -345,7 +345,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                                 tag(ui, tr(lang, "contracts.no_rental"), pal().muted);
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(muted(format!("{:.0} % · {:.0} h {}", f(c, "completion"), (f(c, "minutesLeft") / 60.0).ceil(), tr(lang, "contracts.left"))));
+                                ui.label(muted(format!("{:.0}{pc} · {:.0} h {}", f(c, "completion"), (f(c, "minutesLeft") / 60.0).ceil(), tr(lang, "contracts.left"), pc = percent(lang))));
                             });
                         });
                         bar(ui, (f(c, "completion") / 100.0) as f32, pal().accent, ui.available_width());
@@ -403,7 +403,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                                 for (label, frac) in &tanks {
                                     ui.vertical(|ui| {
                                         ui.set_width(w);
-                                        ui.label(muted(format!("{} {:.0} %", label, frac * 100.0)));
+                                        ui.label(muted(format!("{} {:.0}{pc}", label, frac * 100.0, pc = percent(lang))));
                                         bar(ui, *frac, if *frac < 0.25 { pal().orange } else { pal().green }, w);
                                     });
                                 }
@@ -451,10 +451,10 @@ mod tests {
         let farm = json!({"loan": 0.0, "loanMax": 500000.0});
         let bank = json!({"outstanding": 190000.0, "effectiveLimit": 450000.0, "loans": []});
         let with = snap(&[("farm", farm.clone()), ("rules", json!({"bank": {"present": true}})), ("bank", bank.clone())]);
-        assert_eq!(loan_kpi(&with, Lang::Fr), ("190 000 €".to_string(), "empruntable 450 000 €".to_string()));
+        assert_eq!(loan_kpi(&with, Lang::Fr), ("190 000 €".to_string(), "empruntable 450 000 €".to_string()));
         // sans le mod (fichier resté d'une ancienne partie) : prêt du jeu de base
         let without = snap(&[("farm", json!({"loan": 1000.0, "loanMax": 500000.0})), ("rules", json!({"bank": {"present": false}})), ("bank", bank)]);
-        assert_eq!(loan_kpi(&without, Lang::Fr), ("1 000 €".to_string(), "maximum autorisé 500 000 €".to_string()));
+        assert_eq!(loan_kpi(&without, Lang::Fr), ("1 000 €".to_string(), "maximum autorisé 500 000 €".to_string()));
     }
 
     #[test]

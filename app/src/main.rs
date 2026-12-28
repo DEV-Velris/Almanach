@@ -102,6 +102,32 @@ struct App {
 /// Bornes du zoom clavier (Ctrl + / Ctrl −) : egui permet 0,2 à 5, des tailles où les écrans ne tiennent plus.
 const UI_ZOOM: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 
+/// État du jeu, en bas de la barre latérale. Rien ne doit l'élargir : la barre a une largeur fixe.
+fn status_card(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot) {
+    theme::card().inner_margin(egui::Margin::same(12)).fill(pal().panel2).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let (dot, text) = if snap.sections.is_empty() {
+            (pal().faint, tr(lang, "status.no_data"))
+        } else if snap.connected() {
+            (pal().green, tr(lang, "status.connected"))
+        } else {
+            (pal().orange, tr(lang, "status.stale"))
+        };
+        ui.horizontal(|ui| {
+            theme::dot(ui, dot);
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).strong()).wrap());
+        });
+        let farm = snap.data("farm");
+        let sg = farm.get("savegame");
+        if let Some(sg) = sg {
+            ui.label(muted(trf(lang, "app.savegame", &[("map", &data::s(sg, "map")), ("n", &(data::f(sg, "index") as i64))])));
+        }
+        if let Some(age) = snap.age_secs() {
+            ui.label(RichText::new(format!("{} {} s", tr(lang, "status.ago"), age)).size(11.0).color(pal().faint));
+        }
+    });
+}
+
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let settings = Settings::load();
@@ -143,29 +169,7 @@ impl App {
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(8.0);
-            // état du jeu
-            theme::card().inner_margin(egui::Margin::same(12)).fill(pal().panel2).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                let (dot, text) = if snap.sections.is_empty() {
-                    (pal().faint, tr(lang, "status.no_data"))
-                } else if snap.connected() {
-                    (pal().green, tr(lang, "status.connected"))
-                } else {
-                    (pal().orange, tr(lang, "status.stale"))
-                };
-                ui.horizontal(|ui| {
-                    theme::dot(ui, dot);
-                    ui.label(RichText::new(text).size(12.0).strong());
-                });
-                let farm = snap.data("farm");
-                let sg = farm.get("savegame");
-                if let Some(sg) = sg {
-                    ui.label(muted(trf(lang, "app.savegame", &[("map", &data::s(sg, "map")), ("n", &(data::f(sg, "index") as i64))])));
-                }
-                if let Some(age) = snap.age_secs() {
-                    ui.label(RichText::new(format!("{} {} s", tr(lang, "status.ago"), age)).size(11.0).color(pal().faint));
-                }
-            });
+            status_card(ui, lang, snap);
             if self.nav_item(ui, icons::SETTINGS, tr(lang, "nav.settings"), self.page == Page::Settings, None, item_h) {
                 self.page = Page::Settings;
             }

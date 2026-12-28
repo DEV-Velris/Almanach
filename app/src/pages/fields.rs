@@ -2,7 +2,7 @@
 use crate::alerts::{is_pasture, ph_target, weed_level_name, weeds, weeds_apply, Weeds};
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_dec, fmt_int, tr, trf};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -372,7 +372,7 @@ fn weed_bar(ui: &mut egui::Ui, lang: Lang, w: &Weeds, width: f32, height: f32, a
     if alert {
         ui.painter().rect_stroke(rect.expand(1.5), egui::CornerRadius::same(3), egui::Stroke::new(1.5, pal().orange), egui::StrokeKind::Outside);
     }
-    let tip: Vec<String> = parts.iter().enumerate().filter(|(_, p)| **p >= 0.005).map(|(i, p)| format!("{} : {:.0} %", weed_part_name(lang, i), p * 100.0)).collect();
+    let tip: Vec<String> = parts.iter().enumerate().filter(|(_, p)| **p >= 0.005).map(|(i, p)| format!("{} : {:.0}{pc}", weed_part_name(lang, i), p * 100.0, pc = percent(lang))).collect();
     if !tip.is_empty() {
         resp.on_hover_text(tip.join("\n"));
     }
@@ -740,12 +740,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     kv(ui, tr(lang, "fields.card.fertilizer"), format!("{} / {}{}", fmt_dec(lang, r.spray, 1), spray_max as i64, if sp.is_empty() { String::new() } else { format!(" · {sp}") }), pal().text);
                 }
                 kv(ui, tr(lang, "fields.card.plowing"), if f(soil, "plow") >= 0.5 { tr(lang, "fields.card.done") } else { tr(lang, "fields.card.to_do") }, pal().text);
-                kv(ui, tr(lang, "fields.card.mulched"), format!("{:.0} %", f(soil, "mulch") * 100.0), pal().text);
-                kv(ui, tr(lang, "fields.card.roller"), format!("{:.0} %", f(soil, "roller") * 100.0), pal().text);
+                kv(ui, tr(lang, "fields.card.mulched"), format!("{:.0}{pc}", f(soil, "mulch") * 100.0, pc = percent(lang)), pal().text);
+                kv(ui, tr(lang, "fields.card.roller"), format!("{:.0}{pc}", f(soil, "roller") * 100.0, pc = percent(lang)), pal().text);
                 if r.weeds_na {
                     kv(ui, tr(lang, "fields.weeds.title"), tr(lang, "fields.card.weeds_na"), pal().muted);
                 } else if r.wd.active >= 0.05 {
-                    kv(ui, tr(lang, "fields.weeds.title"), format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant)), if rules.weeds_warn(r.v, &r.wd) { pal().orange } else { pal().text });
+                    kv(ui, tr(lang, "fields.weeds.title"), format!("{:.0}{pc} · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant), pc = percent(lang)), if rules.weeds_warn(r.v, &r.wd) { pal().orange } else { pal().text });
                 } else if r.wd.treated < 0.05 {
                     kv(ui, tr(lang, "fields.weeds.title"), tr(lang, "fields.card.weeds_none"), pal().green);
                 }
@@ -755,7 +755,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.add_space(2.0);
                     for (i, p) in weed_parts(&r.wd).iter().enumerate() {
                         if *p >= 0.005 {
-                            kv(ui, weed_part_name(lang, i), format!("{:.0} %", p * 100.0), WEED_COLORS[i]);
+                            kv(ui, weed_part_name(lang, i), format!("{:.0}{pc}", p * 100.0, pc = percent(lang)), WEED_COLORS[i]);
                         }
                     }
                 }
@@ -787,7 +787,7 @@ mod tests {
     #[test]
     fn pf_stat_formats() {
         let u = crate::units::Units::new(&Snapshot::default(), &Settings::default());
-        assert_eq!(stat_text(Lang::Fr, &u, StatFmt::Money, 4200.0), "4 200 €");
+        assert_eq!(stat_text(Lang::Fr, &u, StatFmt::Money, 4200.0), "4 200 €");
         assert_eq!(stat_text(Lang::Fr, &u, StatFmt::Liters, 872.5), "873 L");
         assert_eq!(stat_text(Lang::Fr, &u, StatFmt::Tonnes, 398.03), "398,0 t");
         // zéro = tiret (pas « 0 L »), y compris pour une quantité à fine échelle

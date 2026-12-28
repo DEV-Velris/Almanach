@@ -647,7 +647,7 @@ pub fn text_input(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) 
 
 /// Champ numérique à glisser, à saisir ou à ajuster avec les deux flèches : fond creusé, hauteur `CTRL_H`.
 /// `accent` = valeur personnalisée (texte jaune).
-pub fn drag_value(ui: &mut egui::Ui, v: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64, suffix: &str, accent: bool) -> egui::Response {
+pub fn drag_value(ui: &mut egui::Ui, lang: crate::settings::Lang, v: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64, suffix: &str, accent: bool) -> egui::Response {
     const ARROWS_W: f32 = 22.0;
     let (rect, _) = field_frame(ui, 104.0);
     let arrows = egui::Rect::from_min_max(egui::pos2(rect.right() - ARROWS_W - 3.0, rect.top() + 2.0), egui::pos2(rect.right() - 3.0, rect.bottom() - 2.0));
@@ -658,7 +658,14 @@ pub fn drag_value(ui: &mut egui::Ui, v: &mut f64, range: std::ops::RangeInclusiv
     }
     let (lo, hi) = (*range.start(), *range.end());
     let step = if hi - lo <= 10.0 { 0.1 } else { 1.0 };
-    let mut resp = c.add(egui::DragValue::new(v).range(range).speed(speed).suffix(suffix.to_string()));
+    let decimal = crate::i18n::tr(lang, "fmt.decimal");
+    let field_value = egui::DragValue::new(v)
+        .range(range)
+        .speed(speed)
+        .suffix(suffix.to_string())
+        .custom_formatter(move |n, decimals| egui::emath::format_with_decimals_in_range(n, decimals).replace('.', decimal))
+        .custom_parser(|s| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().replace(',', ".").replace('−', "-").parse().ok());
+    let mut resp = c.add(field_value);
     // flèches haut / bas : un pas par clic
     let half = arrows.height() / 2.0;
     for (i, (glyph, dir)) in [(crate::icons::CHEV_UP, 1.0), (crate::icons::CHEV_DOWN, -1.0)].into_iter().enumerate() {

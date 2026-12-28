@@ -1,5 +1,5 @@
 //! Carte « Apparence » de l'écran Paramètres : thème de départ et couleurs que le joueur règle lui-même.
-use crate::i18n::{tr, trf};
+use crate::i18n::{fmt_dec, tr, trf};
 use crate::settings::{Lang, ThemeSettings};
 use crate::theme::*;
 use eframe::egui::{self, color_picker::Alpha, Color32, CornerRadius, PopupCloseBehavior, RichText, Stroke};
@@ -86,7 +86,7 @@ fn warnings(lang: Lang, p: &Palette) -> Vec<String> {
     let mut out = Vec::new();
     let mut check = |ratio: f32, min: f32, key: &str| {
         if ratio < min {
-            out.push(trf(lang, key, &[("ratio", &format!("{ratio:.1}"))]));
+            out.push(trf(lang, key, &[("ratio", &fmt_dec(lang, ratio as f64, 1))]));
         }
     };
     check(contrast(p.text, p.panel), 4.5, "appearance.warn_text_cards");

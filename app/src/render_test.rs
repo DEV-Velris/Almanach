@@ -373,7 +373,7 @@ mod tests {
         let Some(snap) = snapshot() else { return };
         let dir = out_dir();
         let guard = snap.read().unwrap();
-        for (name, lang, size) in [("diagnostic_fr", Lang::Fr, (1100.0, 1000.0)), ("diagnostic_en_small", Lang::En, (900.0, 700.0))] {
+        for (name, lang, size) in [("diagnostic_fr", Lang::Fr, (1100.0, 1000.0)), ("diagnostic_en_small", Lang::En, (900.0, 700.0)), ("diagnostic_pl", Lang::Pl, (1100.0, 1000.0))] {
             let _ = render(size, 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -385,12 +385,36 @@ mod tests {
         }
     }
 
+    /// Carte d'état de la barre latérale (220 px, marges de 12) : une ligne de titre dans chaque langue, sans élargir la barre.
+    #[test]
+    fn status_card_fits_the_sidebar() {
+        let Some(snap) = snapshot() else { return };
+        let dir = out_dir();
+        let guard = snap.read().unwrap();
+        let mut sizes = Vec::new();
+        for lang in Lang::ALL {
+            let mut size = egui::Vec2::ZERO;
+            let _ = render((220.0, 130.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
+                    crate::status_card(ui, lang, &guard);
+                    size = ui.min_rect().size();
+                });
+            })
+            .save(&dir.join(format!("status_{lang:?}.png")));
+            sizes.push((lang, size));
+        }
+        for (lang, size) in &sizes {
+            assert!(size.x <= 196.5, "{lang:?} élargit la barre : {} px", size.x);
+            assert!((size.y - sizes[0].1.y).abs() < 1.0, "{lang:?} passe à la ligne : {sizes:?}");
+        }
+    }
+
     /// Carte « Mises à jour » dans ses états visibles.
     #[test]
     fn render_update_card() {
         use crate::update::{Problem, State};
         let dir = out_dir();
-        for (name, lang) in [("update_fr", Lang::Fr), ("update_en", Lang::En)] {
+        for (name, lang) in [("update_fr", Lang::Fr), ("update_en", Lang::En), ("update_pl", Lang::Pl)] {
             let _ = render((900.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     for (i, state) in [State::Available([1, 3, 8]), State::UpToDate, State::Failed(Problem::Signature)].into_iter().enumerate() {
@@ -476,9 +500,9 @@ mod tests {
                     ui.add_space(14.0);
                     ui.label(medium("CHAMPS", 10.5).color(pal().faint));
                     ui.horizontal(|ui| {
-                        drag_value(ui, &mut a, 2.0..=80.0, 0.1, " %", false);
-                        drag_value(ui, &mut b, 2.0..=80.0, 0.1, " %", true);
-                        drag_value(ui, &mut c, 4.5..=8.0, 0.1, "", false);
+                        drag_value(ui, Lang::Fr, &mut a, 2.0..=80.0, 0.1, " %", false);
+                        drag_value(ui, Lang::Fr, &mut b, 2.0..=80.0, 0.1, " %", true);
+                        drag_value(ui, Lang::Fr, &mut c, 4.5..=8.0, 0.1, "", false);
                         text_input(ui, &mut text, "Dossier des données", 360.0);
                     });
                     ui.add_space(14.0);
@@ -784,11 +808,11 @@ mod tests {
         let mut custom = ThemeSettings { preset: "night".into(), ..Default::default() };
         custom.custom.insert("accent".into(), "#ff6f61".into());
         custom.custom.insert("text".into(), "#55606f".into());
-        for (name, mut th) in [("default", ThemeSettings::default()), ("custom", custom)] {
+        for (name, lang, mut th) in [("default", Lang::Fr, ThemeSettings::default()), ("custom", Lang::Fr, custom.clone()), ("custom_pl", Lang::Pl, custom)] {
             crate::theme::set_palette(th.palette());
             let _ = render((1000.0, 330.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::same(20))).show(ui, |ui| {
-                    let _ = crate::pages::appearance::show(ui, Lang::Fr, &mut th);
+                    let _ = crate::pages::appearance::show(ui, lang, &mut th);
                 });
             })
             .save(&dir.join(format!("theme_card_{name}.png")));
