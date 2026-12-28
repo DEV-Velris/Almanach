@@ -45,10 +45,8 @@
   "kpi.since_open": "depuis l'ouverture",
   "kpi.loan_max": "maximum autorisé",
   "kpi.area": "Surface cultivable",
-  "kpi.fields": "champs",
-  "kpi.parcels": "parcelles",
   "chart.money": "Argent — 30 derniers jours",
-  "watch.more": "autres alertes",
+  "watch.more": "+ {n} autres alertes",
   "contracts.title": "Contrats en cours",
   "contracts.accepted": "acceptés",
   "contracts.none": "Aucun contrat accepté.",
@@ -1087,5 +1085,10 @@
   "mapimg.dimensions": "dimensions {value} non gérées",
   "mapimg.dxgi_format": "format DXGI {value} non géré (BC7 ?)",
   "mapimg.format": "format {value} non géré",
-  "mapimg.not_square": "image {value} : une image carrée est attendue"
+  "mapimg.not_square": "image {value} : une image carrée est attendue",
+  "farm.fields_count.one": "{n} champ",
+  "farm.fields_count.other": "{n} champs",
+  "farm.parcels_count.one": "{n} parcelle",
+  "farm.parcels_count.other": "{n} parcelles",
+  "fmt.hour": "{h} h"
 }

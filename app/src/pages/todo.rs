@@ -273,7 +273,8 @@ pub fn forecast(snap: &Snapshot) -> Forecast {
 }
 
 /// « 12 h–14 h, 22 h » : heures consécutives regroupées.
-pub fn wet_ranges(hours: &[i64]) -> String {
+pub fn wet_ranges(lang: Lang, hours: &[i64]) -> String {
+    let at = |h: i64| trf(lang, "fmt.hour", &[("h", &h)]);
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
     while i < hours.len() {
@@ -281,7 +282,7 @@ pub fn wet_ranges(hours: &[i64]) -> String {
         while j + 1 < hours.len() && hours[j + 1] == (hours[j] + 1) % 24 {
             j += 1;
         }
-        out.push(if j > i { format!("{} h–{} h", hours[i], hours[j]) } else { format!("{} h", hours[i]) });
+        out.push(if j > i { format!("{}–{}", at(hours[i]), at(hours[j])) } else { at(hours[i]) });
         i = j + 1;
     }
     if out.len() > 3 {
@@ -310,7 +311,7 @@ pub fn forecast_sentence(lang: Lang, fc: &Forecast) -> String {
         };
     }
     if !fc.wet_hours.is_empty() {
-        return trf(lang, "todo.forecast.rain_at", &[("hours", &wet_ranges(&fc.wet_hours))]);
+        return trf(lang, "todo.forecast.rain_at", &[("hours", &wet_ranges(lang, &fc.wet_hours))]);
     }
     match fc.next_wet {
         Some(n) => trf(lang, "todo.forecast.next_rain", &[("when", &in_days(lang, n))]),
@@ -632,7 +633,8 @@ mod tests {
         assert_eq!(forecast_sentence(Lang::Fr, &fc), "Pluie prévue à 12 h–14 h, 22 h");
         assert_eq!(forecast_sentence(Lang::En, &fc), "Rain expected at 12 h–14 h, 22 h");
         // passage minuit : 23 h, 0 h, 1 h = une seule plage
-        assert_eq!(wet_ranges(&[23, 0, 1]), "23 h–1 h");
+        assert_eq!(wet_ranges(Lang::Fr, &[23, 0, 1]), "23 h–1 h");
+        assert_eq!(wet_ranges(Lang::Pl, &[23, 0, 1]), "23:00–1:00");
     }
 
     #[test]

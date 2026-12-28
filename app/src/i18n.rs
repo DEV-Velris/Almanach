@@ -10,6 +10,7 @@ fn source(lang: Lang) -> &'static str {
     match lang {
         Lang::Fr => include_str!("../lang/fr.json"),
         Lang::En => include_str!("../lang/en.json"),
+        Lang::Pl => include_str!("../lang/pl.json"),
     }
 }
 
@@ -29,13 +30,19 @@ pub fn trf(lang: Lang, key: &str, args: &[(&str, &dyn Display)]) -> String {
     fill(tr(lang, key), args)
 }
 
-/// Comme `trf`, en choisissant la clé `<key>.one` ou `<key>.other` selon `n`.
+/// Comme `trf`, en choisissant la forme du pluriel selon `n` : `<key>.one`, `<key>.few` (polonais) ou `<key>.other`.
 pub fn trn(lang: Lang, key: &str, n: i64, args: &[(&str, &dyn Display)]) -> String {
-    let one = match lang {
-        Lang::Fr => n <= 1,
-        Lang::En => n == 1,
-    };
-    trf(lang, &format!("{key}.{}", if one { "one" } else { "other" }), args)
+    trf(lang, &format!("{key}.{}", plural_form(lang, n)), args)
+}
+
+fn plural_form(lang: Lang, n: i64) -> &'static str {
+    match lang {
+        Lang::Fr if n <= 1 => "one",
+        Lang::En | Lang::Pl if n == 1 => "one",
+        // polonais : 2-4, 22-24, 32-34... mais pas 12-14
+        Lang::Pl if (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) => "few",
+        _ => "other",
+    }
 }
 
 /// Détail d'une erreur gardée en texte : « clé » ou « clé|valeur » (la valeur remplace `{value}`) est traduit,
@@ -125,22 +132,38 @@ mod tests {
         assert_eq!(detail(Lang::En, "disk I/O error | code 10"), "disk I/O error | code 10");
     }
 
+    #[test]
+    fn plural_forms() {
+        let forms = |lang| [0, 1, 2, 4, 5, 12, 14, 21, 22, 25, 102].map(|n| plural_form(lang, n)).join(" ");
+        assert_eq!(forms(Lang::Fr), "one one other other other other other other other other other");
+        assert_eq!(forms(Lang::En), "other one other other other other other other other other other");
+        assert_eq!(forms(Lang::Pl), "other one few few other other other other few other few");
+    }
+
     fn placeholders(text: &str) -> BTreeSet<&str> {
         text.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(name, _)| name)).collect()
     }
 
-    /// Chaque fichier se lit, a les mêmes clés que l'anglais et les mêmes emplacements `{nom}`.
+    /// Chaque fichier se lit, a les mêmes clés que l'anglais (plus `.few` pour chaque pluriel en polonais) et les mêmes
+    /// emplacements `{nom}`.
     #[test]
     fn every_language_matches_english() {
         let en: HashMap<String, String> = serde_json::from_str(source(Lang::En)).expect("en.json");
         assert!(!en.is_empty());
         for lang in Lang::ALL {
             let other: HashMap<String, String> = serde_json::from_str(source(lang)).unwrap_or_else(|e| panic!("{lang:?} : {e}"));
-            let missing: BTreeSet<_> = en.keys().filter(|k| !other.contains_key(*k)).collect();
-            let extra: BTreeSet<_> = other.keys().filter(|k| !en.contains_key(*k)).collect();
+            let mut expected: BTreeSet<String> = en.keys().cloned().collect();
+            if lang == Lang::Pl {
+                let plurals: Vec<String> = en.keys().filter_map(|k| k.strip_suffix(".one")).map(|base| format!("{base}.few")).collect();
+                expected.extend(plurals);
+            }
+            let found: BTreeSet<String> = other.keys().cloned().collect();
+            let missing: Vec<_> = expected.difference(&found).collect();
+            let extra: Vec<_> = found.difference(&expected).collect();
             assert!(missing.is_empty() && extra.is_empty(), "{lang:?} : manquantes {missing:?}, en trop {extra:?}");
             for (k, v) in &other {
-                assert_eq!(placeholders(v), placeholders(&en[k]), "{lang:?} : emplacements de « {k} »");
+                let reference = k.strip_suffix(".few").map_or_else(|| k.clone(), |base| format!("{base}.other"));
+                assert_eq!(placeholders(v), placeholders(&en[&reference]), "{lang:?} : emplacements de « {k} »");
             }
         }
     }

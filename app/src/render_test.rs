@@ -234,7 +234,7 @@ mod tests {
         let Some(snap) = snapshot() else { return };
         let dir = out_dir();
         let names = ["crops", "growth", "soil", "points", "lands", "todo", "pf_soil", "pf_ph", "pf_n", "pf_yield", "pf_seed"];
-        for lang in [Lang::Fr, Lang::En] {
+        for lang in Lang::ALL {
             for (n, name) in names.iter().enumerate() {
                 let mut st = MapState::default();
                 // pages : 0 cultures, 1 croissance, 2 sol, 3 points, 4 terres, 5 à faire, 6 PF (sous-pages 0 sol, 1 pH, 2 azote, 3 rendement, 4 taux de semis)
@@ -727,6 +727,7 @@ mod tests {
         st.selected = first("contracts", "id");
         shot("03_contrats", &mut |ui| contracts::show(ui, &g, lang, &mut st));
         let mut set_a = settings.clone();
+        set_a.lang = lang; // l'écran Alertes prend la langue des réglages
         let mut st = alerts::AlertsState::default();
         shot("04_alertes", &mut |ui| { let _ = alerts::show(ui, &hist, &mut set_a, &mut st); });
         let mut st = fields::FieldsState::default();
@@ -754,7 +755,7 @@ mod tests {
     #[test]
     fn render_every_page() {
         let Some(snap) = snapshot() else { return };
-        for lang in [Lang::Fr, Lang::En] {
+        for lang in Lang::ALL {
             every_page(&snap, &out_dir(), &format!("page_{lang:?}"), lang);
         }
     }
@@ -820,7 +821,7 @@ mod tests {
         let mut runs = 0;
         for (label, snap) in &sets {
             let g = snap.read().unwrap();
-            for lang in [Lang::Fr, Lang::En] {
+            for lang in Lang::ALL {
                 // les deux dernières : bornes du zoom clavier (fenêtre minimale à ×2, écran 4K à ×0,5)
                 for size in [(900.0, 600.0), (1280.0, 800.0), (1920.0, 1080.0), (450.0, 300.0), (7680.0, 4320.0)] {
                     let mut st_c = contracts::ContractsState::default();

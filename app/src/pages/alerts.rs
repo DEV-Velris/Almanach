@@ -98,11 +98,6 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                             st.filter = Some(cat.into());
                         }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if hist.unread > 0 && button(ui, tr(lang, "alerts_page.mark_all")).clicked() {
-                            act.mark_all = true;
-                        }
-                    });
                 });
                 ui.add_space(8.0);
 
@@ -115,6 +110,11 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                         }
                         if segment(ui, st.by_severity, tr(lang, "alerts_page.sort_severity")).clicked() {
                             st.by_severity = true;
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if hist.unread > 0 && button(ui, tr(lang, "alerts_page.mark_all")).clicked() {
+                            act.mark_all = true;
                         }
                     });
                 });
@@ -256,7 +256,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                                     ui.set_max_width((ui.available_width() - 92.0).max(120.0));
                                     ui.add(egui::Label::new(RichText::new(title_for(lang, &sn.kind, &sn.subject, sn.value)).size(12.5)).truncate());
                                     // 0 jour reste au singulier : la forme est choisie sur au moins 1, la valeur affichée est la vraie
-                                    ui.label(muted(trn(lang, "alerts_page.back_in", left.max(1), &[("n", &left), ("day", &sn.until_day)])));
+                                    ui.label(muted(trn(lang, "alerts_page.back_in", left, &[("n", &left), ("day", &sn.until_day)])));
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if button_small(ui, tr(lang, "alerts_page.restore")).clicked() {

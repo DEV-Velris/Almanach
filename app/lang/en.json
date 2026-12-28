@@ -45,10 +45,8 @@
   "kpi.since_open": "since opening",
   "kpi.loan_max": "maximum allowed",
   "kpi.area": "Farmland area",
-  "kpi.fields": "fields",
-  "kpi.parcels": "parcels",
   "chart.money": "Money — last 30 days",
-  "watch.more": "more alerts",
+  "watch.more": "+ {n} more alerts",
   "contracts.title": "Contracts in progress",
   "contracts.accepted": "accepted",
   "contracts.none": "No accepted contract.",
@@ -1087,5 +1085,10 @@
   "mapimg.dimensions": "unsupported dimensions {value}",
   "mapimg.dxgi_format": "unsupported DXGI format {value} (BC7?)",
   "mapimg.format": "unsupported format {value}",
-  "mapimg.not_square": "image {value}: a square image is expected"
+  "mapimg.not_square": "image {value}: a square image is expected",
+  "farm.fields_count.one": "{n} field",
+  "farm.fields_count.other": "{n} fields",
+  "farm.parcels_count.one": "{n} parcel",
+  "farm.parcels_count.other": "{n} parcels",
+  "fmt.hour": "{h} h"
 }

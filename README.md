@@ -6,7 +6,7 @@ A local dashboard for your **Farming Simulator 25** farm. A small read-only mod 
 
 - **Everything stays on your PC.** No server, no account, no web view. The only network access is the update check (github.com, nothing from your game is sent), and you can turn it off. The app is a single ~18 MB executable (egui, Rust) and uses about 90 MB of RAM.
 - **Read-only.** The mod never changes your game. It observes.
-- **French and English** interface, with a settings page (units, language, thresholds, notifications).
+- **English, French and Polish** interface, with a settings page (units, language, thresholds, notifications).
 - Developed and tested on the **Le Mechet** map in single player, with Precision Farming, Advanced Damage System, Bank And Credit and a litres-to-tonnes mod, and also tried on **Catuaí** (the Beans & Alpacas DLC map) and **Kinlaig** (the Highlands Fishing DLC map). Every map loads; the map screen shows a background for most of them (see *Map backgrounds* below).
 
 > Not affiliated with GIANTS Software. *Farming Simulator* is a trademark of GIANTS Software.

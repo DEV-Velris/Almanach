@@ -8,31 +8,34 @@ use std::path::PathBuf;
 pub enum Lang {
     Fr,
     En,
+    Pl,
 }
 
 impl Lang {
     /// Toutes les langues, dans l'ordre du sélecteur.
-    pub const ALL: [Lang; 2] = [Lang::Fr, Lang::En];
+    pub const ALL: [Lang; 3] = [Lang::Fr, Lang::En, Lang::Pl];
 
     /// Le code passé par l'installeur (`--set-lang`), qui est aussi le nom du fichier de langue.
     fn from_code(code: &str) -> Option<Lang> {
         match code {
             "fr" => Some(Lang::Fr),
             "en" => Some(Lang::En),
+            "pl" => Some(Lang::Pl),
             _ => None,
         }
     }
 
-    /// La langue d'un identifiant de langue Windows : français pour toutes ses variantes, anglais sinon.
+    /// La langue d'un identifiant de langue Windows : français (toutes variantes) ou polonais, anglais sinon.
     fn for_windows(id: Option<u16>) -> Lang {
         match id.map(|i| i & 0x3ff) {
             Some(0x0c) => Lang::Fr,
+            Some(0x15) => Lang::Pl,
             _ => Lang::En,
         }
     }
 }
 
-/// Appel de l'installeur à la première installation : `--set-lang fr|en`. `None` si ce n'est pas cette commande.
+/// Appel de l'installeur à la première installation : `--set-lang fr|en|pl`. `None` si ce n'est pas cette commande.
 pub fn cli(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<i32> {
     if args.next()?.to_str()? != "--set-lang" {
         return None;
@@ -396,6 +399,7 @@ mod tests {
         assert_eq!(Lang::for_windows(Some(0x0c0c)), Lang::Fr, "français (Canada)");
         assert_eq!(Lang::for_windows(Some(0x0409)), Lang::En);
         assert_eq!(Lang::for_windows(Some(0x0407)), Lang::En, "allemand : pas encore traduit");
+        assert_eq!(Lang::for_windows(Some(0x0415)), Lang::Pl);
         assert_eq!(Lang::for_windows(None), Lang::En);
         let dir = std::env::temp_dir().join(format!("almanach_lang_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

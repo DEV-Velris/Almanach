@@ -45,24 +45,33 @@ Var SetAppLang
 
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "French"
+!insertmacro MUI_LANGUAGE "Polish"
 !insertmacro MUI_RESERVEFILE_LANGDLL
 
 LangString SecApp ${LANG_ENGLISH} "Almanach application"
 LangString SecApp ${LANG_FRENCH} "Application Almanach"
+LangString SecApp ${LANG_POLISH} "Aplikacja Almanach"
 LangString SecMod ${LANG_ENGLISH} "FS25 mod (required to read your game)"
 LangString SecMod ${LANG_FRENCH} "Mod FS25 (nécessaire pour lire la partie)"
+LangString SecMod ${LANG_POLISH} "Mod do FS25 (wymagany do odczytu gry)"
 LangString SecData ${LANG_ENGLISH} "History and settings"
 LangString SecData ${LANG_FRENCH} "Historique et réglages"
+LangString SecData ${LANG_POLISH} "Historia i ustawienia"
 LangString CloseApp ${LANG_ENGLISH} "Almanach is running. Close it, then click Retry."
 LangString CloseApp ${LANG_FRENCH} "Almanach est ouvert. Ferme-le, puis clique sur Réessayer."
+LangString CloseApp ${LANG_POLISH} "Almanach jest uruchomiony. Zamknij go, a potem kliknij Ponów próbę."
 LangString CloseGame ${LANG_ENGLISH} "Farming Simulator 25 is running. Close it, then click Retry. Cancel leaves the mod as it is."
 LangString CloseGame ${LANG_FRENCH} "Farming Simulator 25 est ouvert. Ferme-le, puis clique sur Réessayer. Annuler laisse le mod en l'état."
+LangString CloseGame ${LANG_POLISH} "Farming Simulator 25 jest uruchomiony. Zamknij go, a potem kliknij Ponów próbę. Anuluj pozostawia mod bez zmian."
 LangString ModNoGame ${LANG_ENGLISH} "The mod was not installed: no Farming Simulator 25 folder in your Documents. Start the game once, then run this setup again."
 LangString ModNoGame ${LANG_FRENCH} "Le mod n'a pas été installé : aucun dossier Farming Simulator 25 dans tes Documents. Lance le jeu une fois, puis relance cet installeur."
+LangString ModNoGame ${LANG_POLISH} "Mod nie został zainstalowany: w folderze Dokumenty nie ma folderu Farming Simulator 25. Uruchom raz grę, a potem ponownie włącz ten instalator."
 LangString ModFailed ${LANG_ENGLISH} "The mod could not be copied. It is in $INSTDIR: copy FS25_Almanach.zip into your mods folder, without unzipping it."
 LangString ModFailed ${LANG_FRENCH} "Le mod n'a pas pu être copié. Il est dans $INSTDIR : copie FS25_Almanach.zip dans ton dossier mods, sans le décompresser."
+LangString ModFailed ${LANG_POLISH} "Nie udało się skopiować moda. Znajduje się w $INSTDIR: skopiuj FS25_Almanach.zip do folderu mods, bez rozpakowywania."
 LangString ModKept ${LANG_ENGLISH} "The mod could not be removed. Delete FS25_Almanach.zip from your mods folder."
 LangString ModKept ${LANG_FRENCH} "Le mod n'a pas pu être retiré. Supprime FS25_Almanach.zip de ton dossier mods."
+LangString ModKept ${LANG_POLISH} "Nie udało się usunąć moda. Usuń FS25_Almanach.zip z folderu mods."
 
 ; $0 = 0 si le processus tourne
 !macro IsRunning image
@@ -166,6 +175,8 @@ Section "$(SecApp)" SEC_APP
   ${If} $SetAppLang = 1
     ${If} $LANGUAGE = ${LANG_FRENCH}
       ExecWait '"$INSTDIR\almanach.exe" --set-lang fr'
+    ${ElseIf} $LANGUAGE = ${LANG_POLISH}
+      ExecWait '"$INSTDIR\almanach.exe" --set-lang pl'
     ${Else}
       ExecWait '"$INSTDIR\almanach.exe" --set-lang en'
     ${EndIf}

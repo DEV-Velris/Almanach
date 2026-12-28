@@ -179,7 +179,7 @@ pub fn title_for(lang: Lang, kind: &str, subject: &str, value: f64) -> String {
             let more = if ids.len() > 4 { format!(" +{}", ids.len() - 4) } else { String::new() };
             let n = value.round() as i64;
             // le singulier vaut aussi pour une liste vide, dans toutes les langues
-            trn(lang, "alerts.rain", ids.len().max(1) as i64, &[("hour", &hour), ("hours", &n), ("shown", &shown), ("more", &more)])
+            trn(lang, "alerts.rain", ids.len() as i64, &[("hour", &hour), ("hours", &n), ("shown", &shown), ("more", &more)])
         }
         // value : pourcentage restant (stock d'entrée) / pourcentage de place restante (sortie)
         "prodin" => percent("alerts.input_low"),

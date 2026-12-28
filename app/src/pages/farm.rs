@@ -36,8 +36,13 @@ pub fn season_of(snap: &Snapshot, lang: Lang) -> &'static str {
     snap.sections.get("farm").map(|s| season(lang, f(&s.game_time, "period") as i64)).unwrap_or("")
 }
 
-fn clock(h: i64) -> String {
-    format!("{} h", h)
+fn clock(lang: Lang, h: i64) -> String {
+    trf(lang, "fmt.hour", &[("h", &h)])
+}
+
+/// « 3 champs », au pluriel de la langue.
+fn counted(lang: Lang, key: &str, n: i64) -> String {
+    trn(lang, key, n, &[("n", &n)])
 }
 
 fn in_hours(lang: Lang, n: i64) -> String {
@@ -57,7 +62,7 @@ pub fn outlook_lines(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
     };
     if o.wet_now {
         match o.dry_at {
-            Some((n, h)) => line(ui, trf(lang, "farm.rain_until", &[("time", &clock(h)), ("when", &in_hours(lang, n))]), pal().blue),
+            Some((n, h)) => line(ui, trf(lang, "farm.rain_until", &[("time", &clock(lang, h)), ("when", &in_hours(lang, n))]), pal().blue),
             None => line(ui, trf(lang, "farm.rain_at_least", &[("n", &o.span)]), pal().blue),
         }
     } else {
@@ -65,14 +70,14 @@ pub fn outlook_lines(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
             (Some((n, h)), len) => {
                 let l = len.unwrap_or(1);
                 let key = if l > 1 { "farm.next_rain_for" } else { "farm.next_rain" };
-                line(ui, trf(lang, key, &[("time", &clock(h)), ("when", &in_hours(lang, n)), ("n", &l)]), pal().blue);
+                line(ui, trf(lang, key, &[("time", &clock(lang, h)), ("when", &in_hours(lang, n)), ("n", &l)]), pal().blue);
             }
             _ => line(ui, trf(lang, "farm.no_rain", &[("n", &o.span)]), pal().green),
         }
     }
     if !o.sunny_now {
         match o.sun_at {
-            Some((n, h)) => line(ui, trf(lang, "farm.fair_back", &[("time", &clock(h)), ("when", &in_hours(lang, n))]), pal().accent),
+            Some((n, h)) => line(ui, trf(lang, "farm.fair_back", &[("time", &clock(lang, h)), ("when", &in_hours(lang, n))]), pal().accent),
             None => line(ui, trf(lang, "farm.no_fair", &[("n", &o.span)]), pal().muted),
         }
     }
@@ -101,14 +106,14 @@ fn hourly_outlook(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
         let r = egui::Rect::from_min_size(egui::pos2(bar.min.x + seg * i as f32, bar.min.y), egui::vec2(seg - 1.0, bar.height()));
         ui.painter().rect_filled(r, CornerRadius::same(2), col);
         if sl.hour % 6 == 0 || i == 0 {
-            ui.painter().text(egui::pos2(r.min.x, bar.max.y + 3.0), egui::Align2::LEFT_TOP, clock(sl.hour), egui::FontId::proportional(10.0), pal().muted);
+            ui.painter().text(egui::pos2(r.min.x, bar.max.y + 3.0), egui::Align2::LEFT_TOP, clock(lang, sl.hour), egui::FontId::proportional(10.0), pal().muted);
         }
     }
     if let Some(pos) = resp.hover_pos() {
         let i = (((pos.x - rect.min.x) / seg) as usize).min(slots.len() - 1);
         let sl = &slots[i];
         let (label, _, _) = weather(lang, &sl.ty);
-        resp.on_hover_text(trf(lang, "farm.hour_tooltip", &[("time", &clock(sl.hour)), ("label", &label), ("temp", &fmt_dec(lang, sl.temp, 1)), ("wind", &fmt_dec(lang, sl.wind, 0))]));
+        resp.on_hover_text(trf(lang, "farm.hour_tooltip", &[("time", &clock(lang, sl.hour)), ("label", &label), ("temp", &fmt_dec(lang, sl.temp, 1)), ("wind", &fmt_dec(lang, sl.wind, 0))]));
     }
 
     // phases : « Pluie 13 h → 14 h (1 h) »
@@ -125,9 +130,9 @@ fn hourly_outlook(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
             ui.allocate_ui_with_layout(egui::vec2(84.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(RichText::new(label).size(12.0));
             });
-            let from = if p.from_ahead == 0 { tr(lang, "farm.now").to_string() } else { clock(p.from_hour) };
+            let from = if p.from_ahead == 0 { tr(lang, "farm.now").to_string() } else { clock(lang, p.from_hour) };
             let range = match p.to_hour {
-                Some(to) => format!("{from} – {}", clock(to)),
+                Some(to) => format!("{from} – {}", clock(lang, to)),
                 None => if p.from_ahead == 0 { from } else { trf(lang, "farm.from_time", &[("time", &from)]) },
             };
             ui.label(muted(format!("{range}  ·  {} h", p.hours)));
@@ -201,7 +206,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
             let (loan, sub) = loan_kpi(snap, lang);
             kpi(ui, tr(lang, "kpi.loan"), &loan, &sub, pal().muted, pal().text)
         }
-        2 => kpi(ui, tr(lang, "kpi.area"), &format!("{} ha", fmt_dec(lang, f(counts, "areaHa"), 1)), &format!("{} {} · {} {}", f(counts, "fieldsOwned") as i64, tr(lang, "kpi.fields"), f(counts, "farmlandsOwned") as i64, tr(lang, "kpi.parcels")), pal().muted, pal().text),
+        2 => kpi(ui, tr(lang, "kpi.area"), &format!("{} ha", fmt_dec(lang, f(counts, "areaHa"), 1)), &format!("{} · {}", counted(lang, "farm.fields_count", f(counts, "fieldsOwned") as i64), counted(lang, "farm.parcels_count", f(counts, "farmlandsOwned") as i64)), pal().muted, pal().text),
         _ => {
             // entretien réel prélevé par le jeu : dernière entrée de l'historique (mois écoulé), pas la somme
             // des « frais journaliers » des bâtiments (c'est le montant d'UN MOIS du jeu, pas d'un jour)
@@ -214,7 +219,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                     trf(lang, "farm.per_month", &[("amount", &fmt_int(lang, v))]),
                     {
                         // le singulier vaut aussi pour 0, dans toutes les langues
-                        let n = trn(lang, "farm.paid_buildings", with_upkeep.max(1) as i64, &[("n", &with_upkeep)]);
+                        let n = trn(lang, "farm.paid_buildings", with_upkeep as i64, &[("n", &with_upkeep)]);
                         if days > 1.0 {
                             trf(lang, "farm.per_day", &[("amount", &fmt_int(lang, v / days)), ("buildings", &n)])
                         } else {
@@ -311,7 +316,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                         });
                     }
                     if alerts.len() > 6 {
-                        ui.label(muted(format!("+ {} {}", alerts.len() - 6, tr(lang, "watch.more"))));
+                        ui.label(muted(trf(lang, "watch.more", &[("n", &(alerts.len() - 6))])));
                     }
                 }
                 1 => {
