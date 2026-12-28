@@ -195,7 +195,7 @@ mod tests {
         let is_key = |l: &str| {
             l.split_once('.').is_some_and(|(ns, rest)| namespaces.contains(ns) && !rest.is_empty())
                 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
-                && ![".json", ".png", ".log", ".txt", ".exe", ".zip", ".tmp"].iter().any(|x| l.ends_with(x))
+                && ![".json", ".xml", ".png", ".log", ".txt", ".exe", ".zip", ".tmp"].iter().any(|x| l.ends_with(x))
         };
         let unknown: Vec<_> = literals.iter().filter(|l| is_key(l) && !en.contains_key(**l) && !en.contains_key(&format!("{l}.other"))).collect();
         assert!(unknown.is_empty(), "clés utilisées mais absentes : {unknown:?}");

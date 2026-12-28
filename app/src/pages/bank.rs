@@ -88,6 +88,8 @@ pub struct Bank {
     pub loans: Vec<Loan>,
     pub outstanding: f64,
     pub base_rate: f64,
+    /// faux si une sauvegarde lue directement ne donne pas le taux : il est alors masqué, pas montré à 0 %
+    pub rate_known: bool,
     /// 0 baisse, 1 stable, 2 hausse
     pub trend: u8,
     pub borrower_limit: Option<f64>,
@@ -111,7 +113,7 @@ impl Bank {
         if !present || d.is_null() {
             return None;
         }
-        Some(Self::parse(d))
+        Some(Bank { rate_known: snap.save.is_none() || d.get("rate").is_some(), ..Self::parse(d) })
     }
 
     pub fn parse(d: &Value) -> Bank {
@@ -145,6 +147,7 @@ impl Bank {
             version: s(d, "version").to_string(),
             outstanding: f(d, "outstanding"),
             base_rate: f(&rate, "base"),
+            rate_known: true,
             trend: (f(&rate, "trend") as u8).min(2),
             borrower_limit: opt(d, "borrowerLimit"),
             effective_limit: opt(d, "effectiveLimit"),
@@ -211,7 +214,7 @@ pub fn loans_card(ui: &mut egui::Ui, bank: &Bank, lang: Lang) {
         if active.is_empty() {
             ui.label(muted(tr(lang, "bank.no_active_loan")));
         } else {
-            let w = col_widths(ui.available_width(), &[1.6, 1.1, 1.1, 0.8, 1.2, 1.0, 0.9]);
+            let w = col_widths(ui.available_width(), &[1.6, 1.2, 1.05, 0.7, 1.2, 1.0, 0.85]);
             let heads: [&str; 7] = [tr(lang, "bank.col_type"), tr(lang, "bank.col_amount"), tr(lang, "bank.col_balance"), tr(lang, "bank.col_rate"), tr(lang, "bank.col_next_payment"), tr(lang, "bank.col_months_left"), tr(lang, "bank.col_risk")];
             table_header(ui, &w, |i, ui| {
                 ui.label(RichText::new(heads[i]).size(10.5).color(pal().faint).strong());
@@ -256,10 +259,12 @@ pub fn bank_card(ui: &mut egui::Ui, bank: &Bank, money: f64, lang: Lang) {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(tr(lang, "bank.bank")).strong());
         ui.add_space(4.0);
-        let (tt, tc) = trend_text(bank.trend, lang);
-        row(ui, tr(lang, "bank.base_rate"), format!("{}{pc}", fmt_dec(lang, bank.base_rate, 2), pc = percent(lang)), pal().text);
-        row(ui, tr(lang, "bank.trend"), tt.to_string(), tc);
-        ui.add_space(6.0);
+        if bank.rate_known {
+            let (tt, tc) = trend_text(bank.trend, lang);
+            row(ui, tr(lang, "bank.base_rate"), format!("{}{pc}", fmt_dec(lang, bank.base_rate, 2), pc = percent(lang)), pal().text);
+            row(ui, tr(lang, "bank.trend"), tt.to_string(), tc);
+            ui.add_space(6.0);
+        }
         let due = bank.next_due();
         row(ui, tr(lang, "bank.due_next_month"), eur(lang, due.total()), if due.total() > money { pal().red } else { pal().text });
         row(ui, tr(lang, "bank.of_which_interest"), eur(lang, due.interest), pal().muted);

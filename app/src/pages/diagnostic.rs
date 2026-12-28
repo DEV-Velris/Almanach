@@ -145,7 +145,7 @@ fn s_of(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
-fn ago(lang: Lang, secs: u64) -> String {
+pub fn ago(lang: Lang, secs: u64) -> String {
     let (key, n) = match secs {
         0..=59 => ("diagnostic.ago_seconds", secs),
         60..=3599 => ("diagnostic.ago_minutes", secs / 60),

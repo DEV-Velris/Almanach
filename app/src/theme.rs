@@ -326,10 +326,21 @@ pub fn muted(text: impl Into<String>) -> RichText {
 
 /// Carte KPI : libellé, grande valeur, sous-texte.
 pub fn kpi(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, sub_color: Color32, value_color: Color32) {
+    kpi_sized(ui, label, value, 26.0, sub, sub_color, value_color);
+}
+
+/// Comme `kpi`, avec une valeur réduite pour tenir sur une ligne : un grand nombre n'est jamais coupé en deux.
+pub fn kpi_fit(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, sub_color: Color32, value_color: Color32) {
+    let room = ui.available_width() - 34.0; // marges et filet de la carte
+    let width = ui.painter().layout_no_wrap(value.to_string(), egui::FontId::proportional(26.0), value_color).size().x;
+    kpi_sized(ui, label, value, (26.0 * room / width.max(1.0)).floor().clamp(14.0, 26.0), sub, sub_color, value_color);
+}
+
+fn kpi_sized(ui: &mut egui::Ui, label: &str, value: &str, size: f32, sub: &str, sub_color: Color32, value_color: Color32) {
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(muted(label));
-        ui.label(RichText::new(value).size(26.0).strong().color(value_color));
+        ui.label(RichText::new(value).size(size).strong().color(value_color));
         ui.label(RichText::new(sub).size(12.0).color(sub_color));
     });
 }

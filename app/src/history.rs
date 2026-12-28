@@ -227,6 +227,19 @@ impl History {
         Ok(())
     }
 
+    /// Point d'argent d'une sauvegarde lue directement. Deux sauvegardes de la même heure de jeu : la plus avancée reste, pour que
+    /// rouvrir l'ancienne n'efface rien. (La table n'existe que dans les bases des sauvegardes, pas dans celles du mod.)
+    pub fn record_saved_money(&self, hour: i64, minute: i64, amount: f64) -> rusqlite::Result<()> {
+        self.conn.execute("CREATE TABLE IF NOT EXISTS money_minute (hour INTEGER PRIMARY KEY, minute INTEGER NOT NULL)", [])?;
+        let later: bool = self.conn.query_row("SELECT EXISTS (SELECT 1 FROM money_minute WHERE hour = ?1 AND minute > ?2)", params![hour, minute], |r| r.get(0))?;
+        if later {
+            return Ok(());
+        }
+        self.record_money(hour, amount)?;
+        self.conn.execute("INSERT OR REPLACE INTO money_minute(hour, minute) VALUES (?1, ?2)", params![hour, minute])?;
+        Ok(())
+    }
+
     /// Alertes encore ouvertes : clé -> (id de ligne, gravité enregistrée)
     pub fn open_alerts(&self) -> rusqlite::Result<std::collections::HashMap<String, (i64, i64)>> {
         let mut st = self.conn.prepare("SELECT key, id, severity FROM alerts WHERE resolved_hour IS NULL")?;

@@ -15,6 +15,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 ureq = "3"
 minisign-verify = "0.3.2"
 raw-window-handle = "0.6"
+roxmltree = "0.21.3"
 
 # Linux : seulement pour compiler et lancer les tests sur le VPS (la vraie cible est Windows)
 [target.'cfg(not(windows))'.dependencies]

@@ -15,6 +15,7 @@ mod i18n;
 mod mapimg;
 mod modinstall;
 mod pages;
+mod save;
 mod search;
 #[cfg(test)]
 mod render_test;
@@ -28,7 +29,7 @@ mod window;
 use data::{Shared, Snapshot};
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke};
 use i18n::{tr, trf};
-use settings::{Lang, PriceMode, QtyMode, Settings};
+use settings::{Lang, PriceMode, QtyMode, Settings, Source};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use theme::*;
@@ -71,6 +72,8 @@ struct App {
     snap: Shared,
     dir: Arc<RwLock<PathBuf>>,
     dir_edit: String,
+    /// chemin de la sauvegarde en cours de saisie
+    save_edit: String,
     hist: history::SharedView,
     money_start: Option<f64>,
     /// partie à laquelle `money_start` et les états des écrans se rapportent (`Snapshot::epoch`)
@@ -106,6 +109,10 @@ const UI_ZOOM: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 fn status_card(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot) {
     theme::card().inner_margin(egui::Margin::same(12)).fill(pal().panel2).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
+        if let Some(save) = &snap.save {
+            pages::source::status(ui, lang, save);
+            return;
+        }
         let (dot, text) = if snap.sections.is_empty() {
             (pal().faint, tr(lang, "status.no_data"))
         } else if snap.connected() {
@@ -128,6 +135,104 @@ fn status_card(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot) {
     });
 }
 
+/// Barre latérale. `update` = version proposée, s'il y en a une.
+fn sidebar(ui: &mut egui::Ui, lang: Lang, current: &mut Page, snap: &Snapshot, alert_count: usize, update: Option<&str>) {
+    ui.add_space(8.0);
+    brand::header(ui);
+    ui.add_space(14.0);
+    // 12 entrées + carte d'état + Paramètres : sur une petite fenêtre on réduit la hauteur des lignes (26 à 34 px) plutôt que de les faire se chevaucher
+    let reserved = if update.is_some() { 192.0 } else { 150.0 };
+    let item_h = ((ui.available_height() - reserved) / (NAV.len() as f32 + 1.0) - ui.spacing().item_spacing.y).clamp(26.0, 34.0);
+    for (page, key, glyph) in NAV {
+        let label = tr(lang, key);
+        let badge = if *page == Page::Alerts && alert_count > 0 { Some(alert_count) } else { None };
+        if nav_item(ui, glyph, label, *current == *page, badge, item_h) {
+            *current = *page;
+        }
+    }
+    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        ui.add_space(8.0);
+        status_card(ui, lang, snap);
+        if nav_item(ui, icons::SETTINGS, tr(lang, "nav.settings"), *current == Page::Settings, None, item_h) {
+            *current = Page::Settings;
+        }
+        if let Some(v) = update {
+            if theme::primary_button(ui, trf(lang, "app.update_to", &[("version", &v)])).clicked() {
+                *current = Page::Settings;
+            }
+        }
+    });
+}
+
+fn nav_item(ui: &mut egui::Ui, glyph: &str, label: &str, active: bool, badge: Option<usize>, height: f32) -> bool {
+    let desired = egui::vec2(ui.available_width(), height);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if active || resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), if active { pal().hover } else { pal().panel2 });
+    }
+    let color = if active { pal().text } else { pal().muted };
+    let font = egui::FontId::proportional(13.0);
+    icons::paint(ui, rect.left_center() + egui::vec2(24.0, 0.0), glyph, 17.0, if active { pal().accent } else { pal().muted });
+    ui.painter().text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, font, if active { pal().text } else { color });
+    if let Some(n) = badge {
+        let r = egui::Rect::from_center_size(rect.right_center() - egui::vec2(20.0, 0.0), egui::vec2(24.0, 18.0));
+        ui.painter().rect_filled(r, CornerRadius::same(9), mix(pal().panel2, pal().red, 0.22));
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(11.0), pal().red);
+    }
+    resp.clicked()
+}
+
+fn page_name(lang: Lang, page: Page) -> &'static str {
+    match page {
+        Page::Settings => tr(lang, "nav.settings"),
+        p => NAV.iter().find(|(pp, _, _)| *pp == p).map(|(_, k, _)| tr(lang, k)).unwrap_or(""),
+    }
+}
+
+fn topbar(ui: &mut egui::Ui, lang: Lang, page: Page, snap: &Snapshot) {
+    let farm = snap.data("farm");
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(page_name(lang, page)).size(22.0).strong());
+            if page == Page::Farm {
+                ui.label(muted(tr(lang, "farm.title_sub")));
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+            if screen_button(ui, lang, fullscreen).clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            }
+            chip(ui, tr(lang, "top.money"), &pages::farm::money_text(lang, farm), true);
+            let saved = snap.save.is_some();
+            let weather = farm.get("weather").map(|w| (w, pages::farm::weather(lang, data::s(w, "type")).0));
+            if let Some((w, label)) = weather.filter(|_| !saved) {
+                chip(ui, &format!("{} °C", i18n::fmt_dec(lang, data::f(w, "temperature"), 0)), label, false);
+            }
+            if let Some(gt) = snap.sections.get("farm").map(|s| &s.game_time) {
+                let day = data::f(gt, "monotonicDay") as i64;
+                let (h, m) = (data::f(gt, "hour") as i64, data::f(gt, "minute") as i64);
+                let speed = if saved && farm.get("timeScale").is_none() { String::new() } else { format!(" ×{}", data::f(farm, "timeScale") as i64) };
+                chip(ui, &trf(lang, "app.day_season", &[("day", &day), ("season", &pages::farm::season_of(snap, lang))]), &format!("{h:02}:{m:02}{speed}"), false);
+            }
+            // une sauvegarde ne donne pas la température ; ces deux pastilles ne s'affichent que s'il reste de la place à côté du titre
+            if let Some((_, label)) = weather.filter(|_| saved) {
+                if chip_fits(ui, tr(lang, "weather.title"), label) {
+                    chip(ui, tr(lang, "weather.title"), label, false);
+                }
+            }
+            if !saved || chip_fits(ui, "Ctrl+K", tr(lang, "app.search")) {
+                chip(ui, "Ctrl+K", tr(lang, "app.search"), false);
+            }
+        });
+    });
+}
+
+fn chip_fits(ui: &egui::Ui, a: &str, b: &str) -> bool {
+    let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(12.0), pal().text).size().x;
+    width(a) + width(b) + 24.0 + 2.0 + 2.0 * ui.spacing().item_spacing.x <= ui.available_width()
+}
+
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let settings = Settings::load();
@@ -141,97 +246,28 @@ impl App {
         let shared_settings = Arc::new(RwLock::new(settings.clone()));
         data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), cc.egui_ctx.clone());
         let dir_edit = settings.data_dir.clone();
+        let save_edit = settings.save_path.clone();
         let updater = update::Updater::default();
         if settings.check_updates {
             updater.check(&cc.egui_ctx);
         }
-        Self { settings, page: Page::Farm, snap, dir, dir_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
+        Self { settings, page: Page::Farm, snap, dir, dir_edit, save_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui, snap: &Snapshot, alert_count: usize) {
-        let lang = self.settings.lang;
-        ui.add_space(8.0);
-        brand::header(ui);
-        ui.add_space(14.0);
-        // 12 entrées + carte d'état + Paramètres : sur une petite fenêtre on réduit la hauteur des lignes (26 à 34 px) plutôt que de les faire se chevaucher
-        let update = match self.updater.state() {
-            update::State::Available(v) => Some(update::show_version(v)),
-            _ => None,
-        };
-        let reserved = if update.is_some() { 192.0 } else { 150.0 };
-        let item_h = ((ui.available_height() - reserved) / (NAV.len() as f32 + 1.0) - ui.spacing().item_spacing.y).clamp(26.0, 34.0);
-        for (page, key, glyph) in NAV {
-            let label = tr(lang, key);
-            let badge = if *page == Page::Alerts && alert_count > 0 { Some(alert_count) } else { None };
-            if self.nav_item(ui, glyph, label, self.page == *page, badge, item_h) {
-                self.page = *page;
-            }
+    /// Sauvegarde lâchée sur la fenêtre. Seulement quand la source est « sauvegarde » : elle se choisit dans les Paramètres.
+    fn accept_dropped_save(&mut self, ctx: &egui::Context) {
+        if self.settings.source != Source::Save {
+            return;
         }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(8.0);
-            status_card(ui, lang, snap);
-            if self.nav_item(ui, icons::SETTINGS, tr(lang, "nav.settings"), self.page == Page::Settings, None, item_h) {
-                self.page = Page::Settings;
-            }
-            if let Some(v) = &update {
-                if theme::primary_button(ui, trf(lang, "app.update_to", &[("version", v)])).clicked() {
-                    self.page = Page::Settings;
-                }
-            }
-        });
-    }
-
-    fn nav_item(&self, ui: &mut egui::Ui, glyph: &str, label: &str, active: bool, badge: Option<usize>, height: f32) -> bool {
-        let desired = egui::vec2(ui.available_width(), height);
-        let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-        if active || resp.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(8), if active { pal().hover } else { pal().panel2 });
+        let (hovering, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.first().map(|f| f.path().to_path_buf())));
+        if hovering {
+            pages::source::drop_overlay(ctx, self.settings.lang);
         }
-        let color = if active { pal().text } else { pal().muted };
-        let font = egui::FontId::proportional(13.0);
-        icons::paint(ui, rect.left_center() + egui::vec2(24.0, 0.0), glyph, 17.0, if active { pal().accent } else { pal().muted });
-        ui.painter().text(rect.left_center() + egui::vec2(44.0, 0.0), egui::Align2::LEFT_CENTER, label, font, if active { pal().text } else { color });
-        if let Some(n) = badge {
-            let r = egui::Rect::from_center_size(rect.right_center() - egui::vec2(20.0, 0.0), egui::vec2(24.0, 18.0));
-            ui.painter().rect_filled(r, CornerRadius::same(9), mix(pal().panel2, pal().red, 0.22));
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, n.to_string(), egui::FontId::proportional(11.0), pal().red);
+        if let Some(path) = dropped {
+            self.settings.save_path = path.display().to_string();
+            self.save_edit = self.settings.save_path.clone();
+            self.commit_settings(ctx);
         }
-        resp.clicked()
-    }
-
-    fn topbar(&self, ui: &mut egui::Ui, snap: &Snapshot) {
-        let lang = self.settings.lang;
-        let title = match self.page {
-            Page::Settings => tr(lang, "nav.settings"),
-            p => NAV.iter().find(|(pp, _, _)| *pp == p).map(|(_, k, _)| tr(lang, k)).unwrap_or(""),
-        };
-        let farm = snap.data("farm");
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(title).size(22.0).strong());
-                if self.page == Page::Farm {
-                    ui.label(muted(tr(lang, "farm.title_sub")));
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-                if screen_button(ui, lang, fullscreen).clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
-                }
-                chip(ui, tr(lang, "top.money"), &pages::farm::money_text(lang, farm), true);
-                if let Some(w) = farm.get("weather") {
-                    let (label, _, _) = pages::farm::weather(lang, data::s(w, "type"));
-                    chip(ui, &format!("{} °C", i18n::fmt_dec(lang, data::f(w, "temperature"), 0)), label, false);
-                }
-                if let Some(gt) = snap.sections.get("farm").map(|s| &s.game_time) {
-                    let day = data::f(gt, "monotonicDay") as i64;
-                    let (h, m) = (data::f(gt, "hour") as i64, data::f(gt, "minute") as i64);
-                    let ts = data::f(farm, "timeScale") as i64;
-                    chip(ui, &trf(lang, "app.day_season", &[("day", &day), ("season", &pages::farm::season_of(snap, lang))]), &format!("{h:02}:{m:02} ×{ts}"), false);
-                }
-                chip(ui, "Ctrl+K", tr(lang, "app.search"), false);
-            });
-        });
     }
 
     /// Applique les réglages tout de suite ; le fichier est écrit quand le bouton de la souris est relâché (voir la fin de `ui`).
@@ -260,6 +296,8 @@ impl App {
             }
             ui.add_space(16.0);
         }
+        changed |= pages::source::settings_card(ui, lang, &mut self.settings, &mut self.save_edit, snap.save.as_deref());
+        ui.add_space(16.0);
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let mut fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -288,6 +326,9 @@ impl App {
                 changed |= choice(ui, &mut self.settings.price, PriceMode::PerTonne, tr(lang, "price.tonne")).changed();
                 changed |= choice(ui, &mut self.settings.price, PriceMode::Per100Kg, tr(lang, "price.100kg")).changed();
             });
+            if self.settings.source == Source::Save {
+                return; // le dossier du mod ne sert pas
+            }
             ui.add_space(10.0);
             ui.label(RichText::new(tr(lang, "settings.dir")).strong());
             let resp = theme::text_input(ui, &mut self.dir_edit, "", f32::INFINITY);
@@ -302,7 +343,10 @@ impl App {
         ui.add_space(16.0);
         changed |= pages::appearance::show(ui, lang, &mut self.settings.theme);
         ui.add_space(16.0);
-        pages::diagnostic::show(ui, snap, lang, env!("CARGO_PKG_VERSION"));
+        match &snap.save {
+            Some(save) => pages::source::diagnostic(ui, snap, lang, save, env!("CARGO_PKG_VERSION")),
+            None => pages::diagnostic::show(ui, snap, lang, env!("CARGO_PKG_VERSION")),
+        }
         if changed {
             self.commit_settings(ui.ctx());
         }
@@ -351,6 +395,7 @@ impl eframe::App for App {
                 self.settings.window = Some(place);
             }
         }
+        self.accept_dropped_save(&ui.ctx().clone());
         // l'installeur de la mise à jour est lancé : il attend que l'application soit fermée
         if self.updater.state() == update::State::Launched {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -399,10 +444,14 @@ impl eframe::App for App {
         }
 
         egui::Panel::left("sidebar").exact_size(220.0).frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
-            self.sidebar(ui, &snap, hist.unread);
+            let update = match self.updater.state() {
+                update::State::Available(v) => Some(update::show_version(v)),
+                _ => None,
+            };
+            sidebar(ui, lang, &mut self.page, &snap, hist.unread, update.as_deref());
         });
         egui::Panel::top("topbar").frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 16))).show(ui, |ui| {
-            self.topbar(ui, &snap);
+            topbar(ui, lang, self.page, &snap);
         });
         let mut action = pages::alerts::AlertsAction::default();
         let mut fields_action = pages::fields::FieldsAction::default();
@@ -411,12 +460,21 @@ impl eframe::App for App {
         let mut map_action = pages::map::MapAction::default();
         let mut farm_go: Option<String> = None;
         let mut todo_go: Option<(&'static str, String)> = None;
+        let mut source_go: Option<pages::source::Go> = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
             if let Some(p) = &hist.problem {
                 ui.add(egui::Label::new(RichText::new(p.text(lang)).size(12.5).strong().color(pal().red)).wrap());
                 ui.add_space(6.0);
             }
+            if let Some(text) = snap.save.as_ref().and_then(|save| pages::source::kept_text(lang, save)) {
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal().orange)).wrap());
+                ui.add_space(6.0);
+            }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.page {
+                page if page != Page::Settings && snap.save.as_ref().is_some_and(|save| save.status() != save::Status::Ready) => {
+                    source_go = pages::source::waiting(ui, lang, snap.save.as_ref().unwrap());
+                }
+                page if snap.save.is_some() && !matches!(page, Page::Farm | Page::Finances | Page::Settings) => pages::source::not_read(ui, lang, page_name(lang, page)),
                 Page::Farm => farm_go = pages::farm::show(ui, &snap, lang, &hist.current, &hist, self.money_start),
                 Page::Todo => todo_go = pages::todo::show(ui, &snap, lang, &self.settings, &hist, &mut self.todo),
                 Page::Contracts => pages::contracts::show(ui, &snap, lang, &mut self.contracts),
@@ -450,6 +508,14 @@ impl eframe::App for App {
             None => None,
         };
 
+        match (source_go, snap.save.as_ref().and_then(|save| save.info.as_ref())) {
+            (Some(pages::source::Go::Settings), _) => self.page = Page::Settings,
+            (Some(pages::source::Go::Farm(id)), Some(info)) => {
+                self.settings.save_farms.insert(info.id.clone(), id);
+                self.commit_settings(ui.ctx());
+            }
+            _ => {}
+        }
         drop(hist); // les demandes ci-dessous modifient la vue : sans ça, elle serait recopiée
         if action.test_toast {
             notify::toast(tr(lang, "app.test_toast_title"), tr(lang, "app.test_toast_body"));

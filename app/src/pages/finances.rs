@@ -1,5 +1,5 @@
 //! Écran « Finances » : solde, prêt, historique du solde (SQLite), détail par catégorie (dernières périodes + cumul de la partie).
-use crate::chart::line_chart;
+use crate::chart::line_chart_or;
 use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{percent, fmt_int, tr, trf, trn};
@@ -201,6 +201,33 @@ fn session_reliable(fin: &Value) -> bool {
     fin.get("session").and_then(|s_| s_.get("observed")).and_then(Value::as_bool).unwrap_or(true)
 }
 
+/// Les quatre chiffres du haut d'après une sauvegarde : le mois en cours remplace les totaux de la session, qu'elle ne contient pas.
+/// `debt` = dette Bank And Credit ; sans elle ni prêt du jeu, le prêt est inconnu et on le dit.
+fn saved_kpis(snap: &Snapshot, lang: Lang, debt: Option<f64>) -> [(&'static str, String, String, egui::Color32); 4] {
+    let fin = snap.data("finances");
+    let loan = match (debt, fin.get("loan").and_then(Value::as_f64)) {
+        (Some(d), _) => trf(lang, "finances.kpi_debt", &[("amount", &fmt_int(lang, d))]),
+        (None, Some(l)) => trf(lang, "finances.kpi_loan", &[("amount", &fmt_int(lang, l))]),
+        (None, None) => tr(lang, "source.loan_unread").into(),
+    };
+    let month = fin.get("stats").and_then(|st| st.get("finances")).map(|block| row_of(block, None, None));
+    let income = month.as_ref().map(|r| r.op_income + r.invest_sell);
+    let net = month.as_ref().map(|r| r.net());
+    let show = |v: Option<f64>| v.map(|v| money(lang, v)).unwrap_or_else(|| "—".into());
+    let color = |v: Option<f64>| v.map_or(pal().muted, |v| if v >= 0.0 { pal().green } else { pal().red });
+    let expense = month.as_ref().map(|r| r.op_expense + r.invest_buy + r.capital);
+    let this_month = || match snap.sections.get("farm").map(|sec| (f(&sec.game_time, "period") as i64, f(&sec.game_time, "year") as i64)) {
+        Some((p, y)) if p >= 1 => trf(lang, "finances.period_past", &[("month", &p), ("year", &y)]),
+        _ => tr(lang, "finances.current_month").to_string(),
+    };
+    [
+        (tr(lang, "finances.balance"), super::farm::money_text(lang, fin), loan, pal().text),
+        (tr(lang, "source.income"), show(income), this_month(), color(income)),
+        (tr(lang, "source.expenses"), show(expense), this_month(), expense.map_or(pal().muted, |_| pal().red)),
+        (tr(lang, "source.net"), show(net), this_month(), color(net)),
+    ]
+}
+
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, st: &mut FinancesState) {
     let fin = snap.data("finances");
     let farm = snap.data("farm");
@@ -222,9 +249,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     let history = stats.map(|s_| arr(s_, "history")).unwrap_or(&[]);
     let cumulative = stats.and_then(|s_| s_.get("finances"));
 
+    let saved = snap.save.is_some();
+    let from_save = saved.then(|| saved_kpis(snap, lang, bank.as_ref().map(|b_| b_.outstanding)));
+
     ui.label(muted(tr(lang, "finances.history_kept")));
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+        _ if from_save.is_some() => {
+            let (label, value, sub, color) = &from_save.as_ref().unwrap()[i];
+            kpi_fit(ui, label, value, sub, pal().muted, *color);
+        }
         0 => kpi(ui, tr(lang, "finances.balance"), &format!("{} €", fmt_int(lang, f(fin, "money"))), &trf(lang, if bank.is_some() { "finances.kpi_debt" } else { "finances.kpi_loan" }, &[("amount", &fmt_int(lang, loan))]), if loan > 0.0 { pal().orange } else { pal().muted }, pal().text),
         1 => kpi(ui, tr(lang, "finances.income_session"), &session_money(inc), session_sub(tr(lang, "finances.since_launch")), session_col(pal().green), session_col(pal().green)),
         2 => kpi(ui, tr(lang, "finances.expenses_session"), &session_money(-exp.abs()), session_sub(tr(lang, "finances.expenses_session_sub")), session_col(pal().red), session_col(pal().red)),
@@ -232,7 +266,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     });
     ui.add_space(16.0);
 
-    if let Some(bk) = &bank {
+    // petite fenêtre : les prêts sur toute la largeur et deux colonnes égales, sinon des montants sont tronqués ou hors de l'écran
+    let narrow = saved && ui.available_width() < 800.0;
+    if let Some(bk) = bank.as_ref().filter(|_| narrow) {
+        super::bank::loans_card(ui, bk, lang);
+        ui.add_space(16.0);
+        super::bank::bank_card(ui, bk, money_now, lang);
+        ui.add_space(16.0);
+    } else if let Some(bk) = &bank {
         split(ui, &[2.1, 1.0], 16.0, |i, ui| {
             if i == 0 {
                 super::bank::loans_card(ui, bk, lang)
@@ -255,15 +296,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     });
     let sel_name = sel_row.map(|r| period_name(lang, r)).unwrap_or_default();
 
-    split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    split(ui, if narrow { &[1.0, 1.0] } else { &[2.1, 1.0] }, 16.0, |i, ui| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(tr(lang, "finances.balance_history")).strong());
                 ui.add_space(4.0);
-                line_chart(ui, lang, &hist.money, 220.0, pal().accent, &|v| format!("{} €", fmt_int(lang, v)));
+                let (empty, note) = if saved { ("source.chart_empty", "source.history_note") } else { ("chart.empty", "finances.history_note") };
+                line_chart_or(ui, lang, &hist.money, 220.0, pal().accent, &|v| format!("{} €", fmt_int(lang, v)), tr(lang, empty));
                 ui.add_space(6.0);
-                ui.label(muted(tr(lang, "finances.history_note")));
+                ui.label(muted(tr(lang, note)));
             });
         } else {
             card().show(ui, |ui| {

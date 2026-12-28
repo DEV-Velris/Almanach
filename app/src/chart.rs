@@ -15,9 +15,15 @@ fn label_x(x: f32, left: f32, right: f32) -> f32 {
 
 /// `pts` = (heure de jeu absolue = jour*24+heure, valeur). `value_fmt` formate les valeurs des extrêmes (affichées en légende).
 pub fn line_chart(ui: &mut egui::Ui, lang: Lang, pts: &[(f64, f64)], height: f32, color: Color32, value_fmt: &dyn Fn(f64) -> String) {
+    line_chart_or(ui, lang, pts, height, color, value_fmt, tr(lang, "chart.empty"));
+}
+
+/// Comme `line_chart`, avec le texte à montrer tant qu'il n'y a pas deux points.
+pub fn line_chart_or(ui: &mut egui::Ui, lang: Lang, pts: &[(f64, f64)], height: f32, color: Color32, value_fmt: &dyn Fn(f64) -> String, empty: &str) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
     if pts.len() < 2 {
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, tr(lang, "chart.empty"), egui::FontId::proportional(12.0), pal().muted);
+        let galley = ui.painter().layout(empty.to_string(), egui::FontId::proportional(12.0), pal().muted, rect.width());
+        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, pal().muted);
         return;
     }
     let plot = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, 6.0), rect.max - egui::vec2(0.0, 20.0));

@@ -1,0 +1,788 @@
+//! Lecture directe d'une sauvegarde FS25 (dossier `savegameN` ou zip d'un serveur), sans le mod et en lecture seule.
+//! Les fichiers XML sont traduits dans les mêmes sections que celles du mod (`farm`, `finances`, `rules`, `bank`) : les écrans
+//! ne changent pas de source, ils savent seulement (par `Snapshot::save`) que certaines valeurs n'existent pas ici.
+//! Une valeur absente de la sauvegarde est ABSENTE de la section, jamais mise à 0.
+//!
+//! Un zip vient d'un serveur, donc non fiable : lu en mémoire, chaque entrée est bornée, et rien n'est écrit sur le disque.
+use crate::data::{Section, Shared};
+use crate::history::{self, History, HistoryView, SharedView};
+use crate::i18n::{tr, trf};
+use crate::settings::{Lang, Settings};
+use roxmltree::{Document, Node, ParsingOptions};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+const CAREER: &str = "careerSavegame.xml";
+const FARMS: &str = "farms.xml";
+const ENVIRONMENT: &str = "environment.xml";
+const FARMLAND: &str = "farmland.xml";
+const FIELDS: &str = "fields.xml";
+const BANK: &str = "bankCredit.xml";
+/// Les fichiers lus. Les trois premiers sont indispensables.
+const WANTED: [&str; 6] = [CAREER, FARMS, ENVIRONMENT, FARMLAND, FIELDS, BANK];
+const REQUIRED: usize = 3;
+
+/// Taille maximale d'un fichier lu (les vrais font moins de 1 Mo).
+const MAX_FILE: u64 = 16 * 1024 * 1024;
+/// Distance maximale entre deux « < » : une balise démesurée bloquerait la recherche des attributs en double.
+const MAX_TAG: usize = 64 * 1024;
+const MAX_NODES: u32 = 500_000;
+
+const HOUR_MS: f64 = 3_600_000.0;
+const DAY_MS: f64 = 24.0 * HOUR_MS;
+
+/// Le jeu écrit ses fichiers un par un : on ne lit la sauvegarde que si plus rien n'y a bougé depuis ce délai.
+pub const QUIET: Duration = Duration::from_secs(3);
+const RETRY: Duration = Duration::from_secs(5);
+const SCAN_EVERY: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Problem {
+    NotFound,
+    NotASave,
+    Several,
+    BadZip,
+    Missing(&'static str),
+    /// XML coupé, mal formé ou trop gros
+    Unreadable(&'static str),
+    NoFarm,
+}
+
+impl Problem {
+    pub fn text(&self, lang: Lang) -> String {
+        match self {
+            Problem::NotFound => tr(lang, "source.problem.not_found").into(),
+            Problem::NotASave => tr(lang, "source.problem.not_a_save").into(),
+            Problem::Several => tr(lang, "source.problem.several").into(),
+            Problem::BadZip => tr(lang, "source.problem.bad_zip").into(),
+            Problem::Missing(file) => trf(lang, "source.problem.missing", &[("file", file)]),
+            Problem::Unreadable(file) => trf(lang, "source.problem.unreadable", &[("file", file)]),
+            Problem::NoFarm => tr(lang, "source.problem.no_farm").into(),
+        }
+    }
+}
+
+/// Ce que l'on sait d'une sauvegarde avant de choisir la ferme.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Info {
+    /// identité de la partie, tirée de son contenu : ne dépend ni du nom du zip ni de son dossier
+    pub id: String,
+    pub name: String,
+    pub map: String,
+    /// « AAAA-MM-JJ »
+    pub date: String,
+    pub farms: Vec<(i64, String)>,
+}
+
+/// Une sauvegarde du dossier du jeu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub index: u32,
+    pub path: PathBuf,
+    pub name: String,
+    pub map: String,
+    pub date: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Status {
+    NoPath,
+    Reading,
+    Failed,
+    ChooseFarm,
+    Ready,
+}
+
+/// L'état de la source « sauvegarde », pour l'interface.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SaveView {
+    pub chosen: bool,
+    pub found: Vec<Found>,
+    pub info: Option<Info>,
+    /// la ferme affichée ; `None` tant que le joueur n'a pas choisi
+    pub farm: Option<i64>,
+    /// date du fichier lu
+    pub modified: Option<SystemTime>,
+    pub files: Vec<&'static str>,
+    /// avec une ferme affichée : la dernière relecture a échoué, l'état précédent est gardé
+    pub problem: Option<Problem>,
+}
+
+impl SaveView {
+    pub fn status(&self) -> Status {
+        match (self.chosen, self.farm, &self.info, &self.problem) {
+            (false, ..) => Status::NoPath,
+            (_, Some(_), ..) => Status::Ready,
+            (_, _, Some(_), _) => Status::ChooseFarm,
+            (_, _, _, Some(_)) => Status::Failed,
+            _ => Status::Reading,
+        }
+    }
+
+    pub fn farm_name(&self, lang: Lang) -> String {
+        let farm = self.info.iter().flat_map(|i| &i.farms).find(|(id, _)| Some(*id) == self.farm);
+        farm.map(|(id, name)| farm_label(lang, *id, name)).unwrap_or_default()
+    }
+}
+
+pub fn farm_label(lang: Lang, id: i64, name: &str) -> String {
+    if name.is_empty() { trf(lang, "source.farm_n", &[("n", &id)]) } else { name.to_string() }
+}
+
+/// « 2026-01-31 » dans l'ordre de la langue ; un autre format est rendu tel quel.
+pub fn show_date(lang: Lang, iso: &str) -> String {
+    let parts: Vec<&str> = iso.split('-').collect();
+    match parts[..] {
+        [y, m, d] if parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) => trf(lang, "fmt.date", &[("y", &y), ("m", &m), ("d", &d)]),
+        _ => iso.to_string(),
+    }
+}
+
+// --- fichiers -----------------------------------------------------------------------------------------------------------
+
+type Files = HashMap<&'static str, String>;
+
+/// Où est la sauvegarde, et les dates et tailles de ses fichiers.
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    path: PathBuf,
+    zip: bool,
+    stamp: Vec<(PathBuf, Option<SystemTime>, u64)>,
+}
+
+fn stamp_of(path: PathBuf, meta: std::io::Result<std::fs::Metadata>) -> (PathBuf, Option<SystemTime>, u64) {
+    let (modified, len) = meta.map(|m| (m.modified().ok(), m.len())).unwrap_or((None, 0));
+    (path, modified, len)
+}
+
+/// Le dossier lui-même, ou son unique sous-dossier qui contient une sauvegarde (zip décompressé à la main).
+fn save_dir(path: &Path) -> Result<PathBuf, Problem> {
+    if path.join(CAREER).is_file() {
+        return Ok(path.to_path_buf());
+    }
+    let entries = std::fs::read_dir(path).map_err(|_| Problem::NotFound)?;
+    let mut inside = entries.flatten().map(|e| e.path()).filter(|p| p.join(CAREER).is_file());
+    match (inside.next(), inside.next()) {
+        (Some(only), None) => Ok(only),
+        (Some(_), Some(_)) => Err(Problem::Several),
+        _ => Err(Problem::NotASave),
+    }
+}
+
+fn observe(path: &Path) -> Result<Place, Problem> {
+    let meta = std::fs::metadata(path).map_err(|_| Problem::NotFound)?;
+    if !meta.is_dir() {
+        return Ok(Place { path: path.to_path_buf(), zip: true, stamp: vec![stamp_of(path.to_path_buf(), Ok(meta))] });
+    }
+    let dir = save_dir(path)?;
+    // tous les fichiers comptent : le jeu peut avoir fini les nôtres et écrire encore les autres. La date donnée par la liste du
+    // dossier peut être en retard sous Windows, donc celle des fichiers lus est demandée au fichier lui-même.
+    let mut stamp: Vec<_> = std::fs::read_dir(&dir).map_err(|_| Problem::NotFound)?.flatten().map(|e| stamp_of(e.path(), e.metadata())).collect();
+    stamp.extend(WANTED.iter().map(|w| dir.join(w)).map(|p| stamp_of(p.clone(), std::fs::metadata(&p))));
+    stamp.sort();
+    Ok(Place { path: dir, zip: false, stamp })
+}
+
+fn read_bounded(source: impl Read, name: &'static str) -> Result<String, Problem> {
+    let mut bytes = Vec::new();
+    source.take(MAX_FILE + 1).read_to_end(&mut bytes).map_err(|_| Problem::Unreadable(name))?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(Problem::Unreadable(name));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
+fn read_files(place: &Place) -> Result<Files, Problem> {
+    let files = if place.zip { read_zip(&place.path)? } else { read_dir(&place.path)? };
+    match WANTED[..REQUIRED].iter().find(|w| !files.contains_key(**w)) {
+        Some(missing) => Err(Problem::Missing(missing)),
+        None => Ok(files),
+    }
+}
+
+fn read_dir(dir: &Path) -> Result<Files, Problem> {
+    let mut files = Files::new();
+    for name in WANTED {
+        match std::fs::File::open(dir.join(name)) {
+            Ok(f) => {
+                files.insert(name, read_bounded(f, name)?);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Problem::Unreadable(name)), // verrouillé par le jeu
+        }
+    }
+    Ok(files)
+}
+
+fn read_zip(path: &Path) -> Result<Files, Problem> {
+    let file = std::fs::File::open(path).map_err(|_| Problem::BadZip)?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|_| Problem::BadZip)?;
+    // dossier dans le zip -> fichiers voulus qu'il contient
+    let mut dirs: BTreeMap<String, Vec<(&'static str, usize)>> = BTreeMap::new();
+    for i in 0..zip.len() {
+        let Some(Ok(name)) = zip.name_for_index(i).map(|n| n.map(|n| n.replace('\\', "/"))) else { continue };
+        let (dir, file) = name.rsplit_once('/').unwrap_or(("", &name));
+        if let Some(wanted) = WANTED.iter().find(|w| w.eq_ignore_ascii_case(file)) {
+            dirs.entry(dir.to_string()).or_default().push((*wanted, i));
+        }
+    }
+    dirs.retain(|_, found| found.iter().any(|(w, _)| *w == CAREER));
+    // la sauvegarde la moins enfouie ; deux au même niveau : on ne choisit pas à la place du joueur
+    let depth = |dir: &str| if dir.is_empty() { 0 } else { 1 + dir.matches('/').count() };
+    let top = dirs.keys().map(|d| depth(d)).min().ok_or(Problem::NotASave)?;
+    let mut candidates = dirs.iter().filter(|(d, _)| depth(d) == top).map(|(_, found)| found);
+    let (Some(found), None) = (candidates.next(), candidates.next()) else { return Err(Problem::Several) };
+    let mut files = Files::new();
+    for (name, index) in found {
+        let entry = zip.by_index(*index).map_err(|_| Problem::Unreadable(name))?;
+        files.insert(*name, read_bounded(entry, name)?);
+    }
+    Ok(files)
+}
+
+// --- XML ----------------------------------------------------------------------------------------------------------------
+
+fn parse<'a>(files: &'a Files, name: &'static str, root: &str) -> Result<Document<'a>, Problem> {
+    let text = files.get(name).ok_or(Problem::Missing(name))?;
+    if text.split('<').any(|part| part.len() > MAX_TAG) {
+        return Err(Problem::Unreadable(name));
+    }
+    // les DTD restent refusées (réglage par défaut) : pas d'entités à déplier
+    let options = ParsingOptions { nodes_limit: MAX_NODES, ..Default::default() };
+    let doc = Document::parse_with_options(text, options).map_err(|_| Problem::Unreadable(name))?;
+    if doc.root_element().has_tag_name(root) { Ok(doc) } else { Err(Problem::Unreadable(name)) }
+}
+
+/// Comme `parse`, pour un fichier facultatif : `None` s'il n'est pas dans la sauvegarde.
+fn parse_optional<'a>(files: &'a Files, name: &'static str, root: &str) -> Result<Option<Document<'a>>, Problem> {
+    if files.contains_key(name) { parse(files, name, root).map(Some) } else { Ok(None) }
+}
+
+fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    node.children().find(|c| c.has_tag_name(name))
+}
+
+fn children<'a, 'i: 'a>(node: Node<'a, 'i>, name: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
+    node.children().filter(move |c| c.has_tag_name(name))
+}
+
+fn number(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn attr(node: Node, name: &str) -> Option<f64> {
+    node.attribute(name).and_then(number)
+}
+
+fn child_number(node: Node, name: &str) -> Option<f64> {
+    child(node, name).and_then(|c| c.text()).and_then(number)
+}
+
+/// Texte écrit par un joueur ou un serveur : une ligne, longueur raisonnable.
+fn clean(text: &str) -> String {
+    text.trim().chars().filter(|c| !c.is_control()).take(60).collect()
+}
+
+fn child_text(node: Node, name: &str) -> String {
+    child(node, name).and_then(|c| c.text()).map(clean).unwrap_or_default()
+}
+
+/// FNV-1a sur 64 bits : la même valeur d'une version de l'application à l'autre (elle nomme la base d'historique).
+fn fingerprint(parts: &[&str]) -> String {
+    let bytes = parts.iter().flat_map(|p| p.bytes().chain(std::iter::once(0x1f)));
+    format!("{:016x}", bytes.fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)))
+}
+
+fn career_settings<'a, 'i>(career: &'a Document<'i>) -> Result<Node<'a, 'i>, Problem> {
+    let root = career.root_element();
+    // le jeu marque lui-même une sauvegarde inachevée
+    if root.attribute("valid") == Some("false") {
+        return Err(Problem::Unreadable(CAREER));
+    }
+    child(root, "settings").ok_or(Problem::Unreadable(CAREER))
+}
+
+fn info(files: &Files) -> Result<Info, Problem> {
+    let career = parse(files, CAREER, "careerSavegame")?;
+    let settings = career_settings(&career)?;
+    let farms = parse(files, FARMS, "farms")?;
+    let farms: Vec<(i64, String)> = children(farms.root_element(), "farm")
+        .filter_map(|f| Some((attr(f, "farmId")? as i64, clean(f.attribute("name").unwrap_or("")))))
+        .filter(|(id, _)| *id > 0)
+        .collect();
+    if farms.is_empty() {
+        return Err(Problem::NoFarm);
+    }
+    let text = |name: &str| child_text(settings, name);
+    Ok(Info {
+        id: fingerprint(&[&text("mapId"), &text("creationDate"), &text("savegameName"), &text("initialMoney")]),
+        name: text("savegameName"),
+        map: text("mapTitle"),
+        date: text("saveDate"),
+        farms,
+    })
+}
+
+// --- sections -----------------------------------------------------------------------------------------------------------
+
+/// Les sections d'une ferme et l'heure de jeu.
+struct Built {
+    sections: Vec<(&'static str, Value)>,
+    game_time: Value,
+    hour: i64,
+    minute: i64,
+    money: f64,
+}
+
+fn put(map: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
+    if let Some(v) = value {
+        map.insert(key.into(), v.into());
+    }
+}
+
+struct Clock {
+    /// jour du calendrier (saisons)
+    day: i64,
+    /// jours écoulés : celui des prévisions et de l'historique
+    monotonic: i64,
+    days_per_period: i64,
+    ms: f64,
+}
+
+impl Clock {
+    fn read(env: Node) -> Option<Clock> {
+        let whole = |name: &str, max: f64| child_number(env, name).filter(|v| (1.0..=max).contains(v)).map(|v| v as i64);
+        Some(Clock {
+            day: whole("currentDay", 1e6)?,
+            monotonic: whole("currentMonotonicDay", 1e6)?,
+            days_per_period: whole("daysPerPeriod", 1000.0)?,
+            ms: child_number(env, "dayTime").filter(|v| (0.0..=1440.0).contains(v))? * 60_000.0,
+        })
+    }
+
+    /// (mois 1..12, jour dans le mois) d'un jour écoulé
+    fn period(&self, monotonic: i64) -> (i64, i64) {
+        let day = monotonic + self.day - self.monotonic - 1;
+        (day.div_euclid(self.days_per_period).rem_euclid(12) + 1, day.rem_euclid(self.days_per_period) + 1)
+    }
+
+    fn hour_minute(&self) -> (i64, i64) {
+        let minutes = ((self.ms / 60_000.0) as i64).min(24 * 60 - 1);
+        (minutes / 60, minutes % 60)
+    }
+
+    fn json(&self) -> Value {
+        let ((period, day_in_period), (hour, minute)) = (self.period(self.monotonic), self.hour_minute());
+        json!({
+            "day": self.day, "monotonicDay": self.monotonic, "dayTime": self.ms, "hour": hour, "minute": minute, "daysPerPeriod": self.days_per_period,
+            "period": period, "dayInPeriod": day_in_period, "year": (self.day - 1) / (12 * self.days_per_period) + 1,
+        })
+    }
+}
+
+/// Un temps annoncé, en millisecondes de jeu depuis le jour 0.
+struct Spell {
+    kind: String,
+    from: f64,
+    to: f64,
+}
+
+/// Le temps d'une journée d'après les épisodes qui la touchent : une précipitation l'emporte ; soleil et nuages = éclaircies.
+/// Règle déduite d'une comparaison avec l'export du mod, pas du code du jeu.
+fn day_kind(kinds: &[&str]) -> Option<String> {
+    let has = |k: &str| kinds.contains(&k);
+    if let Some(wet) = ["SNOW", "RAIN", "HAIL"].into_iter().find(|k| has(k)) {
+        return Some(wet.into());
+    }
+    if has("SUN") && has("CLOUDY") {
+        return Some("PARTIALLY_CLOUDY".into());
+    }
+    kinds.first().map(|k| k.to_string())
+}
+
+/// Temps du moment, des 24 heures à venir et des 7 jours suivants ; s'arrête là où les prévisions s'arrêtent.
+/// Températures et vent ne sont pas dans la sauvegarde (ils viennent des fichiers de la carte).
+fn weather(env: Node, clock: &Clock) -> Option<Value> {
+    let forecast = child(child(env, "weather")?, "forecast")?;
+    let mut spells: Vec<Spell> = children(forecast, "instance")
+        .filter_map(|i| {
+            let from = attr(i, "startDay")? * DAY_MS + attr(i, "startDayTime")?;
+            Some(Spell { kind: clean(i.attribute("typeName")?), from, to: from + attr(i, "duration")? })
+        })
+        .collect();
+    spells.sort_by(|a, b| a.from.total_cmp(&b.from));
+    let now = clock.monotonic as f64 * DAY_MS + clock.ms;
+    let at = |t: f64| spells.iter().find(|s| s.from <= t && t < s.to).map(|s| s.kind.clone());
+    let hourly: Vec<Value> = (0..24)
+        .map(|h| now + h as f64 * HOUR_MS)
+        .map_while(|t| at(t).map(|kind| json!({"type": kind, "timeMs": t.rem_euclid(DAY_MS)})))
+        .collect();
+    let daily: Vec<Value> = (1..=7)
+        .map_while(|n| {
+            let day = clock.monotonic + n;
+            let (start, end) = (day as f64 * DAY_MS, (day + 1) as f64 * DAY_MS);
+            let touching: Vec<&Spell> = spells.iter().filter(|s| s.from < end && s.to > start).collect();
+            // journée couverte sans trou, sinon on ne sait pas
+            let covered = touching.iter().fold(start, |t, s| if s.from <= t { t.max(s.to) } else { t });
+            if covered < end {
+                return None;
+            }
+            let (period, day_in_period) = clock.period(day);
+            let kind = day_kind(&touching.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>())?;
+            Some(json!({"day": day, "type": kind, "period": period, "dayInPeriod": day_in_period}))
+        })
+        .collect();
+    Some(json!({"type": at(now)?, "hourly": hourly, "daily": daily}))
+}
+
+/// Mois en cours (`day="0"`) et mois gardés par le jeu, du plus ancien au plus récent (14 au plus, comme le mod).
+fn finance_stats(farm: Node) -> Value {
+    let mut days: Vec<(i64, Value)> = child(farm, "finances")
+        .map(|f| {
+            children(f, "stats")
+                .filter_map(|s| {
+                    let block: Map<String, Value> = s.children().filter(|c| c.is_element()).filter_map(|c| Some((c.tag_name().name().to_string(), number(c.text()?)?.into()))).collect();
+                    Some((attr(s, "day")? as i64, Value::Object(block)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    days.sort_by_key(|(day, _)| *day);
+    let current = days.iter().find(|(day, _)| *day == 0).map(|(_, block)| block.clone());
+    let past: Vec<Value> = days.into_iter().filter(|(day, _)| *day > 0).map(|(_, block)| block).collect();
+    let mut out = Map::new();
+    put(&mut out, "finances", current);
+    out.insert("history".into(), past[past.len().saturating_sub(14)..].to_vec().into());
+    Value::Object(out)
+}
+
+/// Parcelles et champs possédés. Un champ porte le numéro de sa parcelle.
+fn counts(files: &Files, farm: i64) -> Result<Option<Value>, Problem> {
+    let Some(lands) = parse_optional(files, FARMLAND, "farmlands")? else { return Ok(None) };
+    let owned: Vec<&str> = children(lands.root_element(), "farmland").filter(|l| attr(*l, "farmId") == Some(farm as f64)).filter_map(|l| l.attribute("id")).collect();
+    let mut out = Map::new();
+    out.insert("farmlandsOwned".into(), owned.len().into());
+    if let Some(fields) = parse_optional(files, FIELDS, "fields")? {
+        out.insert("fieldsOwned".into(), children(fields.root_element(), "field").filter(|f| f.attribute("id").is_some_and(|id| owned.contains(&id))).count().into());
+    }
+    Ok(Some(Value::Object(out)))
+}
+
+/// Prêts du mod « Bank And Credit ». Seulement ce que le fichier contient : la capacité d'emprunt et le patrimoine dépendent de la
+/// valeur des biens, que le mod calcule en jeu. `None` si un prêt n'a pas la forme attendue : mieux vaut ne rien dire de la dette.
+fn bank(root: Node, farm: i64, version: Option<&str>) -> Option<Value> {
+    let mine = |n: &Node| attr(*n, "farmId") == Some(farm as f64);
+    let numbers = |n: Node, keys: &[&str]| -> Option<Map<String, Value>> { keys.iter().map(|k| Some((k.to_string(), attr(n, k)?.into()))).collect() };
+    let mut loans = Vec::new();
+    let mut outstanding = 0.0;
+    for l in children(root, "loan").filter(mine) {
+        let mut loan = numbers(l, &["id", "type", "amount", "restAmount", "interestRate", "riskLevel", "duration", "restDuration", "monthlyPayment"])?;
+        let paid_off = match l.attribute("paidOff")? {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            _ => return None,
+        };
+        loan.insert("paidOff".into(), paid_off.into());
+        put(&mut loan, "createdDay", attr(l, "createdDay"));
+        put(&mut loan, "ltv", attr(l, "ltv"));
+        put(&mut loan, "dscr", attr(l, "dscr").filter(|v| *v >= 0.0));
+        if !paid_off {
+            outstanding += attr(l, "restAmount")?;
+        }
+        loans.push(loan);
+    }
+    let mut out = Map::new();
+    put(&mut out, "version", version);
+    out.insert("loans".into(), loans.into());
+    out.insert("outstanding".into(), outstanding.into());
+    if let Some(m) = child(root, "rateModel") {
+        if let (Some(base), Some(trend)) = (attr(m, "currentRate"), attr(m, "trend")) {
+            let history: Vec<_> = children(m, "history").filter_map(|h| numbers(h, &["year", "rate"])).collect();
+            let mut rate = Map::from_iter([("base".to_string(), base.into()), ("trend".to_string(), trend.into()), ("history".to_string(), history.into())]);
+            put(&mut rate, "trendMonthsRemaining", attr(m, "trendMonthsRemaining"));
+            out.insert("rate".into(), Value::Object(rate));
+        }
+    }
+    put(&mut out, "bank", child(root, "ledger").and_then(|l| numbers(l, &["equity", "initialCapital", "totalInterestEarned", "totalOutstanding"])));
+    if let Some(report) = child(root, "annualReport") {
+        let mut years: Vec<_> = children(report, "entry").filter(mine).filter_map(|e| numbers(e, &["year", "interestPaid", "principalPaid", "loansOpened", "loansClosed"])).collect();
+        years.sort_by(|a, b| a["year"].as_f64().unwrap_or(0.0).total_cmp(&b["year"].as_f64().unwrap_or(0.0)));
+        out.insert("years".into(), years.into());
+    }
+    Some(Value::Object(out))
+}
+
+fn build(files: &Files, farm_id: i64) -> Result<Built, Problem> {
+    let career = parse(files, CAREER, "careerSavegame")?;
+    let settings = career_settings(&career)?;
+    let farms = parse(files, FARMS, "farms")?;
+    let farm = children(farms.root_element(), "farm").find(|f| attr(*f, "farmId") == Some(farm_id as f64)).ok_or(Problem::NoFarm)?;
+    let env = parse(files, ENVIRONMENT, "environment")?;
+    let clock = Clock::read(env.root_element()).ok_or(Problem::Unreadable(ENVIRONMENT))?;
+    let money = attr(farm, "money").ok_or(Problem::Unreadable(FARMS))?;
+
+    let version_of = |name: &str| children(career.root_element(), "mod").find(|m| m.attribute("modName") == Some(name)).map(|m| clean(m.attribute("version").unwrap_or("")));
+    let presence = |name: &str| match version_of(name) {
+        Some(version) => json!({"present": true, "version": version}),
+        None => json!({"present": false}),
+    };
+    let bank_version = version_of("FS25_BankCredit");
+    let mut sections = vec![(
+        "rules",
+        json!({
+            "ads": presence("FS25_AdvancedDamageSystem"),
+            "bank": presence("FS25_BankCredit"),
+            "pf": {"found": version_of("FS25_precisionFarming").is_some()},
+            "units": {"litersToTonnes": version_of("FS25_ChangeLiter2Tonnes").is_some()},
+        }),
+    )];
+    // Bank And Credit remet le prêt du jeu à 0 : le prêt de `farms.xml` ne vaut que sans ce mod
+    let loan = if bank_version.is_none() { attr(farm, "loan") } else { None };
+    if bank_version.is_some() {
+        if let Some(doc) = parse_optional(files, BANK, "bankcredit")? {
+            sections.extend(bank(doc.root_element(), farm_id, bank_version.as_deref()).map(|b| ("bank", b)));
+        }
+    }
+
+    let text = |name: &str| child_text(settings, name);
+    let mut out = Map::new();
+    out.insert("farmName".into(), clean(farm.attribute("name").unwrap_or("")).into());
+    out.insert("money".into(), money.into());
+    put(&mut out, "loan", loan);
+    out.insert("savegame".into(), json!({"map": text("mapTitle"), "mapId": text("mapId"), "saveDate": text("saveDate")}));
+    put(&mut out, "timeScale", child_number(settings, "timeScale"));
+    put(&mut out, "counts", counts(files, farm_id)?);
+    put(&mut out, "weather", weather(env.root_element(), &clock));
+    sections.push(("farm", Value::Object(out)));
+
+    let mut finances = Map::from_iter([("money".to_string(), money.into()), ("stats".to_string(), finance_stats(farm))]);
+    put(&mut finances, "loan", loan);
+    sections.push(("finances", Value::Object(finances)));
+
+    let (hour, minute) = clock.hour_minute();
+    Ok(Built { sections, game_time: clock.json(), hour: clock.monotonic * 24 + hour, minute, money })
+}
+
+// --- suivi --------------------------------------------------------------------------------------------------------------
+
+struct Content {
+    files: Files,
+    info: Info,
+    modified: Option<SystemTime>,
+}
+
+struct Point {
+    hour: i64,
+    minute: i64,
+    money: f64,
+}
+
+/// Suit la sauvegarde choisie : la relit quand elle change, garde le dernier état valide sinon, et tient son historique.
+pub struct Follower {
+    quiet: Duration,
+    /// `None` : pas encore commencé
+    path: Option<String>,
+    seen: Option<(Result<Place, Problem>, Instant)>,
+    read: Option<Result<Place, Problem>>,
+    tried: Option<Instant>,
+    current: Option<Content>,
+    view: SaveView,
+    /// base d'historique de la partie et de la ferme affichées
+    key: String,
+    db: Option<History>,
+    db_tried: Option<Instant>,
+    point: Option<Point>,
+    scanned: Option<Instant>,
+    known: HashMap<PathBuf, (Option<SystemTime>, Option<Found>)>,
+}
+
+impl Follower {
+    pub fn new(quiet: Duration) -> Self {
+        Self { quiet, path: None, seen: None, read: None, tried: None, current: None, view: SaveView::default(), key: String::new(), db: None, db_tried: None, point: None, scanned: None, known: HashMap::new() }
+    }
+
+    /// Un tour. Renvoie true si l'affichage doit changer.
+    pub fn step(&mut self, cfg: &Settings, snap: &Shared, hist: &SharedView) -> bool {
+        // « Copier en tant que chemin » de Windows met des guillemets
+        let path = cfg.save_path.trim().trim_matches('"').to_string();
+        let before = self.view.clone();
+        let restarted = self.path.as_ref() != Some(&path);
+        if restarted {
+            let (scanned, known) = (self.scanned, std::mem::take(&mut self.known));
+            let view = SaveView { chosen: !path.is_empty(), found: before.found.clone(), ..Default::default() };
+            *self = Follower { path: Some(path.clone()), view, scanned, known, ..Follower::new(self.quiet) };
+            let mut g = snap.write().unwrap();
+            g.sections.clear();
+            g.epoch += 1;
+            drop(g);
+            history::edit(hist, |h| *h = HistoryView::default());
+        }
+        self.scan();
+        let next = if path.is_empty() { None } else { self.watch(Path::new(&path)) };
+        let shown = self.show(next, cfg, snap, hist);
+        let recorded = self.record(hist);
+        let changed = restarted || shown || self.view != before;
+        if changed {
+            snap.write().unwrap().save = Some(Arc::new(self.view.clone()));
+        }
+        changed || recorded
+    }
+
+    /// Une version stable et complète de la sauvegarde, si elle vient d'apparaître.
+    fn watch(&mut self, path: &Path) -> Option<Content> {
+        let now = observe(path);
+        if self.seen.as_ref().map(|(seen, _)| seen) != Some(&now) {
+            self.seen = Some((now.clone(), Instant::now()));
+        }
+        let still = self.seen.as_ref().is_some_and(|(_, since)| since.elapsed() >= self.quiet);
+        let retry = self.view.problem.is_some() && self.tried.map_or(true, |t| t.elapsed() >= RETRY);
+        if !still || (self.read.as_ref() == Some(&now) && !retry) {
+            return None;
+        }
+        self.tried = Some(Instant::now());
+        let result = now.clone().and_then(|place| {
+            let files = read_files(&place)?;
+            let info = info(&files)?;
+            let file = if place.zip { place.path } else { place.path.join(CAREER) };
+            Ok(Content { files, info, modified: std::fs::metadata(file).and_then(|m| m.modified()).ok() })
+        });
+        if observe(path) != now {
+            return None; // réécrite pendant la lecture
+        }
+        self.read = Some(now);
+        match result {
+            Ok(content) => Some(content),
+            Err(p) => {
+                self.view.problem = Some(p);
+                None
+            }
+        }
+    }
+
+    /// Publie les sections si la sauvegarde ou la ferme choisie a changé.
+    fn show(&mut self, next: Option<Content>, cfg: &Settings, snap: &Shared, hist: &SharedView) -> bool {
+        let fresh = next.is_some();
+        let Some(content) = next.as_ref().or(self.current.as_ref()) else { return false };
+        // une seule ferme : prise d'office ; plusieurs : celle que le joueur a choisie pour cette partie
+        let farm = match &content.info.farms[..] {
+            [(only, _)] => Some(*only),
+            many => cfg.save_farms.get(&content.info.id).copied().filter(|id| many.iter().any(|(f, _)| f == id)),
+        };
+        if !fresh && farm == self.view.farm {
+            return false;
+        }
+        let built = match farm.map(|id| build(&content.files, id)).transpose() {
+            Ok(built) => built,
+            Err(p) => {
+                self.view.problem = Some(p);
+                return false;
+            }
+        };
+        let key = farm.map(|id| format!("sauvegarde-{}-f{id}", content.info.id)).unwrap_or_default();
+        let modified = content.modified;
+        let mut g = snap.write().unwrap();
+        g.sections.clear();
+        if let Some(b) = built {
+            for (name, data) in b.sections {
+                let section = Section { seq: 1, wall: String::new(), modified: modified.unwrap_or(SystemTime::UNIX_EPOCH), game_time: b.game_time.clone(), data, mod_version: String::new(), role: String::new(), session: String::new() };
+                g.sections.insert(name.into(), Arc::new(section));
+            }
+            self.point = Some(Point { hour: b.hour, minute: b.minute, money: b.money });
+        } else {
+            self.point = None;
+        }
+        if key != self.key {
+            g.epoch += 1;
+            self.db = None;
+            self.db_tried = None;
+            self.key = key;
+            history::edit(hist, |h| *h = HistoryView::default());
+        }
+        self.view.info = Some(content.info.clone());
+        self.view.files = WANTED.into_iter().filter(|w| content.files.contains_key(w)).collect();
+        self.view.farm = farm;
+        self.view.modified = modified;
+        self.view.problem = None;
+        g.save = Some(Arc::new(self.view.clone()));
+        drop(g);
+        if fresh {
+            self.current = next;
+        }
+        true
+    }
+
+    /// Un point d'argent par sauvegarde lue. Rien n'est jamais supprimé quand une sauvegarde plus ancienne est rouverte.
+    fn record(&mut self, hist: &SharedView) -> bool {
+        let Some(p) = &self.point else { return false };
+        if self.db_tried.is_some_and(|t| t.elapsed() < RETRY) {
+            return false;
+        }
+        let written = (|| {
+            if self.db.is_none() {
+                self.db = Some(History::open(&self.key)?);
+            }
+            let db = self.db.as_ref().unwrap();
+            db.record_saved_money(p.hour, p.minute, p.money)?;
+            db.money_since(p.hour - 30 * 24)
+        })();
+        match written {
+            Ok(mut series) => {
+                series.retain(|(hour, _)| *hour <= p.hour as f64);
+                history::edit(hist, |h| {
+                    h.money = series;
+                    h.game_day = p.hour / 24;
+                    h.problem = None;
+                });
+                self.point = None;
+                self.db_tried = None;
+            }
+            Err(e) => {
+                self.db_tried = Some(Instant::now());
+                history::edit(hist, |h| h.problem = Some(history::Problem::Open(e.to_string())));
+            }
+        }
+        true
+    }
+
+    /// Liste les `savegameN` du dossier du jeu ; seuls ceux qui ont changé sont relus.
+    fn scan(&mut self) {
+        if self.scanned.is_some_and(|t| t.elapsed() < SCAN_EVERY) {
+            return;
+        }
+        self.scanned = Some(Instant::now());
+        self.view.found = scan_dirs(&crate::settings::game_dirs(), &mut self.known);
+    }
+}
+
+fn scan_dirs(dirs: &[PathBuf], known: &mut HashMap<PathBuf, (Option<SystemTime>, Option<Found>)>) -> Vec<Found> {
+    let mut found = Vec::new();
+    for entry in dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(index) = name.strip_prefix("savegame").and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let path = entry.path();
+        let Ok(modified) = std::fs::metadata(path.join(CAREER)).map(|m| m.modified().ok()) else { continue };
+        if known.get(&path).map(|(m, _)| m) != Some(&modified) {
+            known.insert(path.clone(), (modified, describe(index, &path)));
+        }
+        found.extend(known[&path].1.clone());
+    }
+    found.sort_by(|a, b| (a.index, &a.path).cmp(&(b.index, &b.path)));
+    found
+}
+
+fn describe(index: u32, path: &Path) -> Option<Found> {
+    let text = read_bounded(std::fs::File::open(path.join(CAREER)).ok()?, CAREER).ok()?;
+    let files = Files::from([(CAREER, text)]);
+    let career = parse(&files, CAREER, "careerSavegame").ok()?;
+    let settings = career_settings(&career).ok()?;
+    Some(Found { index, path: path.to_path_buf(), name: child_text(settings, "savegameName"), map: child_text(settings, "mapTitle"), date: child_text(settings, "saveDate") })
+}
+
+#[cfg(test)]
+#[path = "save_test.rs"]
+pub mod tests;

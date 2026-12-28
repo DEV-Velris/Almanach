@@ -160,7 +160,10 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
                     st.sel = 0;
                 }
                 ui.add_space(6.0);
-                if st.query.trim().is_empty() {
+                if snap.save.is_some() {
+                    // seuls les écrans se trouvent : ne pas laisser croire que le champ ou la machine n'existe pas
+                    ui.label(muted(tr(lang, "source.search_note")));
+                } else if st.query.trim().is_empty() {
                     ui.label(muted(tr(lang, "search.help")));
                 } else if results.is_empty() {
                     ui.label(muted(tr(lang, "search.none")));

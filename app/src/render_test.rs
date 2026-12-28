@@ -409,6 +409,114 @@ mod tests {
         }
     }
 
+    /// Fenêtre entière (barre latérale, barre du haut, écran) comme dans `App::ui`.
+    fn window_frame(size: (f32, f32), lang: Lang, page: crate::Page, snap: &Snapshot, mut content: impl FnMut(&mut egui::Ui)) -> Frame {
+        use crate::theme::pal;
+        render(size, 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+            egui::Panel::left("sidebar").exact_size(220.0).frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
+                crate::sidebar(ui, lang, &mut page.clone(), snap, 0, None);
+            });
+            egui::Panel::top("topbar").frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 16))).show(ui, |ui| crate::topbar(ui, lang, page, snap));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| content(ui));
+            });
+        })
+    }
+
+    /// Une sauvegarde dans chaque situation que l'interface distingue.
+    fn save_views() -> Vec<(&'static str, Snapshot)> {
+        use crate::save::{Problem, SaveView};
+        let ready = crate::save::tests::invented_snapshot(Some(true));
+        let view = |change: &dyn Fn(&mut SaveView)| {
+            let mut v = SaveView::clone(ready.save.as_ref().unwrap());
+            v.info.as_mut().unwrap().date = "2026-08-28".into(); // des chiffres larges
+            change(&mut v);
+            Snapshot { sections: if v.farm.is_some() { ready.sections.clone() } else { Default::default() }, epoch: 1, save: Some(Arc::new(v)) }
+        };
+        vec![
+            ("ready", view(&|_| {})),
+            ("kept", view(&|v| v.problem = Some(Problem::Unreadable("farms.xml")))),
+            ("none", view(&|v| *v = SaveView::default())),
+            ("reading", view(&|v| *v = SaveView { chosen: true, ..Default::default() })),
+            ("failed", view(&|v| *v = SaveView { chosen: true, problem: Some(Problem::NotASave), ..Default::default() })),
+            ("farms", view(&|v| {
+                v.farm = None;
+                v.info.as_mut().unwrap().farms = vec![(1, "Les Essarts".into()), (2, "La Ferme au nom vraiment très très long du bout du chemin".into()), (3, String::new()), (4, "Haut-Pré".into())];
+            })),
+        ]
+    }
+
+    /// Ferme et Finances d'après une sauvegarde (inventée, puis réelle si `ALMANACH_SAVE_TEST` la désigne), fenêtre entière.
+    #[test]
+    fn render_save_farm_and_finances() {
+        use crate::pages::{farm, finances};
+        let dir = out_dir();
+        let mut sets = vec![("invented", crate::save::tests::invented_snapshot(None)), ("bank_unread", crate::save::tests::invented_snapshot(Some(false)))];
+        sets.extend(crate::save::tests::real_snapshot().map(|s| ("real", s)));
+        for (name, snap) in &sets {
+            let mut hist = crate::history::HistoryView::default();
+            if *name == "real" {
+                hist.money = (0..12).map(|i| (4000.0 + 9.0 * i as f64, 100_000.0 + 7000.0 * (i % 5) as f64)).collect();
+            }
+            for (tag, lang, size) in [("fr", Lang::Fr, (1280.0, 1000.0)), ("fr_small", Lang::Fr, (900.0, 600.0)), ("pl_small", Lang::Pl, (900.0, 1300.0)), ("en", Lang::En, (1280.0, 1000.0))] {
+                window_frame(size, lang, crate::Page::Farm, snap, |ui| { let _ = farm::show(ui, snap, lang, &[], &hist, Some(0.0)); }).save(&dir.join(format!("save_farm_{name}_{tag}.png")));
+                let mut st = finances::FinancesState { cumulative: true, pick: None };
+                window_frame((size.0, size.1.max(1000.0)), lang, crate::Page::Finances, snap, |ui| finances::show(ui, snap, lang, &hist, &mut st)).save(&dir.join(format!("save_finances_{name}_{tag}.png")));
+            }
+        }
+    }
+
+    /// Choix de la source, carte à la place d'un écran, diagnostic : chaque situation, sans élargir la barre latérale.
+    #[test]
+    fn render_save_states() {
+        use crate::pages::source;
+        use crate::settings::Source;
+        let dir = out_dir();
+        let found = |index: u32, name: &str| crate::save::Found { index, path: format!("/jeu/savegame{index}").into(), name: name.into(), map: "Val d'Essai".into(), date: "2026-01-31".into() };
+        let mut heights: Vec<(&str, Lang, egui::Vec2)> = Vec::new();
+        for (name, snap) in &save_views() {
+            let mut save = crate::save::SaveView::clone(snap.save.as_ref().unwrap());
+            save.found = vec![found(1, "Ma partie"), found(4, "Une partie dont le nom est vraiment beaucoup trop long pour la colonne")];
+            for lang in Lang::ALL {
+                window_frame((900.0, 600.0), lang, crate::Page::Vehicles, snap, |ui| {
+                    if save.status() == crate::save::Status::Ready {
+                        source::not_read(ui, lang, crate::page_name(lang, crate::Page::Vehicles));
+                    } else {
+                        assert!(source::waiting(ui, lang, &save).is_none());
+                    }
+                })
+                .save(&dir.join(format!("save_state_{name}_{lang:?}.png")));
+                let mut settings = Settings { source: Source::Save, save_path: "/jeu/savegame1".into(), lang, ..Default::default() };
+                let mut edit = settings.save_path.clone();
+                window_frame((900.0, 860.0), lang, crate::Page::Settings, snap, |ui| {
+                    assert!(!source::settings_card(ui, lang, &mut settings, &mut edit, Some(&save)));
+                    ui.add_space(16.0);
+                    source::diagnostic(ui, snap, lang, &save, "1.0.0");
+                })
+                .save(&dir.join(format!("save_settings_{name}_{lang:?}.png")));
+                // la carte d'état tient dans la barre
+                let mut size = egui::Vec2::ZERO;
+                render((220.0, 130.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+                    egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
+                        crate::status_card(ui, lang, snap);
+                        size = ui.min_rect().size();
+                    });
+                });
+                heights.push((*name, lang, size));
+            }
+        }
+        // une ligne par information : la même hauteur dans toutes les langues, celle de trois lignes au plus
+        for (name, lang, size) in &heights {
+            let same = heights.iter().filter(|h| h.0 == *name).all(|h| (h.2.y - size.y).abs() < 1.0);
+            assert!(size.x <= 196.5 && same && size.y <= heights[0].2.y + 0.5, "{name} {lang:?} : carte d'état de {size:?}, {heights:?}");
+        }
+        let mut settings = Settings::default();
+        window_frame((900.0, 600.0), Lang::Fr, crate::Page::Settings,&Snapshot::default(), |ui| {
+            source::settings_card(ui, Lang::Fr, &mut settings, &mut String::new(), None);
+        })
+        .save(&dir.join("save_settings_mod.png"));
+    }
+
     /// Carte « Mises à jour » dans ses états visibles.
     #[test]
     fn render_update_card() {
@@ -834,6 +942,7 @@ mod tests {
                 sets.push((if var.ends_with('2') { "synthétique" } else { "réel" }, snap));
             }
         }
+        sets.push(("sauvegarde", Arc::new(RwLock::new(crate::save::tests::invented_snapshot(Some(true))))));
         let settings = Settings::default();
         // des courbes à dessiner (argent, stock, prix) : sans points, le graphique s'arrête avant ses calculs
         let pts: Vec<(f64, f64)> = (0..48).map(|h| (4000.0 + h as f64, h as f64)).collect();
