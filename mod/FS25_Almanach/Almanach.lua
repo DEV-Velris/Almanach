@@ -1363,7 +1363,8 @@ function Almanach:collectStorage()
     end
     local itemSystem = g_currentMission.itemSystem
     if itemSystem ~= nil then
-        for _, item in ipairs(itemSystem.itemsToSave or {}) do
+        -- keyed by object, not a list: ipairs finds no bale at all
+        for _, item in pairs(itemSystem.itemsToSave or {}) do
             local b = item.item
             if b ~= nil and Bale ~= nil and b.isa ~= nil and b:isa(Bale) and (b.ownerFarmId == farmId or b.ownerFarmId == 0) then
                 local g = bales[b.fillType]

@@ -169,7 +169,8 @@ g_currentMission = {
   missionInfo = { savegameDirectory="x/savegame5", savegameIndex=5, mapTitle="DEUTSCHLAND", mapId="FS25_Deutschland", baseDirectory="C:/Users/me/mods/FS25_Deutschland.zip/", mapXMLFilename="maps/config/Deutschland.xml", timeScale=5, economicDifficulty=2, plowingRequiredEnabled=true, weedsEnabled=true },
   vehicleSystem = { vehicles = { v1, v2, v3, pallet, foreign } },
   placeableSystem = { placeables = { silo, ext, bunk, heap, ostore, husb, prod } },
-  itemSystem = { itemsToSave = { { item = bale } } },
+  -- keyed by object, as in the game: ipairs sees nothing here
+  itemSystem = { itemsToSave = { [bale] = { item = bale } } },
   storageSystem = { getUnloadingStations = function() return { station } end },
   economyManager = { greatDemands = { { sellStation = station, fillTypeIndex = 3, demandMultiplier = 1.4, demandDuration = 12, isRunning = true, label = "x" } } },
   animalSystem = { getTypeByIndex = function(s,i) return {name="COW"} end, getSubTypeByIndex = function(s,i) return {name="COW_HOLSTEIN"} end },
