@@ -900,6 +900,7 @@
   "diagnostic.feature_animal_consumption": "dzienne zużycie paszy i wody w budynkach dla zwierząt",
   "diagnostic.feature_pf_stats": "statystyki Precision Farming dla działek",
   "diagnostic.feature_mixed_soil_ph": "docelowe pH wg każdej gleby na polach mieszanych",
+  "diagnostic.feature_ground_bales": "bele leżące na gospodarstwie w Magazynach",
   "diagnostic.yes": "tak",
   "diagnostic.no": "nie",
   "diagnostic.detected": "wykryto {version}",

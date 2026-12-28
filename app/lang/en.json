@@ -895,6 +895,7 @@
   "diagnostic.feature_animal_consumption": "daily food and water consumption of animal buildings",
   "diagnostic.feature_pf_stats": "Precision Farming statistics per parcel",
   "diagnostic.feature_mixed_soil_ph": "target pH from every soil of mixed fields",
+  "diagnostic.feature_ground_bales": "bales lying on the farm in Storage",
   "diagnostic.yes": "yes",
   "diagnostic.no": "no",
   "diagnostic.detected": "detected {version}",
