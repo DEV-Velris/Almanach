@@ -1560,6 +1560,17 @@ local function foodRules(typeIdx)
     return { consumptionType = str(ct), groups = groups }
 end
 
+-- The health row repeats `health`, and its title is in the game's language: dropped here, where that label is known.
+local function withoutHealthRow(rows)
+    local ok, label = pcall(function() return g_i18n:getText("ui_horseHealth") end)
+    if not ok then return rows end
+    local out = arr()
+    for _, row in ipairs(rows) do
+        if row.title ~= label then out[#out + 1] = row end
+    end
+    return out
+end
+
 local function clusterEntry(c)
     local infos = {}
     call(c, "addInfos", infos)
@@ -1580,7 +1591,7 @@ local function clusterEntry(c)
         health    = round(num(c.health), 1),
         sellPrice = moneyOf(call(c, "getSellPrice")),
         dirt      = moneyOf(call(c, "getDirtFactor"), 3),
-        infos     = infoRows(infos),
+        infos     = withoutHealthRow(infoRows(infos)),
         fields    = fields, -- raw engine fields of the cluster (reproduction, pregnancy, ...); layout checked via probe.json
     }
 end

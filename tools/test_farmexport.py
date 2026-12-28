@@ -119,6 +119,7 @@ local heap = plc{ getName=function() return "Heap" end, spec_manureHeap={ manure
 local ostore = plc{ getName=function() return "Hangar balles" end, spec_objectStorage={ capacity=250, objectInfos={ { objects={ {baleAttributes={fillType=3, fillLevel=4000}}, {baleAttributes={fillType=3, fillLevel=4000}} } } } } }
 
 local clusterMt = {}
+g_i18n = { getText = function(_, key) return key == "ui_horseHealth" and "Santé" or key end }
 local function cluster(id, n, h)
   return { id=id, numAnimals=n, health=h, age=12, subTypeIndex=2, isPregnant=false, reproduction=0.4, visual={x=1},
     getName=function() return "Marguerite" end, getNumAnimals=function(s) return s.numAnimals end, getAge=function() return 14 end,
@@ -438,6 +439,7 @@ if not missing:
     h = J["husbandries"]["data"][0]
     check("husbandries: type + clusters", h["animalType"] == "COW" and len(h["clusters"]) == 2 and h["clusters"][0]["subType"] == "COW_HOLSTEIN")
     check("husbandries: health weighted by the animals (5 at 80, 3 at 60)", h["health"] == 72.5)
+    check("husbandries: the translated health row is dropped, the others stay", [r["title"] for r in h["clusters"][0]["infos"]] == ["Âge"])
     check("husbandries: productivity + conditions + food", h["productivity"] == 72 and len(h["conditions"]) == 2 and h["food"][0]["title"].startswith("RTM"))
     check("husbandries: cluster raw fields (no tables)", h["clusters"][0]["fields"].get("reproduction") == 0.4 and "visual" not in h["clusters"][0]["fields"])
     fl = J["fields"]["data"]
