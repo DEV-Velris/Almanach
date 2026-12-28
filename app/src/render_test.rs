@@ -209,7 +209,7 @@ mod tests {
     }
 
     /// Écran Carte tel que dans l'application (panneau central, marges) : une image par état demandé.
-    fn map_frame(snap: &Shared, st: &mut MapState, size: (f32, f32)) -> Frame {
+    fn map_frame(snap: &Shared, st: &mut MapState, size: (f32, f32), lang: Lang) -> Frame {
         let guard = snap.read().unwrap();
         let settings = Settings::default();
         render(
@@ -222,7 +222,7 @@ mod tests {
             |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        let _ = map::show(ui, &guard, Lang::Fr, &settings, &[], st);
+                        let _ = map::show(ui, &guard, lang, &settings, &[], st);
                     });
                 });
             },
@@ -234,22 +234,24 @@ mod tests {
         let Some(snap) = snapshot() else { return };
         let dir = out_dir();
         let names = ["crops", "growth", "soil", "points", "lands", "todo", "pf_soil", "pf_ph", "pf_n", "pf_yield", "pf_seed"];
-        for (n, name) in names.iter().enumerate() {
-            let mut st = MapState::default();
-            // pages : 0 cultures, 1 croissance, 2 sol, 3 points, 4 terres, 5 à faire, 6 PF (sous-pages 0 sol, 1 pH, 2 azote, 3 rendement, 4 taux de semis)
-            st.page = n.min(6);
-            st.pf_sub = if n >= 6 { n - 6 } else { 0 };
-            if n == 4 {
-                st.selected = Some((crate::pages::map::Kind::Field, "14".into())); // un champ sélectionné pour la page Terres
+        for lang in [Lang::Fr, Lang::En] {
+            for (n, name) in names.iter().enumerate() {
+                let mut st = MapState::default();
+                // pages : 0 cultures, 1 croissance, 2 sol, 3 points, 4 terres, 5 à faire, 6 PF (sous-pages 0 sol, 1 pH, 2 azote, 3 rendement, 4 taux de semis)
+                st.page = n.min(6);
+                st.pf_sub = if n >= 6 { n - 6 } else { 0 };
+                if n == 4 {
+                    st.selected = Some((crate::pages::map::Kind::Field, "14".into())); // un champ sélectionné pour la page Terres
+                }
+                // 2 images : la première laisse le panneau choisir le mode, la seconde le rend avec le bon mode
+                let _ = map_frame(&snap, &mut st, (1500.0, 900.0), lang);
+                st.release_texture(); // le fond appartient au contexte de la 1re image : le recharger dans le 2e
+                let f = map_frame(&snap, &mut st, (1500.0, 900.0), lang);
+                f.save(&dir.join(format!("map_{lang:?}_{n}_{name}.png")));
+                f.crop(1010, 0, 490, 900).save(&dir.join(format!("map_{lang:?}_{n}_{name}_panel.png")));
+                let distinct: std::collections::HashSet<[u8; 4]> = f.px.iter().step_by(37).copied().collect();
+                assert!(distinct.len() > 150, "{name} : rendu quasi vide ({} couleurs)", distinct.len());
             }
-            // 2 images : la première laisse le panneau choisir le mode, la seconde le rend avec le bon mode
-            let _ = map_frame(&snap, &mut st, (1500.0, 900.0));
-            st.release_texture(); // le fond appartient au contexte de la 1re image : le recharger dans le 2e
-            let f = map_frame(&snap, &mut st, (1500.0, 900.0));
-            f.save(&dir.join(format!("map_{n}_{name}.png")));
-            f.crop(1010, 0, 490, 900).save(&dir.join(format!("map_{n}_{name}_panel.png")));
-            let distinct: std::collections::HashSet<[u8; 4]> = f.px.iter().step_by(37).copied().collect();
-            assert!(distinct.len() > 150, "{name} : rendu quasi vide ({} couleurs)", distinct.len());
         }
         println!("rendu : {}", dir.display());
     }
@@ -442,7 +444,7 @@ mod tests {
         for (lang, name) in [(Lang::Fr, "production_thresholds_fr.png"), (Lang::En, "production_thresholds_en.png")] {
             let _ = render((420.0, 330.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                 egui::CentralPanel::default().frame(crate::theme::card()).show(ui, |ui| {
-                    assert!(crate::pages::productions::thresholds_ui(ui, lang == Lang::Fr, &site, &hist, &rules).is_none());
+                    assert!(crate::pages::productions::thresholds_ui(ui, lang, &site, &hist, &rules).is_none());
                 });
             })
             .save(&dir.join(name));
@@ -694,7 +696,7 @@ mod tests {
 
     /// Un PNG par écran (contenu de la zone centrale, sans barre latérale ni bandeau du haut), avec les données de `snap`
     /// et un élément sélectionné quand l'écran a une fiche de détail. Palette courante du fil d'exécution.
-    fn every_page(snap: &Shared, dir: &std::path::Path, prefix: &str) {
+    fn every_page(snap: &Shared, dir: &std::path::Path, prefix: &str, lang: Lang) {
         use crate::pages::*;
         let g = snap.read().unwrap();
         let settings = Settings::default();
@@ -717,44 +719,44 @@ mod tests {
             })
             .save(&dir.join(format!("{prefix}_{name}.png")));
         };
-        for lang in [Lang::Fr] {
-            shot("01_ferme", &mut |ui| { let _ = farm::show(ui, &g, lang, &[], &hist, None); });
-            let mut st = todo::TodoState::default();
-            st.selected = Some((todo::Kind::Harvest, first("fields", "id").unwrap_or_else(|| "999".into())));
-            shot("02_a_faire", &mut |ui| { let _ = todo::show(ui, &g, lang, &settings, &hist, &mut st); });
-            let mut st = contracts::ContractsState::default();
-            st.selected = first("contracts", "id");
-            shot("03_contrats", &mut |ui| contracts::show(ui, &g, lang, &mut st));
-            let mut set_a = settings.clone();
-            let mut st = alerts::AlertsState::default();
-            shot("04_alertes", &mut |ui| { let _ = alerts::show(ui, &hist, &mut set_a, &mut st); });
-            let mut st = fields::FieldsState::default();
-            st.selected = first("fields", "id");
-            shot("05_champs", &mut |ui| { let _ = fields::show(ui, &g, lang, &settings, &hist, &mut st); });
-            let mut st = vehicles::VehiclesState::default();
-            st.selected = first("vehicles", "id");
-            shot("06_vehicules", &mut |ui| vehicles::show(ui, &g, lang, &hist, &mut st));
-            let mut st = storage::StorageState::default();
-            st.selected = first("storage", "id");
-            shot("07_stockage", &mut |ui| storage::show(ui, &g, lang, &settings, &hist, &mut st));
-            let mut st = productions::ProductionsState::default();
-            shot("08_productions", &mut |ui| { let _ = productions::show(ui, &g, lang, &settings, &hist, &mut st); });
-            let mut st = animals::AnimalsState::default();
-            st.selected = first("husbandries", "id");
-            shot("09_animaux", &mut |ui| { let _ = animals::show(ui, &g, lang, &settings, &hist, &mut st); });
-            let mut st = market::MarketState::default();
-            st.selected = Some("WHEAT".into());
-            shot("10_marche", &mut |ui| market::show(ui, &g, lang, &settings, &hist, &mut st));
-            let mut st = finances::FinancesState::default();
-            shot("11_finances", &mut |ui| finances::show(ui, &g, lang, &hist, &mut st));
-        }
+        shot("01_ferme", &mut |ui| { let _ = farm::show(ui, &g, lang, &[], &hist, None); });
+        let mut st = todo::TodoState::default();
+        st.selected = Some((todo::Kind::Harvest, first("fields", "id").unwrap_or_else(|| "999".into())));
+        shot("02_a_faire", &mut |ui| { let _ = todo::show(ui, &g, lang, &settings, &hist, &mut st); });
+        let mut st = contracts::ContractsState::default();
+        st.selected = first("contracts", "id");
+        shot("03_contrats", &mut |ui| contracts::show(ui, &g, lang, &mut st));
+        let mut set_a = settings.clone();
+        let mut st = alerts::AlertsState::default();
+        shot("04_alertes", &mut |ui| { let _ = alerts::show(ui, &hist, &mut set_a, &mut st); });
+        let mut st = fields::FieldsState::default();
+        st.selected = first("fields", "id");
+        shot("05_champs", &mut |ui| { let _ = fields::show(ui, &g, lang, &settings, &hist, &mut st); });
+        let mut st = vehicles::VehiclesState::default();
+        st.selected = first("vehicles", "id");
+        shot("06_vehicules", &mut |ui| vehicles::show(ui, &g, lang, &hist, &mut st));
+        let mut st = storage::StorageState::default();
+        st.selected = first("storage", "id");
+        shot("07_stockage", &mut |ui| storage::show(ui, &g, lang, &settings, &hist, &mut st));
+        let mut st = productions::ProductionsState::default();
+        shot("08_productions", &mut |ui| { let _ = productions::show(ui, &g, lang, &settings, &hist, &mut st); });
+        let mut st = animals::AnimalsState::default();
+        st.selected = first("husbandries", "id");
+        shot("09_animaux", &mut |ui| { let _ = animals::show(ui, &g, lang, &settings, &hist, &mut st); });
+        let mut st = market::MarketState::default();
+        st.selected = Some("WHEAT".into());
+        shot("10_marche", &mut |ui| market::show(ui, &g, lang, &settings, &hist, &mut st));
+        let mut st = finances::FinancesState::default();
+        shot("11_finances", &mut |ui| finances::show(ui, &g, lang, &hist, &mut st));
     }
 
     /// Un PNG par écran (thème d'origine), avec les données de `ALMANACH_TEST_DATA`. La carte a ses propres rendus (`render_map_pages`).
     #[test]
     fn render_every_page() {
         let Some(snap) = snapshot() else { return };
-        every_page(&snap, &out_dir(), "page");
+        for lang in [Lang::Fr, Lang::En] {
+            every_page(&snap, &out_dir(), &format!("page_{lang:?}"), lang);
+        }
     }
 
     /// Les mêmes écrans avec chacun des autres préréglages (`theme_<préréglage>_<écran>.png`).
@@ -763,7 +765,7 @@ mod tests {
         let Some(snap) = snapshot() else { return };
         for id in crate::theme::PRESETS.iter().filter(|id| **id != "forest") {
             crate::theme::set_palette(crate::theme::Palette::preset(id));
-            every_page(&snap, &out_dir(), &format!("theme_{id}"));
+            every_page(&snap, &out_dir(), &format!("theme_{id}"), Lang::Fr);
         }
         crate::theme::set_palette(crate::theme::Palette::forest());
     }

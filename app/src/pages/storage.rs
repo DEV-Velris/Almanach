@@ -3,7 +3,7 @@
 use crate::alerts::silo_pct;
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{fmt_dec, fmt_int, tr, trf};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
 use crate::units::Units;
@@ -165,21 +165,19 @@ pub fn build(snap: &Snapshot) -> Vec<Stock> {
 }
 
 fn display_name(lang: Lang, r: &Stock) -> String {
-    let fr = lang == Lang::Fr;
     match r.source {
         Source::Silo => r.title.clone(),
-        Source::Bales => format!("{} ({})", r.title, if fr { "balles" } else { "bales" }),
-        Source::Pallets => format!("{} ({})", r.title, if fr { "palettes" } else { "pallets" }),
+        Source::Bales => trf(lang, "storage.name_bales", &[("title", &r.title)]),
+        Source::Pallets => trf(lang, "storage.name_pallets", &[("title", &r.title)]),
     }
 }
 
 fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
-    let fr = lang == Lang::Fr;
     match t {
-        Trend::Demand => tag(ui, if fr { "Grande demande" } else { "Great demand" }, pal().accent),
-        Trend::Climbing => tag(ui, if fr { "Hausse" } else { "Rising" }, pal().green),
-        Trend::Falling => tag(ui, if fr { "Baisse" } else { "Falling" }, pal().red),
-        Trend::Stable => tag(ui, if fr { "Stable" } else { "Stable" }, pal().muted),
+        Trend::Demand => tag(ui, tr(lang, "storage.great_demand"), pal().accent),
+        Trend::Climbing => tag(ui, tr(lang, "storage.rising_tag"), pal().green),
+        Trend::Falling => tag(ui, tr(lang, "storage.falling_tag"), pal().red),
+        Trend::Stable => tag(ui, tr(lang, "storage.stable_tag"), pal().muted),
         Trend::None => {
             ui.label(muted("—"));
         }
@@ -188,24 +186,22 @@ fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
 
 /// Titre de la courbe : le total de toutes les sources du produit (c'est ce qui est enregistré), pas celui de la ligne choisie (balles, palettes).
 fn trend_title(lang: Lang, r: &Stock) -> String {
-    let fr = lang == Lang::Fr;
-    format!("{} — {} ({})", if fr { "ÉVOLUTION" } else { "TREND" }, r.title.to_uppercase(), if fr { "STOCK TOTAL" } else { "TOTAL STOCK" })
+    trf(lang, "storage.trend_title", &[("title", &r.title.to_uppercase())])
 }
 
 /// État d'un silo-couloir, tel que le mod l'exporte : FILL (remplissage), CLOSED (couvert, en fermentation), FERMENTED (prêt à ouvrir), DRAIN (ouvert).
 fn silo_state_label(lang: Lang, si: &Value) -> Option<(String, Color32)> {
-    let fr = lang == Lang::Fr;
     if s(si, "kind") != "bunkerSilo" {
         return None;
     }
     match s(si, "state") {
-        "FILL" => Some(((if fr { "Remplissage" } else { "Filling" }).to_string(), pal().accent)),
+        "FILL" => Some((tr(lang, "storage.filling").to_string(), pal().accent)),
         "CLOSED" => {
             let pct = si.get("fermentingPct").and_then(Value::as_f64).map(|p| format!(" {:.0} %", p.clamp(0.0, 100.0))).unwrap_or_default();
-            Some((format!("{}{pct}", if fr { "Fermentation" } else { "Fermenting" }), pal().blue))
+            Some((trf(lang, "storage.fermenting", &[("pct", &pct)]), pal().blue))
         }
-        "FERMENTED" => Some(((if fr { "Prêt à ouvrir" } else { "Ready to open" }).to_string(), pal().green)),
-        "DRAIN" => Some(((if fr { "Prêt" } else { "Ready" }).to_string(), pal().green)),
+        "FERMENTED" => Some((tr(lang, "storage.ready_to_open").to_string(), pal().green)),
+        "DRAIN" => Some((tr(lang, "storage.ready").to_string(), pal().green)),
         _ => None,
     }
 }
@@ -241,7 +237,6 @@ fn matches(r: &Stock, f: Filter) -> bool {
 }
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut StorageState) {
-    let fr = lang == Lang::Fr;
     let units = Units::new(snap, settings);
     let rows = build(snap);
     let silos_v = crate::alerts::merged_silos(snap.data("storage"));
@@ -256,20 +251,20 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let n_heaps = silos.iter().filter(|si| s(si, "kind") == "manureHeap").count();
 
     split(ui, &[1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Valeur au meilleur prix" } else { "Value at best price" }, &format!("{} €", fmt_int(lang, total_value)), &format!("{} {}", rows.iter().filter(|r| r.sellable()).count(), if fr { "produits vendables en stock" } else { "sellable products in stock" }), pal().accent, pal().text),
+        0 => kpi(ui, tr(lang, "storage.value_best_price"), &format!("{} €", fmt_int(lang, total_value)), &trf(lang, "storage.sellable_in_stock", &[("n", &rows.iter().filter(|r| r.sellable()).count())]), pal().accent, pal().text),
         1 => kpi(
             ui,
-            if fr { "Prix en hausse (mon stock)" } else { "Rising prices (my stock)" },
-            &format!("{} {}", climbing.len(), if fr { "produits" } else { "products" }),
+            tr(lang, "storage.rising_my_stock"),
+            &trf(lang, "storage.products_count", &[("n", &climbing.len())]),
             &climbing.iter().take(3).map(|r| r.title.to_lowercase()).collect::<Vec<_>>().join(" · "),
             pal().green,
             pal().text,
         ),
         _ => kpi(
             ui,
-            if fr { "Silos presque pleins" } else { "Almost full silos" },
+            tr(lang, "storage.almost_full_silos"),
             &near_full.to_string(),
-            &if near_full == 0 { format!("{} {:.0} %", if fr { "aucun silo au-dessus de" } else { "no silo above" }, settings.rules.silo_max) } else { format!("{} {:.0} %", if fr { "au-dessus de" } else { "above" }, settings.rules.silo_max) },
+            &trf(lang, if near_full == 0 { "storage.no_silo_above" } else { "storage.above" }, &[("pct", &format!("{:.0}", settings.rules.silo_max))]),
             if near_full > 0 { pal().orange } else { pal().muted },
             if near_full > 0 { pal().orange } else { pal().text },
         ),
@@ -287,12 +282,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             st.page = 0;
                         }
                     };
-                    chip(ui, Filter::All, if fr { "Tout" } else { "All" });
-                    chip(ui, Filter::Cereals, if fr { "Céréales" } else { "Cereals" });
-                    chip(ui, Filter::Fodder, if fr { "Fourrages" } else { "Fodder" });
-                    chip(ui, Filter::Dairy, if fr { "Produits laitiers" } else { "Dairy" });
-                    chip(ui, Filter::Sellable, if fr { "Vendable" } else { "Sellable" });
-                    chip(ui, Filter::NotSellable, if fr { "Non vendable" } else { "Not sellable" });
+                    chip(ui, Filter::All, tr(lang, "storage.filter_all"));
+                    chip(ui, Filter::Cereals, tr(lang, "storage.filter_cereals"));
+                    chip(ui, Filter::Fodder, tr(lang, "storage.filter_fodder"));
+                    chip(ui, Filter::Dairy, tr(lang, "storage.filter_dairy"));
+                    chip(ui, Filter::Sellable, tr(lang, "storage.filter_sellable"));
+                    chip(ui, Filter::NotSellable, tr(lang, "storage.filter_not_sellable"));
                 });
                 ui.add_space(8.0);
 
@@ -307,12 +302,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 st.page = st.page.min(pages - 1);
 
                 let heads = [
-                    (Col::Name, if fr { "Produit" } else { "Product" }),
-                    (Col::Qty, if fr { "Quantité" } else { "Quantity" }),
-                    (Col::Price, if fr { "Prix" } else { "Price" }),
-                    (Col::Buyer, if fr { "Meilleur acheteur" } else { "Best buyer" }),
-                    (Col::Value, if fr { "Valeur" } else { "Value" }),
-                    (Col::Trend, if fr { "Tendance" } else { "Trend" }),
+                    (Col::Name, tr(lang, "storage.col_product")),
+                    (Col::Qty, tr(lang, "storage.col_quantity")),
+                    (Col::Price, tr(lang, "storage.col_price")),
+                    (Col::Buyer, tr(lang, "storage.col_best_buyer")),
+                    (Col::Value, tr(lang, "storage.col_value")),
+                    (Col::Trend, tr(lang, "storage.col_trend")),
                 ];
                 let widths = col_widths(ui.available_width(), &[2.2, 1.2, 1.7, 2.2, 1.2, 1.0]);
                 table_header(ui, &widths, |i, ui| {
@@ -342,7 +337,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             if r.sellable() {
                                 cell_text(ui, RichText::new(&r.buyer).size(12.0));
                             } else {
-                                ui.label(muted(if fr { "non vendable" } else { "not sellable" }));
+                                ui.label(muted(tr(lang, "storage.not_sellable")));
                             }
                         }
                         4 => {
@@ -360,7 +355,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 }
                 pin_footer(ui, 36.0);
                 ui.horizontal(|ui| {
-                    ui.label(muted(if pages > 1 { format!("{}–{} {} {}", st.page * per_page + 1, ((st.page + 1) * per_page).min(shown.len()), if fr { "sur" } else { "of" }, shown.len()) } else { format!("{} {}", shown.len(), if fr { "produits" } else { "products" }) }));
+                    ui.label(muted(if pages > 1 { trf(lang, "storage.page_range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(shown.len())), ("total", &shown.len())]) } else { trf(lang, "storage.products_count", &[("n", &shown.len())]) }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
@@ -378,8 +373,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let sel = st.selected.as_deref().and_then(|k| rows.iter().find(|r| r.key == k)).or_else(|| rows.first());
-                ui.label(RichText::new(if fr { "Silos & bunkers" } else { "Silos & bunkers" }).strong());
-                ui.label(muted(format!("{n_silos} silos · {n_bunkers} bunkers · {n_heaps} {}", if fr { "tas de fumier" } else { "manure heaps" })));
+                ui.label(RichText::new(tr(lang, "storage.silos_and_bunkers")).strong());
+                ui.label(muted(trf(lang, "storage.silo_counts", &[("silos", &n_silos), ("bunkers", &n_bunkers), ("heaps", &n_heaps)])));
                 ui.add_space(6.0);
                 if let Some(r) = sel {
                     ui.label(RichText::new(trend_title(lang, r)).size(10.0).color(pal().faint).strong());
@@ -405,9 +400,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let txt = if is_obj {
-                                    format!("{} / {} {}", fmt_int(lang, total), fmt_int(lang, cap), if fr { "balles/palettes" } else { "items" })
+                                    trf(lang, "storage.object_fill", &[("stored", &fmt_int(lang, total)), ("capacity", &fmt_int(lang, cap))])
                                 } else if total <= 0.0 {
-                                    (if fr { "vide" } else { "empty" }).to_string()
+                                    tr(lang, "storage.empty").to_string()
                                 } else if contents.len() == 1 && single_cap <= 0.0 {
                                     units.qty(lang, s(&contents[0], "fillType"), total)
                                 } else if contents.len() == 1 {
@@ -426,7 +421,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     }
                     if !pallets.is_empty() {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(if fr { "PALETTES AU SOL" } else { "PALLETS ON THE GROUND" }).size(10.0).color(pal().faint).strong());
+                        ui.label(RichText::new(tr(lang, "storage.pallets_on_ground")).size(10.0).color(pal().faint).strong());
                         let line = pallets.iter().map(|p| format!("{} {}", s(p, "title"), f(p, "count") as i64)).collect::<Vec<_>>().join(" · ");
                         ui.label(muted(line));
                     }

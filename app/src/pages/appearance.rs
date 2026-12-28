@@ -1,52 +1,38 @@
 //! Carte « Apparence » de l'écran Paramètres : thème de départ et couleurs que le joueur règle lui-même.
+use crate::i18n::{tr, trf};
 use crate::settings::{Lang, ThemeSettings};
 use crate::theme::*;
 use eframe::egui::{self, color_picker::Alpha, Color32, CornerRadius, PopupCloseBehavior, RichText, Stroke};
 
 /// Nom d'un préréglage.
-fn preset_name(fr: bool, id: &str) -> &'static str {
-    match (id, fr) {
-        ("forest", true) => "Forêt",
-        ("forest", false) => "Forest",
-        ("night", true) => "Nuit",
-        ("night", false) => "Night",
-        ("charcoal", true) => "Charbon",
-        ("charcoal", false) => "Charcoal",
-        ("light", true) => "Clair",
-        (_, _) => "Light",
-    }
+fn preset_name(lang: Lang, id: &str) -> &'static str {
+    let key = match id {
+        "forest" => "appearance.preset_forest",
+        "night" => "appearance.preset_night",
+        "charcoal" => "appearance.preset_charcoal",
+        _ => "appearance.preset_light",
+    };
+    tr(lang, key)
 }
 
 /// Libellé d'une couleur réglable.
-fn key_label(fr: bool, key: &str) -> &'static str {
-    match (key, fr) {
-        ("bg", true) => "Fond",
-        ("bg", false) => "Background",
-        ("panel", true) => "Cartes",
-        ("panel", false) => "Cards",
-        ("text", true) => "Texte",
-        ("text", false) => "Text",
-        ("muted", true) => "Texte atténué",
-        ("muted", false) => "Muted text",
-        ("accent", true) => "Accent",
-        ("accent", false) => "Accent",
-        ("green", true) => "Vert (ok)",
-        ("green", false) => "Green (ok)",
-        ("red", true) => "Rouge (critique)",
-        ("red", false) => "Red (critical)",
-        ("orange", true) => "Orange (attention)",
-        ("orange", false) => "Orange (warning)",
-        ("blue", true) => "Bleu (info)",
-        ("blue", false) => "Blue (info)",
-        ("panel2", true) => "Boutons et champs",
-        ("panel2", false) => "Buttons and fields",
-        ("hover", true) => "Survol",
-        ("hover", false) => "Hover",
-        ("border", true) => "Filets",
-        ("border", false) => "Lines",
-        ("faint", true) => "Texte discret",
-        (_, _) => "Faint text",
-    }
+fn key_label(lang: Lang, key: &str) -> &'static str {
+    let id = match key {
+        "bg" => "appearance.color_bg",
+        "panel" => "appearance.color_panel",
+        "text" => "appearance.color_text",
+        "muted" => "appearance.color_muted",
+        "accent" => "appearance.color_accent",
+        "green" => "appearance.color_green",
+        "red" => "appearance.color_red",
+        "orange" => "appearance.color_orange",
+        "blue" => "appearance.color_blue",
+        "panel2" => "appearance.color_panel2",
+        "hover" => "appearance.color_hover",
+        "border" => "appearance.color_border",
+        _ => "appearance.color_faint",
+    };
+    tr(lang, id)
 }
 
 /// Pastille de couleur : un clic ouvre le sélecteur (carré teinte / saturation, curseur, saisie hexadécimale). Renvoie vrai si la couleur change.
@@ -84,40 +70,39 @@ fn swatch(ui: &mut egui::Ui, c: &mut Color32) -> bool {
 }
 
 /// Une ligne : pastille et libellé. Renvoie la nouvelle couleur si elle a changé.
-fn color_row(ui: &mut egui::Ui, fr: bool, key: &str, current: Color32) -> Option<Color32> {
+fn color_row(ui: &mut egui::Ui, lang: Lang, key: &str, current: Color32) -> Option<Color32> {
     let mut c = current;
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.set_min_height(CTRL_H);
         changed = swatch(ui, &mut c);
-        ui.label(RichText::new(key_label(fr, key)).size(12.5));
+        ui.label(RichText::new(key_label(lang, key)).size(12.5));
     });
     changed.then_some(c)
 }
 
 /// Avertissements de lisibilité pour la palette choisie (rapports de contraste WCAG).
-fn warnings(fr: bool, p: &Palette) -> Vec<String> {
+fn warnings(lang: Lang, p: &Palette) -> Vec<String> {
     let mut out = Vec::new();
-    let mut check = |ratio: f32, min: f32, fr_text: &str, en_text: &str| {
+    let mut check = |ratio: f32, min: f32, key: &str| {
         if ratio < min {
-            out.push(format!("{} ({:.1} : 1)", if fr { fr_text } else { en_text }, ratio));
+            out.push(trf(lang, key, &[("ratio", &format!("{ratio:.1}"))]));
         }
     };
-    check(contrast(p.text, p.panel), 4.5, "Le texte se lit mal sur les cartes", "Text is hard to read on cards");
-    check(contrast(p.text, p.bg), 4.5, "Le texte se lit mal sur le fond", "Text is hard to read on the background");
-    check(contrast(p.muted, p.panel), 3.0, "Le texte atténué est presque invisible sur les cartes", "Muted text is almost invisible on cards");
-    check(contrast(p.accent, p.panel), 3.0, "L'accent est peu visible sur les cartes", "The accent is hard to see on cards");
+    check(contrast(p.text, p.panel), 4.5, "appearance.warn_text_cards");
+    check(contrast(p.text, p.bg), 4.5, "appearance.warn_text_background");
+    check(contrast(p.muted, p.panel), 3.0, "appearance.warn_muted");
+    check(contrast(p.accent, p.panel), 3.0, "appearance.warn_accent");
     out
 }
 
 /// Dessine la carte ; renvoie vrai si le thème a changé (à enregistrer et à appliquer).
 pub fn show(ui: &mut egui::Ui, lang: Lang, th: &mut ThemeSettings) -> bool {
-    let fr = lang == Lang::Fr;
     let mut changed = false;
     card().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.label(RichText::new(if fr { "Apparence" } else { "Appearance" }).strong());
-        ui.label(muted(if fr { "Choisis un thème de départ, puis change les couleurs que tu veux : elles sont enregistrées avec les réglages." } else { "Pick a starting theme, then change any colour you like: they are saved with the settings." }));
+        ui.label(RichText::new(tr(lang, "appearance.title")).strong());
+        ui.label(muted(tr(lang, "appearance.intro")));
         ui.add_space(8.0);
 
         // thème de départ : un clic repart du préréglage et efface les couleurs choisies
@@ -125,7 +110,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, th: &mut ThemeSettings) -> bool {
             ui.set_min_height(CTRL_H + 2.0);
             segmented(ui, |ui| {
                 for id in PRESETS {
-                    if segment(ui, th.preset == id, preset_name(fr, id)).clicked() && (th.preset != id || !th.custom.is_empty()) {
+                    if segment(ui, th.preset == id, preset_name(lang, id)).clicked() && (th.preset != id || !th.custom.is_empty()) {
                         th.preset = id.to_string();
                         th.custom.clear();
                         changed = true;
@@ -133,8 +118,8 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, th: &mut ThemeSettings) -> bool {
                 }
             });
             if !th.custom.is_empty() {
-                tag(ui, if fr { "Personnalisé" } else { "Customised" }, pal().accent);
-                if button_ghost_small(ui, if fr { "Réinitialiser les couleurs" } else { "Reset colours" }).clicked() {
+                tag(ui, tr(lang, "appearance.customised"), pal().accent);
+                if button_ghost_small(ui, tr(lang, "appearance.reset")).clicked() {
                     th.custom.clear();
                     changed = true;
                 }
@@ -147,7 +132,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, th: &mut ThemeSettings) -> bool {
         let mut edit: Option<(&'static str, Color32)> = None;
         split(ui, &[1.0, 1.0, 1.0], 16.0, |col, ui| {
             for key in BASE_KEYS.iter().skip(col * 3).take(3) {
-                if let Some(c) = color_row(ui, fr, key, current.get(key).unwrap_or(Color32::BLACK)) {
+                if let Some(c) = color_row(ui, lang, key, current.get(key).unwrap_or(Color32::BLACK)) {
                     edit = Some((key, c));
                 }
             }
@@ -155,12 +140,12 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, th: &mut ThemeSettings) -> bool {
 
         // couleurs déduites : repliées, pour qui veut tout régler
         ui.add_space(4.0);
-        collapsing(ui, "theme_advanced", RichText::new(if fr { "Avancé : surfaces et filets" } else { "Advanced: surfaces and lines" }).size(12.0).color(pal().muted), |ui| {
-            ui.label(muted(if fr { "Déduites du fond, des cartes et du texte ; une valeur réglée ici l'emporte." } else { "Derived from the background, cards and text; a value set here wins." }));
+        collapsing(ui, "theme_advanced", RichText::new(tr(lang, "appearance.advanced")).size(12.0).color(pal().muted), |ui| {
+            ui.label(muted(tr(lang, "appearance.advanced_hint")));
             ui.add_space(4.0);
             split(ui, &[1.0, 1.0, 1.0], 16.0, |col, ui| {
                 for key in DERIVED_KEYS.iter().skip(col * 2).take(2) {
-                    if let Some(c) = color_row(ui, fr, key, current.get(key).unwrap_or(Color32::BLACK)) {
+                    if let Some(c) = color_row(ui, lang, key, current.get(key).unwrap_or(Color32::BLACK)) {
                         edit = Some((key, c));
                     }
                 }
@@ -171,7 +156,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, th: &mut ThemeSettings) -> bool {
             changed = true;
         }
 
-        let warn = warnings(fr, &th.palette());
+        let warn = warnings(lang, &th.palette());
         if !warn.is_empty() {
             ui.add_space(8.0);
             for w in warn {

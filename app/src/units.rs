@@ -1,7 +1,7 @@
 //! Quantités et prix selon le réglage « Litres / Tonnes » (Auto = suit le mod « Litres en Tonnes » détecté par le mod Almanach).
 //! Règle du mod, lue dans ses scripts : tonnes = litres × masse par litre pour les produits solides ; les liquides restent en litres.
 use crate::data::{arr, f, s, Snapshot};
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{fmt_dec, fmt_int, trf};
 use crate::settings::{Lang, PriceMode, QtyMode, Settings};
 use std::collections::HashMap;
 
@@ -103,7 +103,7 @@ impl Units {
         match (self.price, self.mass_of(fill)) {
             (Price::PerTonne, Some(_)) => format!("{} € / t", fmt_int(lang, v)),
             (Price::Per100Kg, Some(_)) => format!("{} € / 100 kg", fmt_dec(lang, v, 1)),
-            _ => format!("{} € / 1 000 L", fmt_int(lang, v)),
+            _ => trf(lang, "units.per_1000l", &[("amount", &fmt_int(lang, v))]),
         }
     }
 }

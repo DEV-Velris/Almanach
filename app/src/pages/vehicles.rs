@@ -1,7 +1,7 @@
 //! Écran « Véhicules » : liste triable, filtres, fiche de la machine (réservoirs, moteur, état, valeur).
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{fmt_dec, fmt_int, tr, trf};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -177,75 +177,75 @@ fn f_(v: &Value, k: &str) -> f64 {
     f(v, k)
 }
 
-/// Catégories du magasin : (clé du jeu, français, anglais). Le jeu les affiche déjà traduites, mais l'export ne fournit que la clé.
-const CATEGORIES: &[(&str, &str, &str)] = &[
-    ("TRACTORSS", "Tracteurs S", "Tractors S"),
-    ("TRACTORSM", "Tracteurs M", "Tractors M"),
-    ("TRACTORSL", "Tracteurs L", "Tractors L"),
-    ("TRUCKS", "Camions", "Trucks"),
-    ("CARS", "Voitures", "Cars"),
-    ("HARVESTERS", "Moissonneuses-batteuses", "Combines"),
-    ("CUTTERS", "Coupes", "Headers"),
-    ("CUTTERTRAILERS", "Remorques de coupe", "Header trailers"),
-    ("CORNHEADERS", "Cueilleurs à maïs", "Corn headers"),
-    ("FORAGEHARVESTERS", "Ensileuses", "Forage harvesters"),
-    ("FORAGEHARVESTERCUTTERS", "Becs d'ensileuse", "Forage harvester headers"),
-    ("FORAGEHARVESTERCUTTERTRAILERS", "Remorques de becs d'ensileuse", "Forage header trailers"),
-    ("FORAGEMIXERS", "Désileuses-mélangeuses", "Mixer wagons"),
-    ("TELELOADERVEHICLES", "Chargeurs télescopiques", "Telehandlers"),
-    ("TELELOADERTOOLS", "Outils de chargeur télescopique", "Telehandler tools"),
-    ("WHEELLOADERVEHICLES", "Chargeuses sur pneus", "Wheel loaders"),
-    ("WHEELLOADERTOOLS", "Outils de chargeuse", "Wheel loader tools"),
-    ("FRONTLOADERS", "Chargeurs frontaux", "Front loaders"),
-    ("FRONTLOADERTOOLS", "Outils de chargeur frontal", "Front loader tools"),
-    ("SKIDSTEERVEHICLES", "Chargeuses compactes", "Skid steers"),
-    ("SKIDSTEERTOOLS", "Outils de chargeuse compacte", "Skid steer tools"),
-    ("FORKLIFTS", "Chariots élévateurs", "Forklifts"),
-    ("TRAILERS", "Remorques", "Trailers"),
-    ("LOADERWAGONS", "Autochargeuses", "Loader wagons"),
-    ("AUGERWAGONS", "Bennes à vis", "Auger wagons"),
-    ("ANIMALTRANSPORT", "Transport d'animaux", "Livestock trailers"),
-    ("SLURRYTANKS", "Tonnes à lisier", "Slurry tankers"),
-    ("SLURRYTOOLS", "Outils à lisier", "Slurry tools"),
-    ("MANURESPREADERS", "Épandeurs à fumier", "Manure spreaders"),
-    ("SPRAYERS", "Pulvérisateurs", "Sprayers"),
-    ("FERTILIZERSPREADERS", "Épandeurs d'engrais", "Fertiliser spreaders"),
-    ("SEEDERS", "Semoirs", "Seeders"),
-    ("PLANTERS", "Planteuses", "Planters"),
-    ("SEEDTANKS", "Trémies de semis", "Seed tanks"),
-    ("PLOWS", "Charrues", "Plows"),
-    ("CULTIVATORS", "Cultivateurs", "Cultivators"),
-    ("DISCHARROWS", "Déchaumeurs à disques", "Disc harrows"),
-    ("POWERHARROWS", "Herses rotatives", "Power harrows"),
-    ("SUBSOILERS", "Sous-soleuses", "Subsoilers"),
-    ("ROLLERS", "Rouleaux", "Rollers"),
-    ("WEEDERS", "Herses étrilles", "Weeders"),
-    ("STONEPICKERS", "Ramasse-pierres", "Stone pickers"),
-    ("MULCHERS", "Broyeurs", "Mulchers"),
-    ("MOWERS", "Faucheuses", "Mowers"),
-    ("TEDDERS", "Faneuses", "Tedders"),
-    ("WINDROWERS", "Andaineurs", "Windrowers"),
-    ("BALERSSQUARE", "Presses à balles carrées", "Square balers"),
-    ("BALERSROUND", "Presses à balles rondes", "Round balers"),
-    ("BALEWRAPPERS", "Enrubanneuses", "Bale wrappers"),
-    ("BALELOADERS", "Chargeurs de balles", "Bale loaders"),
-    ("BALINGMISC", "Équipement de pressage", "Baling equipment"),
-    ("STRAWBLOWERS", "Pailleuses", "Straw blowers"),
-    ("GRAPEHARVESTERS", "Machines à vendanger", "Grape harvesters"),
-    ("GRAPETRAILERS", "Remorques à raisin", "Grape trailers"),
-    ("GRAPETOOLS", "Outils de vigne", "Vineyard tools"),
-    ("BEETHARVESTERS", "Arracheuses de betteraves", "Beet harvesters"),
-    ("POTATOHARVESTERS", "Arracheuses de pommes de terre", "Potato harvesters"),
-    ("VEGETABLEHARVESTERS", "Récolteuses de légumes", "Vegetable harvesters"),
-    ("BARRELS", "Tonneaux", "Barrels"),
-    ("WEIGHTS", "Masses", "Weights"),
-    ("HANDTOOLSMISC", "Petit matériel", "Hand tools"),
-    ("MISC", "Divers", "Miscellaneous"),
+/// Catégories du magasin : (clé du jeu, clé de traduction). Le jeu les affiche déjà traduites, mais l'export ne fournit que la clé.
+const CATEGORIES: &[(&str, &str)] = &[
+    ("TRACTORSS", "vehicles.cat.tractorss"),
+    ("TRACTORSM", "vehicles.cat.tractorsm"),
+    ("TRACTORSL", "vehicles.cat.tractorsl"),
+    ("TRUCKS", "vehicles.cat.trucks"),
+    ("CARS", "vehicles.cat.cars"),
+    ("HARVESTERS", "vehicles.cat.harvesters"),
+    ("CUTTERS", "vehicles.cat.cutters"),
+    ("CUTTERTRAILERS", "vehicles.cat.cuttertrailers"),
+    ("CORNHEADERS", "vehicles.cat.cornheaders"),
+    ("FORAGEHARVESTERS", "vehicles.cat.forageharvesters"),
+    ("FORAGEHARVESTERCUTTERS", "vehicles.cat.forageharvestercutters"),
+    ("FORAGEHARVESTERCUTTERTRAILERS", "vehicles.cat.forageharvestercuttertrailers"),
+    ("FORAGEMIXERS", "vehicles.cat.foragemixers"),
+    ("TELELOADERVEHICLES", "vehicles.cat.teleloadervehicles"),
+    ("TELELOADERTOOLS", "vehicles.cat.teleloadertools"),
+    ("WHEELLOADERVEHICLES", "vehicles.cat.wheelloadervehicles"),
+    ("WHEELLOADERTOOLS", "vehicles.cat.wheelloadertools"),
+    ("FRONTLOADERS", "vehicles.cat.frontloaders"),
+    ("FRONTLOADERTOOLS", "vehicles.cat.frontloadertools"),
+    ("SKIDSTEERVEHICLES", "vehicles.cat.skidsteervehicles"),
+    ("SKIDSTEERTOOLS", "vehicles.cat.skidsteertools"),
+    ("FORKLIFTS", "vehicles.cat.forklifts"),
+    ("TRAILERS", "vehicles.cat.trailers"),
+    ("LOADERWAGONS", "vehicles.cat.loaderwagons"),
+    ("AUGERWAGONS", "vehicles.cat.augerwagons"),
+    ("ANIMALTRANSPORT", "vehicles.cat.animaltransport"),
+    ("SLURRYTANKS", "vehicles.cat.slurrytanks"),
+    ("SLURRYTOOLS", "vehicles.cat.slurrytools"),
+    ("MANURESPREADERS", "vehicles.cat.manurespreaders"),
+    ("SPRAYERS", "vehicles.cat.sprayers"),
+    ("FERTILIZERSPREADERS", "vehicles.cat.fertilizerspreaders"),
+    ("SEEDERS", "vehicles.cat.seeders"),
+    ("PLANTERS", "vehicles.cat.planters"),
+    ("SEEDTANKS", "vehicles.cat.seedtanks"),
+    ("PLOWS", "vehicles.cat.plows"),
+    ("CULTIVATORS", "vehicles.cat.cultivators"),
+    ("DISCHARROWS", "vehicles.cat.discharrows"),
+    ("POWERHARROWS", "vehicles.cat.powerharrows"),
+    ("SUBSOILERS", "vehicles.cat.subsoilers"),
+    ("ROLLERS", "vehicles.cat.rollers"),
+    ("WEEDERS", "vehicles.cat.weeders"),
+    ("STONEPICKERS", "vehicles.cat.stonepickers"),
+    ("MULCHERS", "vehicles.cat.mulchers"),
+    ("MOWERS", "vehicles.cat.mowers"),
+    ("TEDDERS", "vehicles.cat.tedders"),
+    ("WINDROWERS", "vehicles.cat.windrowers"),
+    ("BALERSSQUARE", "vehicles.cat.balerssquare"),
+    ("BALERSROUND", "vehicles.cat.balersround"),
+    ("BALEWRAPPERS", "vehicles.cat.balewrappers"),
+    ("BALELOADERS", "vehicles.cat.baleloaders"),
+    ("BALINGMISC", "vehicles.cat.balingmisc"),
+    ("STRAWBLOWERS", "vehicles.cat.strawblowers"),
+    ("GRAPEHARVESTERS", "vehicles.cat.grapeharvesters"),
+    ("GRAPETRAILERS", "vehicles.cat.grapetrailers"),
+    ("GRAPETOOLS", "vehicles.cat.grapetools"),
+    ("BEETHARVESTERS", "vehicles.cat.beetharvesters"),
+    ("POTATOHARVESTERS", "vehicles.cat.potatoharvesters"),
+    ("VEGETABLEHARVESTERS", "vehicles.cat.vegetableharvesters"),
+    ("BARRELS", "vehicles.cat.barrels"),
+    ("WEIGHTS", "vehicles.cat.weights"),
+    ("HANDTOOLSMISC", "vehicles.cat.handtoolsmisc"),
+    ("MISC", "vehicles.cat.misc"),
 ];
 
 pub fn category_label(lang: Lang, key: &str) -> String {
-    if let Some((_, fr, en)) = CATEGORIES.iter().find(|(k, _, _)| *k == key) {
-        return (if lang == Lang::Fr { *fr } else { *en }).to_string();
+    if let Some((_, text)) = CATEGORIES.iter().find(|(k, _)| *k == key) {
+        return tr(lang, text).to_string();
     }
     let mut c = key.to_lowercase().replace('_', " ");
     if let Some(first) = c.get(0..1) {
@@ -255,15 +255,14 @@ pub fn category_label(lang: Lang, key: &str) -> String {
 }
 
 fn state_tag(ui: &mut egui::Ui, lang: Lang, st: St) {
-    let fr = lang == Lang::Fr;
     match st {
-        St::Driven => tag(ui, if fr { "Conduit" } else { "Driven" }, pal().green),
-        St::Ai => tag(ui, if fr { "Ouvrier IA" } else { "AI worker" }, pal().blue),
-        St::Engine => tag(ui, if fr { "Moteur allumé" } else { "Engine on" }, pal().accent),
-        St::Contract => tag(ui, if fr { "Prêt contrat" } else { "Contract" }, pal().accent),
-        St::Stopped => tag(ui, if fr { "Arrêté" } else { "Stopped" }, pal().muted),
-        St::Workshop => tag(ui, if fr { "Atelier" } else { "Workshop" }, pal().blue),
-        St::Broken => tag(ui, if fr { "En panne" } else { "Broken down" }, pal().red),
+        St::Driven => tag(ui, tr(lang, "vehicles.state.driven"), pal().green),
+        St::Ai => tag(ui, tr(lang, "vehicles.state.ai"), pal().blue),
+        St::Engine => tag(ui, tr(lang, "vehicles.state.engine"), pal().accent),
+        St::Contract => tag(ui, tr(lang, "vehicles.state.contract"), pal().accent),
+        St::Stopped => tag(ui, tr(lang, "vehicles.state.stopped"), pal().muted),
+        St::Workshop => tag(ui, tr(lang, "vehicles.state.workshop"), pal().blue),
+        St::Broken => tag(ui, tr(lang, "vehicles.state.broken"), pal().red),
     }
 }
 
@@ -298,7 +297,6 @@ fn meter(ui: &mut egui::Ui, label: &str, right: String, frac: f32, color: Color3
 }
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, st: &mut VehiclesState) {
-    let fr = lang == Lang::Fr;
     let reveal = std::mem::take(&mut st.reveal);
     if reveal {
         st.filter = Filter::All;
@@ -311,8 +309,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     let upkeep: f64 = f(snap.data("placeables"), "totalDailyUpkeep");
 
     ui.horizontal(|ui| {
-        ui.label(muted(format!("{} {} · {} {} · {} {}", all.len(), if fr { "véhicules" } else { "vehicles" }, n_motor, if fr { "motorisés" } else { "motorised" }, n_service, if fr { "en service" } else { "in use" })));
-        ui.label(muted(format!("· {} {} €", if fr { "valeur de revente" } else { "resale value" }, fmt_int(lang, value_total))));
+        ui.label(muted(trf(lang, "vehicles.summary", &[("total", &all.len()), ("motorised", &n_motor), ("in_use", &n_service)])));
+        ui.label(muted(trf(lang, "vehicles.summary_value", &[("value", &fmt_int(lang, value_total))])));
     });
     let _ = upkeep;
     ui.add_space(10.0);
@@ -328,16 +326,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                             st.page = 0;
                         }
                     };
-                    chip(ui, Filter::All, if fr { "Tous" } else { "All" });
-                    chip(ui, Filter::Tractors, if fr { "Tracteurs" } else { "Tractors" });
-                    chip(ui, Filter::Tools, if fr { "Outils" } else { "Tools" });
-                    chip(ui, Filter::Ai, if fr { "Ouvrier IA" } else { "AI worker" });
-                    chip(ui, Filter::Repair, if fr { "À réparer" } else { "To repair" });
-                    chip(ui, Filter::FuelLow, if fr { "Carburant bas" } else { "Low fuel" });
-                    chip(ui, Filter::Wash, if fr { "À laver" } else { "To wash" });
-                    chip(ui, Filter::Repaint, if fr { "À repeindre" } else { "To repaint" });
+                    chip(ui, Filter::All, tr(lang, "vehicles.filter.all"));
+                    chip(ui, Filter::Tractors, tr(lang, "vehicles.filter.tractors"));
+                    chip(ui, Filter::Tools, tr(lang, "vehicles.filter.tools"));
+                    chip(ui, Filter::Ai, tr(lang, "vehicles.filter.ai"));
+                    chip(ui, Filter::Repair, tr(lang, "vehicles.filter.repair"));
+                    chip(ui, Filter::FuelLow, tr(lang, "vehicles.filter.fuel_low"));
+                    chip(ui, Filter::Wash, tr(lang, "vehicles.filter.wash"));
+                    chip(ui, Filter::Repaint, tr(lang, "vehicles.filter.repaint"));
                     ui.separator();
-                    crate::theme::checkbox(ui, &mut st.extra, if fr { "Peinture et saleté" } else { "Paint and dirt" });
+                    crate::theme::checkbox(ui, &mut st.extra, tr(lang, "vehicles.filter.extra_columns"));
                 });
                 ui.add_space(8.0);
 
@@ -357,17 +355,17 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                 st.page = st.page.min(pages - 1);
 
                 let mut cols: Vec<(Col, &str, f32)> = vec![
-                    (Col::Name, if fr { "Véhicule" } else { "Vehicle" }, 3.0),
-                    (Col::Fuel, if fr { "Carburant" } else { "Fuel" }, 1.5),
-                    (Col::Condition, if fr { "État" } else { "Condition" }, 0.9),
+                    (Col::Name, tr(lang, "vehicles.col.name"), 3.0),
+                    (Col::Fuel, tr(lang, "vehicles.col.fuel"), 1.5),
+                    (Col::Condition, tr(lang, "vehicles.condition"), 0.9),
                 ];
                 if st.extra {
-                    cols.push((Col::Paint, if fr { "Peinture" } else { "Paint" }, 1.0));
-                    cols.push((Col::Dirt, if fr { "Saleté" } else { "Dirt" }, 0.9));
+                    cols.push((Col::Paint, tr(lang, "vehicles.col.paint"), 1.0));
+                    cols.push((Col::Dirt, tr(lang, "vehicles.dirt"), 0.9));
                 }
-                cols.push((Col::Hours, if fr { "Heures" } else { "Hours" }, 1.0));
-                cols.push((Col::Value, if fr { "Valeur" } else { "Value" }, 1.3));
-                cols.push((Col::State, if fr { "Statut" } else { "Status" }, 1.5));
+                cols.push((Col::Hours, tr(lang, "vehicles.col.hours"), 1.0));
+                cols.push((Col::Value, tr(lang, "vehicles.col.value"), 1.3));
+                cols.push((Col::State, tr(lang, "vehicles.col.status"), 1.5));
                 let widths = col_widths(ui.available_width(), &cols.iter().map(|c| c.2).collect::<Vec<_>>());
                 table_header(ui, &widths, |i, ui| {
                     let (col, name, _) = cols[i];
@@ -407,7 +405,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                 }
                 pin_footer(ui, 36.0);
                 ui.horizontal(|ui| {
-                    ui.label(muted(if pages > 1 { format!("{}–{} {} {}", st.page * per_page + 1, ((st.page + 1) * per_page).min(shown.len()), if fr { "sur" } else { "of" }, shown.len()) } else { format!("{} {}", shown.len(), if fr { "véhicules" } else { "vehicles" }) }));
+                    ui.label(muted(if pages > 1 { trf(lang, "vehicles.footer.range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(shown.len())), ("total", &shown.len())]) } else { trf(lang, "vehicles.footer.count", &[("n", &shown.len())]) }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
@@ -426,7 +424,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                 ui.set_width(ui.available_width());
                 let sel = st.selected.as_deref().and_then(|id| all.iter().copied().find(|v| s(v, "id") == id)).or_else(|| all.first().copied());
                 let Some(v) = sel else {
-                    ui.label(muted(if fr { "Aucun véhicule." } else { "No vehicle." }));
+                    ui.label(muted(tr(lang, "vehicles.none")));
                     return;
                 };
                 ui.horizontal(|ui| {
@@ -434,18 +432,18 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, state(v)));
                 });
                 let attached: Vec<&str> = arr(v, "attached").iter().filter_map(|a| a.as_str()).filter_map(|id| all.iter().find(|o| s(o, "id") == id).map(|o| s(o, "name"))).collect();
-                ui.label(muted(format!("{} · {} · {} {} {}{}", s(v, "brand"), category_label(lang, s(v, "category")), if fr { "âge" } else { "age" }, f(v, "age") as i64, if fr { "mois" } else { "months" }, if attached.is_empty() { String::new() } else { format!(" · {}", attached.join(", ")) })));
+                ui.label(muted(trf(lang, "vehicles.sheet.subtitle", &[("brand", &s(v, "brand")), ("category", &category_label(lang, s(v, "category"))), ("age", &(f(v, "age") as i64)), ("attached", &if attached.is_empty() { String::new() } else { format!(" · {}", attached.join(", ")) })])));
                 ui.add_space(6.0);
 
                 let fuels = arr(v, "fuels");
                 if !fuels.is_empty() {
-                    ui.label(RichText::new(if fr { "RÉSERVOIRS" } else { "TANKS" }).size(10.0).color(pal().faint).strong());
+                    ui.label(RichText::new(tr(lang, "vehicles.section.tanks")).size(10.0).color(pal().faint).strong());
                     for fu in fuels {
                         let (label, col) = match s(fu, "type") {
-                            "DIESEL" => (if fr { "Diesel" } else { "Diesel" }, pal().green),
+                            "DIESEL" => (tr(lang, "vehicles.fuel.diesel"), pal().green),
                             "DEF" => ("AdBlue", pal().blue),
-                            "ELECTRICCHARGE" => (if fr { "Batterie" } else { "Battery" }, pal().green),
-                            "METHANE" => (if fr { "Méthane" } else { "Methane" }, pal().green),
+                            "ELECTRICCHARGE" => (tr(lang, "vehicles.fuel.battery"), pal().green),
+                            "METHANE" => (tr(lang, "vehicles.fuel.methane"), pal().green),
                             _ => continue,
                         };
                         let (lvl, cap) = (f(fu, "level"), f(fu, "capacity"));
@@ -453,40 +451,40 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                     }
                 }
                 if let Some(m) = v.get("motor").filter(|_| b(v, "motorized")) {
-                    ui.label(RichText::new(if fr { "MOTEUR" } else { "ENGINE" }).size(10.0).color(pal().faint).strong());
+                    ui.label(RichText::new(tr(lang, "vehicles.section.engine")).size(10.0).color(pal().faint).strong());
                     let avg = hist.fuel_avg.get(s(v, "id")).filter(|(_, n)| *n >= 3).map(|(sum, n)| sum / *n as f64);
-                    kv(ui, if fr { "Conso. moyenne" } else { "Avg. consumption" }, avg.map(|a| format!("{} L/h", fmt_dec(lang, a, 1))).unwrap_or_else(|| if fr { "mesure en cours".to_string() } else { "measuring".to_string() }), if avg.is_some() { pal().text } else { pal().muted });
-                    kv(ui, if fr { "Puissance · couple" } else { "Power · torque" }, format!("{} kW · {} Nm", fmt_dec(lang, f(m, "powerKw"), 0), fmt_int(lang, f(m, "torqueNm"))), pal().text);
+                    kv(ui, tr(lang, "vehicles.sheet.avg_consumption"), avg.map(|a| format!("{} L/h", fmt_dec(lang, a, 1))).unwrap_or_else(|| tr(lang, "vehicles.sheet.measuring").to_string()), if avg.is_some() { pal().text } else { pal().muted });
+                    kv(ui, tr(lang, "vehicles.sheet.power_torque"), format!("{} kW · {} Nm", fmt_dec(lang, f(m, "powerKw"), 0), fmt_int(lang, f(m, "torqueNm"))), pal().text);
                 }
-                ui.label(RichText::new(if fr { "ÉTAT" } else { "CONDITION" }).size(10.0).color(pal().faint).strong());
+                ui.label(RichText::new(tr(lang, "vehicles.section.condition")).size(10.0).color(pal().faint).strong());
                 let ads_on = ads(v).is_some();
-                meter(ui, if ads_on { if fr { "État (ADS)" } else { "Condition (ADS)" } } else if fr { "État" } else { "Condition" }, pct_text(lang, condition_known(v), 0), (condition_known(v).unwrap_or(0.0) / 100.0) as f32, if condition_low(v) { pal().orange } else { pal().green });
+                meter(ui, tr(lang, if ads_on { "vehicles.sheet.condition_ads" } else { "vehicles.condition" }), pct_text(lang, condition_known(v), 0), (condition_known(v).unwrap_or(0.0) / 100.0) as f32, if condition_low(v) { pal().orange } else { pal().green });
                 if !ads_on {
-                    meter(ui, if fr { "Dégâts" } else { "Damage" }, pct_text(lang, known(v, "damage"), 1), (f(v, "damage") / 100.0) as f32, if f(v, "damage") >= REPAIR_FROM { pal().orange } else { pal().green });
+                    meter(ui, tr(lang, "vehicles.sheet.damage"), pct_text(lang, known(v, "damage"), 1), (f(v, "damage") / 100.0) as f32, if f(v, "damage") >= REPAIR_FROM { pal().orange } else { pal().green });
                 }
-                meter(ui, if fr { "Peinture (usure visuelle)" } else { "Paint (visual wear)" }, pct_text(lang, known(v, "wear"), 0), (f(v, "wear") / 100.0) as f32, if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().muted });
-                meter(ui, if fr { "Saleté" } else { "Dirt" }, pct_text(lang, known(v, "dirt"), 0), (f(v, "dirt") / 100.0) as f32, pal().orange);
+                meter(ui, tr(lang, "vehicles.sheet.paint"), pct_text(lang, known(v, "wear"), 0), (f(v, "wear") / 100.0) as f32, if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().muted });
+                meter(ui, tr(lang, "vehicles.dirt"), pct_text(lang, known(v, "dirt"), 0), (f(v, "dirt") / 100.0) as f32, pal().orange);
                 let bds = breakdowns(v);
                 if ads_on {
-                    ui.label(RichText::new(if fr { "PANNES (ADS)" } else { "BREAKDOWNS (ADS)" }).size(10.0).color(pal().faint).strong());
+                    ui.label(RichText::new(tr(lang, "vehicles.section.breakdowns")).size(10.0).color(pal().faint).strong());
                     if bds.is_empty() {
-                        ui.label(muted(if fr { "Aucune panne connue." } else { "No known breakdown." }));
+                        ui.label(muted(tr(lang, "vehicles.sheet.no_breakdown")));
                     }
                     for (name, level) in &bds {
-                        kv(ui, name, level.map(|l| if l <= 1.0 { format!("{:.0} %", l * 100.0) } else { format!("{} {}", if fr { "stade" } else { "stage" }, l as i64) }).unwrap_or_default(), pal().orange);
+                        kv(ui, name, level.map(|l| if l <= 1.0 { format!("{:.0} %", l * 100.0) } else { trf(lang, "vehicles.sheet.stage", &[("n", &(l as i64))]) }).unwrap_or_default(), pal().orange);
                     }
                 }
 
-                ui.label(RichText::new(if fr { "VALEUR" } else { "VALUE" }).size(10.0).color(pal().faint).strong());
+                ui.label(RichText::new(tr(lang, "vehicles.section.value")).size(10.0).color(pal().faint).strong());
                 let (price, new_price) = (f(v, "price"), f(v, "newPrice"));
-                kv(ui, if fr { "Prix d'achat (options incluses)" } else { "Purchase price (options included)" }, format!("{} €", fmt_int(lang, price)), pal().text);
+                kv(ui, tr(lang, "vehicles.sheet.purchase_price"), format!("{} €", fmt_int(lang, price)), pal().text);
                 if price - new_price > 1.0 {
-                    kv(ui, if fr { "dont options choisies" } else { "of which options" }, format!("+{} €", fmt_int(lang, price - new_price)), pal().muted);
+                    kv(ui, tr(lang, "vehicles.sheet.options"), format!("+{} €", fmt_int(lang, price - new_price)), pal().muted);
                 }
-                kv(ui, if fr { "Prix catalogue de base" } else { "Base catalogue price" }, format!("{} €", fmt_int(lang, new_price)), pal().text);
-                kv(ui, if fr { "Valeur de revente" } else { "Resale value" }, format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().accent);
-                kv(ui, if fr { "Réparation" } else { "Repair" }, format!("{} €", fmt_int(lang, f(v, "repairCost"))), if f(v, "repairCost") > 0.0 { pal().orange } else { pal().text });
-                kv(ui, if fr { "Heures moteur" } else { "Engine hours" }, format!("{} h", fmt_dec(lang, f(v, "hours"), 1)), pal().muted);
+                kv(ui, tr(lang, "vehicles.sheet.base_price"), format!("{} €", fmt_int(lang, new_price)), pal().text);
+                kv(ui, tr(lang, "vehicles.sheet.resale_value"), format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().accent);
+                kv(ui, tr(lang, "vehicles.sheet.repair_cost"), format!("{} €", fmt_int(lang, f(v, "repairCost"))), if f(v, "repairCost") > 0.0 { pal().orange } else { pal().text });
+                kv(ui, tr(lang, "vehicles.sheet.engine_hours"), format!("{} h", fmt_dec(lang, f(v, "hours"), 1)), pal().muted);
             });
         }
     });

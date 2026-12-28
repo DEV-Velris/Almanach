@@ -2,7 +2,7 @@
 use crate::alerts::{is_pasture, ph_target, weed_level_name, weeds, weeds_apply, Weeds};
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{fmt_dec, fmt_int, tr, trf};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -143,29 +143,24 @@ pub fn n_target(crop: &str, soil: i64) -> Option<f64> {
 }
 
 pub fn soil_name(lang: Lang, soil: i64) -> &'static str {
-    match (soil, lang) {
-        (1, Lang::Fr) => "Sable glaiseux",
-        (2, Lang::Fr) => "Glaise sableuse",
-        (3, Lang::Fr) => "Glaise",
-        (4, Lang::Fr) => "Argile limoneuse",
-        (1, Lang::En) => "Loamy sand",
-        (2, Lang::En) => "Sandy loam",
-        (3, Lang::En) => "Loam",
-        (4, Lang::En) => "Silty clay",
+    match soil {
+        1 => tr(lang, "fields.soil.loamy_sand"),
+        2 => tr(lang, "fields.soil.sandy_loam"),
+        3 => tr(lang, "fields.soil.loam"),
+        4 => tr(lang, "fields.soil.silty_clay"),
         _ => "?",
     }
 }
 
 fn spray_name(lang: Lang, ty: &str) -> String {
-    let fr = lang == Lang::Fr;
     match ty {
-        "FERTILIZER" => if fr { "engrais" } else { "fertilizer" }.into(),
-        "LIME" => if fr { "chaux" } else { "lime" }.into(),
-        "MANURE" => if fr { "fumier" } else { "manure" }.into(),
-        "LIQUIDMANURE" | "SLURRY" => if fr { "lisier" } else { "slurry" }.into(),
-        "DIGESTATE" => if fr { "digestat" } else { "digestate" }.into(),
-        "HERBICIDE" => if fr { "herbicide" } else { "herbicide" }.into(),
-        "LIQUIDFERTILIZER" => if fr { "engrais liquide" } else { "liquid fertilizer" }.into(),
+        "FERTILIZER" => tr(lang, "fields.spray.fertilizer").into(),
+        "LIME" => tr(lang, "fields.spray.lime").into(),
+        "MANURE" => tr(lang, "fields.spray.manure").into(),
+        "LIQUIDMANURE" | "SLURRY" => tr(lang, "fields.spray.slurry").into(),
+        "DIGESTATE" => tr(lang, "fields.spray.digestate").into(),
+        "HERBICIDE" => tr(lang, "fields.spray.herbicide").into(),
+        "LIQUIDFERTILIZER" => tr(lang, "fields.spray.liquid_fertilizer").into(),
         "NONE" | "" => String::new(),
         o => o.to_lowercase(),
     }
@@ -254,18 +249,17 @@ pub fn classify(r: &Row, settings: &Settings) -> St {
 
 /// Libellé et couleur d'un état de champ (écran Champs et carte).
 pub fn state_style(lang: Lang, st: St) -> (&'static str, Color32) {
-    let fr = lang == Lang::Fr;
     match st {
-        St::Pasture => (if fr { "Pâturage" } else { "Pasture" }, pal().blue),
-        St::Ready => (if fr { "Prêt" } else { "Ready" }, pal().green),
-        St::Withered => (if fr { "Flétri" } else { "Withered" }, pal().red),
-        St::Empty => (if fr { "Vide" } else { "Empty" }, pal().muted),
-        St::Harvested => (if fr { "Récolté" } else { "Harvested" }, pal().muted),
-        St::Weeds => (if fr { "Désherber" } else { "Weed" }, pal().orange),
-        St::LowPh => (if fr { "pH bas" } else { "Low pH" }, pal().orange),
-        St::Lime => (if fr { "Chauler" } else { "Lime" }, pal().orange),
-        St::Unanalysed => (if fr { "Non analysé" } else { "Not analysed" }, pal().muted),
-        St::Growing => (if fr { "Pousse" } else { "Growing" }, pal().accent),
+        St::Pasture => (tr(lang, "fields.state.pasture"), pal().blue),
+        St::Ready => (tr(lang, "fields.state.ready"), pal().green),
+        St::Withered => (tr(lang, "fields.state.withered"), pal().red),
+        St::Empty => (tr(lang, "fields.state.empty"), pal().muted),
+        St::Harvested => (tr(lang, "fields.state.harvested"), pal().muted),
+        St::Weeds => (tr(lang, "fields.state.weeds"), pal().orange),
+        St::LowPh => (tr(lang, "fields.state.low_ph"), pal().orange),
+        St::Lime => (tr(lang, "fields.state.lime"), pal().orange),
+        St::Unanalysed => (tr(lang, "fields.state.unanalysed"), pal().muted),
+        St::Growing => (tr(lang, "fields.state.growing"), pal().accent),
     }
 }
 
@@ -354,10 +348,8 @@ fn weed_parts(w: &Weeds) -> [f64; 5] {
 fn weed_part_name(lang: Lang, i: usize) -> &'static str {
     if i < 4 {
         weed_level_name(lang, 3 + i as u8)
-    } else if lang == Lang::Fr {
-        "traitées (herbicide)"
     } else {
-        "treated (herbicide)"
+        tr(lang, "fields.weeds.treated")
     }
 }
 
@@ -405,22 +397,22 @@ enum StatFmt {
     Money,
 }
 
-/// (clé du compteur, libellé FR, libellé EN, format). Unités vérifiées sur un export réel (Le Mechet) : le rendement est en litres
+/// (clé du compteur, clé du libellé, format). Unités vérifiées sur un export réel (Le Mechet) : le rendement est en litres
 /// et `yieldWeight` en tonnes (rapport 0,00078 pour le blé, 0,0003 pour l'herbe) ; les frais sont en euros (24 analyses = 4 200 €).
-const PF_STAT_ROWS: &[(&str, &str, &str, StatFmt)] = &[
-    ("yieldWeight", "Récolte", "Harvest", StatFmt::Tonnes),
-    ("usedSeeds", "Semences", "Seeds", StatFmt::Liters),
-    ("usedMineralFertilizer", "Engrais minéral", "Mineral fertilizer", StatFmt::Qty("FERTILIZER")),
-    ("usedLiquidFertilizer", "Engrais liquide", "Liquid fertilizer", StatFmt::Liters),
-    ("usedManure", "Fumier", "Manure", StatFmt::Qty("MANURE")),
-    ("usedLiquidManure", "Lisier", "Slurry", StatFmt::Liters),
-    ("usedLime", "Chaux", "Lime", StatFmt::Qty("LIME")),
-    ("usedHerbicide", "Herbicide", "Herbicide", StatFmt::Liters),
-    ("usedFuel", "Carburant", "Fuel", StatFmt::Liters),
-    ("vehicleCosts", "Frais des véhicules", "Vehicle costs", StatFmt::Money),
-    ("helperCosts", "Frais des ouvriers", "Helper costs", StatFmt::Money),
-    ("subsidies", "Subventions", "Subsidies", StatFmt::Money),
-    ("soilSampleCosts", "Analyses de sol", "Soil samples", StatFmt::Money),
+const PF_STAT_ROWS: &[(&str, &str, StatFmt)] = &[
+    ("yieldWeight", "fields.stats.yield_weight", StatFmt::Tonnes),
+    ("usedSeeds", "fields.stats.used_seeds", StatFmt::Liters),
+    ("usedMineralFertilizer", "fields.stats.used_mineral_fertilizer", StatFmt::Qty("FERTILIZER")),
+    ("usedLiquidFertilizer", "fields.stats.used_liquid_fertilizer", StatFmt::Liters),
+    ("usedManure", "fields.stats.used_manure", StatFmt::Qty("MANURE")),
+    ("usedLiquidManure", "fields.stats.used_liquid_manure", StatFmt::Liters),
+    ("usedLime", "fields.stats.used_lime", StatFmt::Qty("LIME")),
+    ("usedHerbicide", "fields.stats.used_herbicide", StatFmt::Liters),
+    ("usedFuel", "fields.stats.used_fuel", StatFmt::Liters),
+    ("vehicleCosts", "fields.stats.vehicle_costs", StatFmt::Money),
+    ("helperCosts", "fields.stats.helper_costs", StatFmt::Money),
+    ("subsidies", "fields.stats.subsidies", StatFmt::Money),
+    ("soilSampleCosts", "fields.stats.soil_sample_costs", StatFmt::Money),
 ];
 
 /// Lignes toujours affichées, même à zéro ; les autres disparaissent quand les deux compteurs sont à zéro.
@@ -456,7 +448,6 @@ fn stat_cells(ui: &mut egui::Ui, w: [f32; 3], size: f32, label: (&str, Color32),
 
 /// Carte « Statistiques Precision Farming » de la fiche du champ : les compteurs que PF tient pour la parcelle (mod >= 1.3.5.0).
 fn pf_stats_card(ui: &mut egui::Ui, lang: Lang, units: &crate::units::Units, stats: &Value) {
-    let fr = lang == Lang::Fr;
     let period = stats.get("period").unwrap_or(&Value::Null);
     let total = stats.get("total").unwrap_or(&Value::Null);
     if !period.is_object() && !total.is_object() {
@@ -466,19 +457,15 @@ fn pf_stats_card(ui: &mut egui::Ui, lang: Lang, units: &crate::units::Units, sta
     ui.separator();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(if fr { "Statistiques Precision Farming" } else { "Precision Farming statistics" }).strong());
-        help(ui, if fr {
-            "Les compteurs que Precision Farming tient pour cette parcelle : la période en cours et le total depuis le début de la partie. Quantités en litres (ou en tonnes si vous avez choisi les tonnes), frais en euros."
-        } else {
-            "The counters Precision Farming keeps for this parcel: the current period and the total since the start of the game. Quantities in litres (or tonnes if you chose tonnes), costs in euros."
-        });
+        ui.label(RichText::new(tr(lang, "fields.stats.title")).strong());
+        help(ui, tr(lang, "fields.stats.help"));
     });
     ui.add_space(2.0);
     let full = ui.available_width();
     let w = [full * 0.38, full * 0.31, full * 0.31];
     let (faint, muted_c, text_c) = (pal().faint, pal().muted, pal().text);
-    stat_cells(ui, w, 11.0, ("", muted_c), (if fr { "Période en cours" } else { "Current period" }.to_string(), muted_c), (if fr { "Depuis le début" } else { "Since the start" }.to_string(), muted_c));
-    for (key, lfr, len, fmt) in PF_STAT_ROWS {
+    stat_cells(ui, w, 11.0, ("", muted_c), (tr(lang, "fields.stats.current").to_string(), muted_c), (tr(lang, "fields.stats.since_start").to_string(), muted_c));
+    for (key, label, fmt) in PF_STAT_ROWS {
         let (p, t) = (f(period, key), f(total, key));
         if p.abs() < 0.005 && t.abs() < 0.005 && !PF_STAT_ALWAYS.contains(key) {
             continue;
@@ -493,12 +480,11 @@ fn pf_stats_card(ui: &mut egui::Ui, lang: Lang, units: &crate::units::Units, sta
         let col = |txt: &str| if txt.starts_with('—') { faint } else { text_c };
         let pt = stat_text(lang, units, *fmt, p);
         let (cp, cb) = (col(&pt), col(&b));
-        stat_cells(ui, w, 12.0, (if fr { *lfr } else { *len }, muted_c), (pt, cp), (b, cb));
+        stat_cells(ui, w, 12.0, (tr(lang, label), muted_c), (pt, cp), (b, cb));
     }
 }
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut FieldsState) -> FieldsAction {
-    let fr = lang == Lang::Fr;
     let mut act = FieldsAction::default();
     let rows = build_rows(snap, &hist.ignored, settings);
     let units = crate::units::Units::new(snap, settings);
@@ -522,21 +508,21 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let lime_avg = if total > 0 { soiled().map(|r| r.lime).sum::<f64>() / soiled().count().max(1) as f64 } else { 0.0 };
 
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, if fr { "Cultures en cours" } else { "Crops growing" }, &format!("{growing} / {total}"), &format!("{empty} {} · {pastures} {}", if fr { "vides" } else { "empty" }, if fr { "pâturage(s)" } else { "pasture(s)" }), pal().muted, pal().text),
-        1 => kpi(ui, if fr { "Prêts à récolter" } else { "Ready to harvest" }, &ready.to_string(), &format!("{pastures} {}", if fr { "pâturage(s) mis de côté" } else { "pasture(s) set aside" }), pal().muted, if ready > 0 { pal().green } else { pal().text }),
+        0 => kpi(ui, tr(lang, "fields.kpi.growing"), &format!("{growing} / {total}"), &trf(lang, "fields.kpi.growing_detail", &[("empty", &empty), ("pastures", &pastures)]), pal().muted, pal().text),
+        1 => kpi(ui, tr(lang, "fields.kpi.ready"), &ready.to_string(), &trf(lang, "fields.kpi.ready_detail", &[("n", &pastures)]), pal().muted, if ready > 0 { pal().green } else { pal().text }),
         2 => {
             if pf_mode {
-                kpi(ui, if fr { "pH bas (selon le sol)" } else { "Low pH (by soil)" }, &format!("{low_ph} {}", if fr { "champs" } else { "fields" }), &format!("{} {analysed} {}", if fr { "sur" } else { "of" }, if fr { "champs analysés" } else { "analysed fields" }), pal().orange, if low_ph > 0 { pal().orange } else { pal().text })
+                kpi(ui, tr(lang, "fields.kpi.low_ph"), &trf(lang, "fields.n_fields", &[("n", &low_ph)]), &trf(lang, "fields.kpi.low_ph_detail", &[("n", &analysed)]), pal().orange, if low_ph > 0 { pal().orange } else { pal().text })
             } else {
-                kpi(ui, if fr { "Chaux à prévoir" } else { "Lime needed" }, &format!("{need_lime} {}", if fr { "champs" } else { "fields" }), &format!("{} {} / {}", if fr { "niveau moyen" } else { "average level" }, fmt_dec(lang, lime_avg, 1), lime_max as i64), pal().orange, if need_lime > 0 { pal().orange } else { pal().text })
+                kpi(ui, tr(lang, "fields.kpi.lime"), &trf(lang, "fields.n_fields", &[("n", &need_lime)]), &trf(lang, "fields.kpi.lime_detail", &[("avg", &fmt_dec(lang, lime_avg, 1)), ("max", &(lime_max as i64))]), pal().orange, if need_lime > 0 { pal().orange } else { pal().text })
             }
         }
         _ => {
             if pf_mode {
                 let unanalysed = rows.iter().filter(|r| !r.pasture && r.pf.as_ref().map(|p| !p.analysed()).unwrap_or(false)).count();
-                kpi(ui, if fr { "Champs analysés" } else { "Analysed fields" }, &format!("{analysed} / {}", rows.iter().filter(|r| !r.plantation).count()), &if unanalysed > 0 { format!("{unanalysed} {}", if fr { "sans échantillon : valeurs masquées" } else { "without sample: values hidden" }) } else { if fr { "tous analysés" } else { "all analysed" }.to_string() }, pal().orange, pal().text)
+                kpi(ui, tr(lang, "fields.kpi.analysed"), &format!("{analysed} / {}", rows.iter().filter(|r| !r.plantation).count()), &if unanalysed > 0 { trf(lang, "fields.kpi.unanalysed", &[("n", &unanalysed)]) } else { tr(lang, "fields.kpi.all_analysed").to_string() }, pal().orange, pal().text)
             } else {
-                kpi(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, &format!("{weeds_n} {}", if fr { "champs" } else { "fields" }), &format!("{} {:.0} %", if fr { "au-dessus de" } else { "above" }, rules.weeds_pct), pal().orange, if weeds_n > 0 { pal().orange } else { pal().text })
+                kpi(ui, tr(lang, "fields.weeds.title"), &trf(lang, "fields.n_fields", &[("n", &weeds_n)]), &trf(lang, "fields.kpi.weeds_detail", &[("pct", &format!("{:.0}", rules.weeds_pct))]), pal().orange, if weeds_n > 0 { pal().orange } else { pal().text })
             }
         }
     });
@@ -554,18 +540,18 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             st.page = 0;
                         }
                     };
-                    chip(ui, Filter::All, format!("{} {}", if fr { "Tous" } else { "All" }, total));
-                    chip(ui, Filter::Growing, format!("{} {}", if fr { "En culture" } else { "Growing" }, growing));
-                    chip(ui, Filter::Empty, format!("{} {}", if fr { "Vides" } else { "Empty" }, empty));
-                    chip(ui, Filter::Ready, format!("{} {}", if fr { "Prêts" } else { "Ready" }, ready));
-                    chip(ui, Filter::Pasture, format!("{} {}", if fr { "Pâturages" } else { "Pastures" }, pastures));
+                    chip(ui, Filter::All, trf(lang, "fields.filter.all", &[("n", &total)]));
+                    chip(ui, Filter::Growing, trf(lang, "fields.filter.growing", &[("n", &growing)]));
+                    chip(ui, Filter::Empty, trf(lang, "fields.filter.empty", &[("n", &empty)]));
+                    chip(ui, Filter::Ready, trf(lang, "fields.filter.ready", &[("n", &ready)]));
+                    chip(ui, Filter::Pasture, trf(lang, "fields.filter.pasture", &[("n", &pastures)]));
                     if pf_mode {
-                        chip(ui, Filter::LowPh, format!("{} {}", if fr { "pH bas" } else { "Low pH" }, low_ph));
-                        chip(ui, Filter::Unanalysed, format!("{} {}", if fr { "Non analysés" } else { "Not analysed" }, rows.iter().filter(|r| matches(r, Filter::Unanalysed, rules)).count()));
+                        chip(ui, Filter::LowPh, trf(lang, "fields.filter.low_ph", &[("n", &low_ph)]));
+                        chip(ui, Filter::Unanalysed, trf(lang, "fields.filter.unanalysed", &[("n", &rows.iter().filter(|r| matches(r, Filter::Unanalysed, rules)).count())]));
                     } else {
-                        chip(ui, Filter::NeedLime, format!("{} {}", if fr { "À chauler" } else { "Lime" }, need_lime));
+                        chip(ui, Filter::NeedLime, trf(lang, "fields.filter.lime", &[("n", &need_lime)]));
                     }
-                    chip(ui, Filter::Weeds, format!("{} {}", if fr { "À désherber" } else { "To weed" }, weeds_n));
+                    chip(ui, Filter::Weeds, trf(lang, "fields.filter.weeds", &[("n", &weeds_n)]));
                 });
                 ui.add_space(8.0);
 
@@ -581,9 +567,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 st.page = st.page.min(pages - 1);
 
                 let heads: Vec<(Col, &str)> = if pf_mode {
-                    vec![(Col::Id, if fr { "Champ" } else { "Field" }), (Col::Area, if fr { "Surface" } else { "Area" }), (Col::Crop, if fr { "Culture" } else { "Crop" }), (Col::Growth, if fr { "Croissance" } else { "Growth" }), (Col::Nitrogen, if fr { "Azote" } else { "Nitrogen" }), (Col::Ph, "pH"), (Col::Soil, if fr { "Sol" } else { "Soil" }), (Col::Weed, if fr { "Herbes" } else { "Weeds" }), (Col::State, if fr { "État" } else { "State" })]
+                    vec![(Col::Id, tr(lang, "fields.col.field")), (Col::Area, tr(lang, "fields.col.area")), (Col::Crop, tr(lang, "fields.col.crop")), (Col::Growth, tr(lang, "fields.col.growth")), (Col::Nitrogen, tr(lang, "fields.col.nitrogen")), (Col::Ph, "pH"), (Col::Soil, tr(lang, "fields.col.soil")), (Col::Weed, tr(lang, "fields.col.weed")), (Col::State, tr(lang, "fields.col.state"))]
                 } else {
-                    vec![(Col::Id, if fr { "Champ" } else { "Field" }), (Col::Area, if fr { "Surface" } else { "Area" }), (Col::Crop, if fr { "Culture" } else { "Crop" }), (Col::Growth, if fr { "Croissance" } else { "Growth" }), (Col::Lime, if fr { "Chaux" } else { "Lime" }), (Col::Spray, if fr { "Engrais" } else { "Fertilizer" }), (Col::Weed, if fr { "Herbes" } else { "Weeds" }), (Col::State, if fr { "État" } else { "State" })]
+                    vec![(Col::Id, tr(lang, "fields.col.field")), (Col::Area, tr(lang, "fields.col.area")), (Col::Crop, tr(lang, "fields.col.crop")), (Col::Growth, tr(lang, "fields.col.growth")), (Col::Lime, tr(lang, "fields.col.lime")), (Col::Spray, tr(lang, "fields.col.spray")), (Col::Weed, tr(lang, "fields.col.weed")), (Col::State, tr(lang, "fields.col.state"))]
                 };
                 let kinds: Vec<Col> = heads.iter().map(|(c, _)| *c).collect();
                 let ratios: Vec<f32> = kinds
@@ -623,12 +609,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         }
                         Col::Id => cell_text(ui, RichText::new(r.id).size(12.5).strong()),
                         Col::Area => cell_text(ui, RichText::new(format!("{} ha", fmt_dec(lang, r.area, 2))).size(12.0)),
-                        Col::Crop => cell_text(ui, RichText::new(if r.empty { if fr { "— (vide)" } else { "— (empty)" } } else { r.crop }).size(12.0).color(if r.empty { pal().muted } else { pal().text })),
+                        Col::Crop => cell_text(ui, RichText::new(if r.empty { tr(lang, "fields.cell.empty") } else { r.crop }).size(12.0).color(if r.empty { pal().muted } else { pal().text })),
                         Col::Growth => {
                             if r.empty {
                                 ui.label(muted("—"));
                             } else if r.cut {
-                                ui.label(muted(if fr { "récolté" } else { "harvested" }));
+                                ui.label(muted(tr(lang, "fields.cell.harvested")));
                             } else {
                                 bar(ui, (r.gs / r.gmax).min(1.0) as f32, if r.ready { pal().green } else if r.pasture { pal().blue } else { pal().accent }, 54.0);
                                 ui.label(muted(format!("{}/{}", r.gs as i64, r.gmax as i64)));
@@ -677,7 +663,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 }
                 pin_footer(ui, if pf_mode { 70.0 } else { 36.0 });
                 ui.horizontal(|ui| {
-                    ui.label(muted(if pages > 1 { format!("{}–{} {} {}", st.page * per_page + 1, ((st.page + 1) * per_page).min(shown.len()), if fr { "sur" } else { "of" }, shown.len()) } else { format!("{} {}", shown.len(), if fr { "champs" } else { "fields" }) }));
+                    ui.label(muted(if pages > 1 { trf(lang, "fields.pager.range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(shown.len())), ("total", &shown.len())]) } else { trf(lang, "fields.n_fields", &[("n", &shown.len())]) }));
                     if pages > 1 {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if icon_button(ui, crate::icons::CHEV_RIGHT, st.page + 1 < pages).clicked() {
@@ -692,7 +678,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 });
                 if pf_mode {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(if fr { "Valeurs masquées (?) tant que le champ n'a pas d'échantillon de sol, comme dans le jeu. Cible d'azote lue dans PrecisionFarming.xml selon la culture et le sol (pas de cible pour l'herbe ni le soja)." } else { "Values hidden (?) until the field has a soil sample, as in the game. Nitrogen target read from PrecisionFarming.xml by crop and soil (no target for grass or soybean)." }).size(11.0).color(pal().faint));
+                    ui.label(RichText::new(tr(lang, "fields.table.pf_note")).size(11.0).color(pal().faint));
                 }
             });
         } else {
@@ -701,66 +687,67 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.set_width(ui.available_width());
                 let sel = st.selected.as_deref().and_then(|id| rows.iter().find(|r| r.id == id));
                 let Some(r) = sel else {
-                    ui.label(muted(if fr { "Clique sur un champ pour voir le détail." } else { "Click a field to see details." }));
+                    ui.label(muted(tr(lang, "fields.card.hint")));
                     return;
                 };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} {}{}", if r.plantation { "Plantation" } else if fr { "Champ" } else { "Field" }, r.id, if r.empty { String::new() } else { format!(" · {}", r.crop) })).strong());
+                    let title = if r.plantation { "fields.card.title_plantation" } else { "fields.card.title_field" };
+                    ui.label(RichText::new(format!("{}{}", trf(lang, title, &[("id", &r.id)]), if r.empty { String::new() } else { format!(" · {}", r.crop) })).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, r.state));
                 });
                 ui.add_space(6.0);
                 if r.cut && !r.empty {
-                    kv(ui, if fr { "Croissance" } else { "Growth" }, if fr { "récolté (chaumes)" } else { "harvested (stubble)" }, pal().muted);
+                    kv(ui, tr(lang, "fields.card.growth"), tr(lang, "fields.card.stubble"), pal().muted);
                 } else if !r.empty {
                     ui.horizontal(|ui| {
-                        ui.label(muted(if fr { "Croissance" } else { "Growth" }));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} {} / {}", if fr { "stade" } else { "stage" }, r.gs as i64, r.gmax as i64)).size(12.0).strong()));
+                        ui.label(muted(tr(lang, "fields.card.growth")));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(trf(lang, "fields.card.stage", &[("stage", &(r.gs as i64)), ("max", &(r.gmax as i64))])).size(12.0).strong()));
                     });
                     bar(ui, (r.gs / r.gmax).min(1.0) as f32, if r.ready { pal().green } else { pal().accent }, ui.available_width());
                     ui.add_space(4.0);
                 }
                 if r.plantation {
-                    kv(ui, if fr { "Surface (parcelle)" } else { "Area (parcel)" }, format!("{} ha", fmt_dec(lang, r.area, 2)), pal().text);
+                    kv(ui, tr(lang, "fields.card.parcel_area"), format!("{} ha", fmt_dec(lang, r.area, 2)), pal().text);
                     ui.add_space(6.0);
-                    ui.label(muted(if fr { "Plantation : culture et stade seulement, pas de données de sol." } else { "Plantation: crop and stage only, no soil data." }));
+                    ui.label(muted(tr(lang, "fields.card.plantation_note")));
                     return;
                 }
-                kv(ui, if fr { "Surface" } else { "Area" }, format!("{} ha ({} {} ha)", fmt_dec(lang, r.area, 2), if fr { "champ" } else { "field" }, fmt_dec(lang, f(r.v, "fieldAreaHa"), 2)), pal().text);
+                kv(ui, tr(lang, "fields.card.area"), trf(lang, "fields.card.area_value", &[("area", &fmt_dec(lang, r.area, 2)), ("field", &fmt_dec(lang, f(r.v, "fieldAreaHa"), 2))]), pal().text);
                 let soil = r.v.get("soil").unwrap_or(&Value::Null);
                 if let Some(p) = &r.pf {
                     if p.analysed() {
                         let target = n_target(r.crop_key, p.soil);
-                        kv(ui, if fr { "Azote" } else { "Nitrogen" }, match target { Some(t) => format!("{:.0} / {:.0} kg/ha", p.nitrogen, t), None => format!("{:.0} kg/ha", p.nitrogen) }, n_color(p.nitrogen, target));
-                        kv(ui, "pH", match p.ph_target { Some(t) => format!("{} / {} {}", fmt_dec(lang, p.ph, 2), fmt_dec(lang, t, 2), if fr { "visé" } else { "target" }), None => fmt_dec(lang, p.ph, 2) }, if rules.ph_low(p.ph, p.ph_target) { pal().orange } else { pal().text });
-                        kv(ui, if fr { "Type de sol" } else { "Soil type" }, soil_name(lang, p.soil), pal().text);
+                        kv(ui, tr(lang, "fields.card.nitrogen"), match target { Some(t) => format!("{:.0} / {:.0} kg/ha", p.nitrogen, t), None => format!("{:.0} kg/ha", p.nitrogen) }, n_color(p.nitrogen, target));
+                        kv(ui, "pH", match p.ph_target { Some(t) => trf(lang, "fields.card.ph_value", &[("value", &fmt_dec(lang, p.ph, 2)), ("target", &fmt_dec(lang, t, 2))]), None => fmt_dec(lang, p.ph, 2) }, if rules.ph_low(p.ph, p.ph_target) { pal().orange } else { pal().text });
+                        kv(ui, tr(lang, "fields.card.soil_type"), soil_name(lang, p.soil), pal().text);
                     } else {
-                        kv(ui, if fr { "Azote · pH · sol" } else { "Nitrogen · pH · soil" }, if fr { "non analysé" } else { "not analysed" }, pal().muted);
+                        kv(ui, tr(lang, "fields.card.nitrogen_ph_soil"), tr(lang, "fields.card.not_analysed"), pal().muted);
                     }
-                    kv(ui, if fr { "Échantillons de sol" } else { "Soil samples" }, format!("{:.0} % {}", p.sampled * 100.0, if fr { "de la parcelle" } else { "of the parcel" }), if p.analysed() { pal().green } else { pal().orange });
+                    kv(ui, tr(lang, "fields.card.soil_samples"), trf(lang, "fields.card.sampled", &[("pct", &format!("{:.0}", p.sampled * 100.0))]), if p.analysed() { pal().green } else { pal().orange });
                     // rendement de la dernière récolte et taux de semis (mod >= 0.8) : lus sans analyse du sol
                     let pfv = r.v.get("pf").unwrap_or(&Value::Null);
                     match pfv.get("yield").and_then(Value::as_f64) {
-                        Some(y) => kv(ui, if fr { "Rendement (dernière récolte)" } else { "Yield (last harvest)" }, format!("{} % {}", fmt_dec(lang, y, 1), if fr { "de l'attendu" } else { "of expected" }), if y >= 100.0 { pal().green } else if y < 85.0 { pal().orange } else { pal().text }),
-                        None => kv(ui, if fr { "Rendement (dernière récolte)" } else { "Yield (last harvest)" }, if fr { "aucune récolte enregistrée" } else { "no harvest recorded" }, pal().muted),
+                        Some(y) => kv(ui, tr(lang, "fields.card.yield"), trf(lang, "fields.card.yield_value", &[("pct", &fmt_dec(lang, y, 1))]), if y >= 100.0 { pal().green } else if y < 85.0 { pal().orange } else { pal().text }),
+                        None => kv(ui, tr(lang, "fields.card.yield"), tr(lang, "fields.card.no_harvest"), pal().muted),
                     }
                     match pfv.get("seedRate").and_then(Value::as_f64) {
-                        Some(r) => kv(ui, if fr { "Taux de semis" } else { "Seeding rate" }, super::map_layers::seed_name(lang, r as u8), pal().text),
-                        None => kv(ui, if fr { "Taux de semis" } else { "Seeding rate" }, if fr { "aucun semis enregistré" } else { "no sowing recorded" }, pal().muted),
+                        Some(r) => kv(ui, tr(lang, "fields.card.seed_rate"), super::map_layers::seed_name(lang, r as u8), pal().text),
+                        None => kv(ui, tr(lang, "fields.card.seed_rate"), tr(lang, "fields.card.no_sowing"), pal().muted),
                     }
                 } else {
-                    kv(ui, if fr { "Chaux" } else { "Lime" }, format!("{} / {}", fmt_dec(lang, r.lime, 1), lime_max as i64), if r.lime < LIME_LOW { pal().orange } else { pal().text });
+                    kv(ui, tr(lang, "fields.card.lime"), format!("{} / {}", fmt_dec(lang, r.lime, 1), lime_max as i64), if r.lime < LIME_LOW { pal().orange } else { pal().text });
                     let sp = spray_name(lang, s(r.v, "sprayTypeName"));
-                    kv(ui, if fr { "Engrais" } else { "Fertilizer" }, format!("{} / {}{}", fmt_dec(lang, r.spray, 1), spray_max as i64, if sp.is_empty() { String::new() } else { format!(" · {sp}") }), pal().text);
+                    kv(ui, tr(lang, "fields.card.fertilizer"), format!("{} / {}{}", fmt_dec(lang, r.spray, 1), spray_max as i64, if sp.is_empty() { String::new() } else { format!(" · {sp}") }), pal().text);
                 }
-                kv(ui, if fr { "Labour" } else { "Plowing" }, if f(soil, "plow") >= 0.5 { if fr { "fait" } else { "done" } } else if fr { "à faire" } else { "to do" }, pal().text);
-                kv(ui, if fr { "Chaumes broyés" } else { "Stubble shredded" }, format!("{:.0} %", f(soil, "mulch") * 100.0), pal().text);
-                kv(ui, if fr { "Rouleau" } else { "Roller" }, format!("{:.0} %", f(soil, "roller") * 100.0), pal().text);
+                kv(ui, tr(lang, "fields.card.plowing"), if f(soil, "plow") >= 0.5 { tr(lang, "fields.card.done") } else { tr(lang, "fields.card.to_do") }, pal().text);
+                kv(ui, tr(lang, "fields.card.mulched"), format!("{:.0} %", f(soil, "mulch") * 100.0), pal().text);
+                kv(ui, tr(lang, "fields.card.roller"), format!("{:.0} %", f(soil, "roller") * 100.0), pal().text);
                 if r.weeds_na {
-                    kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, if fr { "sans objet (culture sans herbes)" } else { "n/a (crop plants no weeds)" }, pal().muted);
+                    kv(ui, tr(lang, "fields.weeds.title"), tr(lang, "fields.card.weeds_na"), pal().muted);
                 } else if r.wd.active >= 0.05 {
-                    kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant)), if rules.weeds_warn(r.v, &r.wd) { pal().orange } else { pal().text });
+                    kv(ui, tr(lang, "fields.weeds.title"), format!("{:.0} % · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant)), if rules.weeds_warn(r.v, &r.wd) { pal().orange } else { pal().text });
                 } else if r.wd.treated < 0.05 {
-                    kv(ui, if fr { "Mauvaises herbes" } else { "Weeds" }, if fr { "aucune" } else { "none" }, pal().green);
+                    kv(ui, tr(lang, "fields.weeds.title"), tr(lang, "fields.card.weeds_none"), pal().green);
                 }
                 if !r.weeds_na && r.wd.active + r.wd.treated >= 0.01 {
                     ui.add_space(2.0);
@@ -772,19 +759,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         }
                     }
                 }
-                kv(ui, if fr { "Pierres (niveau moyen)" } else { "Stones (average level)" }, format!("{} / 3", fmt_dec(lang, f(soil, "stone"), 1)), pal().text);
-                kv(ui, if fr { "Points de mesure" } else { "Sample points" }, fmt_int(lang, f(r.v, "samples")), pal().muted);
+                kv(ui, tr(lang, "fields.card.stones"), format!("{} / 3", fmt_dec(lang, f(soil, "stone"), 1)), pal().text);
+                kv(ui, tr(lang, "fields.card.sample_points"), fmt_int(lang, f(r.v, "samples")), pal().muted);
                 if let Some(stats) = r.v.get("pfStats") {
                     pf_stats_card(ui, lang, &units, stats);
                 }
                 ui.add_space(10.0);
                 if r.forced {
-                    if button(ui, if fr { "Ne plus traiter comme pâturage" } else { "Stop treating as pasture" }).clicked() {
+                    if button(ui, tr(lang, "fields.card.unset_pasture")).clicked() {
                         act.set_pasture = Some((r.id.to_string(), false));
                     }
                 } else if r.pasture {
-                    ui.label(muted(if fr { "Pâturage détecté : proche d'un bâtiment d'animaux." } else { "Pasture detected: close to an animal building." }));
-                } else if button(ui, if fr { "Traiter comme pâturage" } else { "Treat as pasture" }).clicked() {
+                    ui.label(muted(tr(lang, "fields.card.pasture_detected")));
+                } else if button(ui, tr(lang, "fields.card.set_pasture")).clicked() {
                     act.set_pasture = Some((r.id.to_string(), true));
                 }
             });

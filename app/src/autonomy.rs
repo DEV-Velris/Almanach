@@ -8,6 +8,7 @@
 //!
 //! Les durées sont en jours de jeu.
 use crate::data::*;
+use crate::i18n::{tr, trf};
 use crate::settings::Lang;
 use serde_json::Value;
 
@@ -81,24 +82,23 @@ pub fn input_estimate(points: Option<&Vec<(f64, f64)>>, site: &Value, fill: &str
 
 /// « ≈ 12 j », « ≈ 5 h », « au moins ≈ 3 j (plein régime) », « stable »…
 pub fn describe(lang: Lang, e: Estimate) -> String {
-    let fr = lang == Lang::Fr;
     let span = |days: f64| -> String {
         if days < 0.05 {
-            if fr { "vide".to_string() } else { "empty".to_string() }
+            tr(lang, "autonomy.empty").to_string()
         } else if days < 1.0 {
             format!("≈ {} h", (days * 24.0).round().max(1.0) as i64)
         } else if days >= 100.0 {
-            format!("> 100 {}", if fr { "j" } else { "d" })
+            tr(lang, "autonomy.over_100_days").to_string()
         } else {
-            format!("≈ {} {}", days.round() as i64, if fr { "j" } else { "d" })
+            trf(lang, "autonomy.about_days", &[("n", &(days.round() as i64))])
         }
     };
     match e {
         // déjà vide : « vide » tout court (« tient vide » n'a pas de sens, ni « tient au moins vide »)
         Estimate::Observed(d) | Estimate::AtLeast(d) if d < 0.05 => span(d),
-        Estimate::Observed(d) => format!("{} {}", if fr { "tient" } else { "lasts" }, span(d)),
-        Estimate::AtLeast(d) => format!("{} {} ({})", if fr { "tient au moins" } else { "lasts at least" }, span(d), if fr { "plein régime" } else { "full speed" }),
-        Estimate::Steady => if fr { "consommation nulle observée".to_string() } else { "no consumption observed".to_string() },
+        Estimate::Observed(d) => trf(lang, "autonomy.lasts", &[("span", &span(d))]),
+        Estimate::AtLeast(d) => trf(lang, "autonomy.lasts_at_least", &[("span", &span(d))]),
+        Estimate::Steady => tr(lang, "autonomy.steady").to_string(),
     }
 }
 
@@ -190,19 +190,18 @@ pub fn describe_fill(lang: Lang, free: f64, per_day: f64) -> Option<String> {
     if per_day <= 0.0 {
         return None;
     }
-    let fr = lang == Lang::Fr;
     if free <= 0.0 {
-        return Some(if fr { "plein".to_string() } else { "full".to_string() });
+        return Some(tr(lang, "autonomy.full").to_string());
     }
     let days = free / per_day;
     let span = if days < 1.0 {
         format!("≈ {} h", (days * 24.0).round().max(1.0) as i64)
     } else if days >= 100.0 {
-        format!("> 100 {}", if fr { "j" } else { "d" })
+        tr(lang, "autonomy.over_100_days").to_string()
     } else {
-        format!("≈ {} {}", days.round() as i64, if fr { "j" } else { "d" })
+        trf(lang, "autonomy.about_days", &[("n", &(days.round() as i64))])
     };
-    Some(format!("{} {} {}", if fr { "plein dans" } else { "full in" }, span, if fr { "au plus tôt" } else { "at the earliest" }))
+    Some(trf(lang, "autonomy.full_in", &[("span", &span)]))
 }
 
 /// Durée en jours quand elle est connue (pour colorer : moins de 3 jours = orange).

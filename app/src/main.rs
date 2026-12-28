@@ -27,7 +27,7 @@ mod window;
 
 use data::{Shared, Snapshot};
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke};
-use i18n::t;
+use i18n::{tr, trf};
 use settings::{Lang, PriceMode, QtyMode, Settings};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -135,7 +135,7 @@ impl App {
         let reserved = if update.is_some() { 192.0 } else { 150.0 };
         let item_h = ((ui.available_height() - reserved) / (NAV.len() as f32 + 1.0) - ui.spacing().item_spacing.y).clamp(26.0, 34.0);
         for (page, key, glyph) in NAV {
-            let label = t(lang, key);
+            let label = tr(lang, key);
             let badge = if *page == Page::Alerts && alert_count > 0 { Some(alert_count) } else { None };
             if self.nav_item(ui, glyph, label, self.page == *page, badge, item_h) {
                 self.page = *page;
@@ -147,11 +147,11 @@ impl App {
             theme::card().inner_margin(egui::Margin::same(12)).fill(pal().panel2).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 let (dot, text) = if snap.sections.is_empty() {
-                    (pal().faint, t(lang, "status.no_data"))
+                    (pal().faint, tr(lang, "status.no_data"))
                 } else if snap.connected() {
-                    (pal().green, t(lang, "status.connected"))
+                    (pal().green, tr(lang, "status.connected"))
                 } else {
-                    (pal().orange, t(lang, "status.stale"))
+                    (pal().orange, tr(lang, "status.stale"))
                 };
                 ui.horizontal(|ui| {
                     theme::dot(ui, dot);
@@ -160,17 +160,17 @@ impl App {
                 let farm = snap.data("farm");
                 let sg = farm.get("savegame");
                 if let Some(sg) = sg {
-                    ui.label(muted(format!("{} · {} {}", data::s(sg, "map"), if lang == Lang::Fr { "sauvegarde" } else { "savegame" }, data::f(sg, "index") as i64)));
+                    ui.label(muted(trf(lang, "app.savegame", &[("map", &data::s(sg, "map")), ("n", &(data::f(sg, "index") as i64))])));
                 }
                 if let Some(age) = snap.age_secs() {
-                    ui.label(RichText::new(format!("{} {} s", t(lang, "status.ago"), age)).size(11.0).color(pal().faint));
+                    ui.label(RichText::new(format!("{} {} s", tr(lang, "status.ago"), age)).size(11.0).color(pal().faint));
                 }
             });
-            if self.nav_item(ui, icons::SETTINGS, t(lang, "nav.settings"), self.page == Page::Settings, None, item_h) {
+            if self.nav_item(ui, icons::SETTINGS, tr(lang, "nav.settings"), self.page == Page::Settings, None, item_h) {
                 self.page = Page::Settings;
             }
             if let Some(v) = &update {
-                if theme::primary_button(ui, format!("{} {v}", if lang == Lang::Fr { "Mise à jour" } else { "Update" })).clicked() {
+                if theme::primary_button(ui, trf(lang, "app.update_to", &[("version", v)])).clicked() {
                     self.page = Page::Settings;
                 }
             }
@@ -198,15 +198,15 @@ impl App {
     fn topbar(&self, ui: &mut egui::Ui, snap: &Snapshot) {
         let lang = self.settings.lang;
         let title = match self.page {
-            Page::Settings => t(lang, "nav.settings"),
-            p => NAV.iter().find(|(pp, _, _)| *pp == p).map(|(_, k, _)| t(lang, k)).unwrap_or(""),
+            Page::Settings => tr(lang, "nav.settings"),
+            p => NAV.iter().find(|(pp, _, _)| *pp == p).map(|(_, k, _)| tr(lang, k)).unwrap_or(""),
         };
         let farm = snap.data("farm");
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new(title).size(22.0).strong());
                 if self.page == Page::Farm {
-                    ui.label(muted(t(lang, "farm.title_sub")));
+                    ui.label(muted(tr(lang, "farm.title_sub")));
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -214,7 +214,7 @@ impl App {
                 if screen_button(ui, lang, fullscreen).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
                 }
-                chip(ui, t(lang, "top.money"), &pages::farm::money_text(lang, farm), true);
+                chip(ui, tr(lang, "top.money"), &pages::farm::money_text(lang, farm), true);
                 if let Some(w) = farm.get("weather") {
                     let (label, _, _) = pages::farm::weather(lang, data::s(w, "type"));
                     chip(ui, &format!("{} °C", i18n::fmt_dec(lang, data::f(w, "temperature"), 0)), label, false);
@@ -223,9 +223,9 @@ impl App {
                     let day = data::f(gt, "monotonicDay") as i64;
                     let (h, m) = (data::f(gt, "hour") as i64, data::f(gt, "minute") as i64);
                     let ts = data::f(farm, "timeScale") as i64;
-                    chip(ui, &format!("{} {} · {}", if lang == Lang::Fr { "Jour" } else { "Day" }, day, pages::farm::season_of(snap, lang)), &format!("{h:02}:{m:02} ×{ts}"), false);
+                    chip(ui, &trf(lang, "app.day_season", &[("day", &day), ("season", &pages::farm::season_of(snap, lang))]), &format!("{h:02}:{m:02} ×{ts}"), false);
                 }
-                chip(ui, "Ctrl+K", if lang == Lang::Fr { "Recherche" } else { "Search" }, false);
+                chip(ui, "Ctrl+K", tr(lang, "app.search"), false);
             });
         });
     }
@@ -259,39 +259,40 @@ impl App {
         theme::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let mut fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-            if theme::checkbox(ui, &mut fullscreen, if lang == Lang::Fr { "Plein écran (F11)" } else { "Full screen (F11)" }).changed() {
+            if theme::checkbox(ui, &mut fullscreen, tr(lang, "app.fullscreen")).changed() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
             }
             ui.add_space(10.0);
-            ui.label(RichText::new(t(lang, "settings.language")).strong());
+            ui.label(RichText::new(tr(lang, "settings.language")).strong());
             theme::segmented(ui, |ui| {
-                changed |= choice(ui, &mut self.settings.lang, Lang::Fr, "Français").changed();
-                changed |= choice(ui, &mut self.settings.lang, Lang::En, "English").changed();
+                for l in Lang::ALL {
+                    changed |= choice(ui, &mut self.settings.lang, l, tr(l, "lang.name")).changed();
+                }
             });
             ui.add_space(10.0);
-            ui.label(RichText::new(t(lang, "settings.qty")).strong());
+            ui.label(RichText::new(tr(lang, "settings.qty")).strong());
             theme::segmented(ui, |ui| {
-                changed |= choice(ui, &mut self.settings.qty, QtyMode::Auto, t(lang, "qty.auto")).changed();
-                changed |= choice(ui, &mut self.settings.qty, QtyMode::Liters, t(lang, "qty.liters")).changed();
-                changed |= choice(ui, &mut self.settings.qty, QtyMode::Tonnes, t(lang, "qty.tonnes")).changed();
+                changed |= choice(ui, &mut self.settings.qty, QtyMode::Auto, tr(lang, "qty.auto")).changed();
+                changed |= choice(ui, &mut self.settings.qty, QtyMode::Liters, tr(lang, "qty.liters")).changed();
+                changed |= choice(ui, &mut self.settings.qty, QtyMode::Tonnes, tr(lang, "qty.tonnes")).changed();
             });
             ui.add_space(10.0);
-            ui.label(RichText::new(t(lang, "settings.price")).strong());
+            ui.label(RichText::new(tr(lang, "settings.price")).strong());
             theme::segmented(ui, |ui| {
-                changed |= choice(ui, &mut self.settings.price, PriceMode::Auto, t(lang, "qty.auto")).changed();
-                changed |= choice(ui, &mut self.settings.price, PriceMode::Per1000L, t(lang, "price.1000l")).changed();
-                changed |= choice(ui, &mut self.settings.price, PriceMode::PerTonne, t(lang, "price.tonne")).changed();
-                changed |= choice(ui, &mut self.settings.price, PriceMode::Per100Kg, t(lang, "price.100kg")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::Auto, tr(lang, "qty.auto")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::Per1000L, tr(lang, "price.1000l")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::PerTonne, tr(lang, "price.tonne")).changed();
+                changed |= choice(ui, &mut self.settings.price, PriceMode::Per100Kg, tr(lang, "price.100kg")).changed();
             });
             ui.add_space(10.0);
-            ui.label(RichText::new(t(lang, "settings.dir")).strong());
+            ui.label(RichText::new(tr(lang, "settings.dir")).strong());
             let resp = theme::text_input(ui, &mut self.dir_edit, "", f32::INFINITY);
             if resp.lost_focus() && self.dir_edit != self.settings.data_dir {
                 self.settings.data_dir = self.dir_edit.clone();
                 *self.dir.write().unwrap() = self.settings.resolved_data_dir();
                 changed = true;
             }
-            ui.label(muted(t(lang, "settings.dir_hint")));
+            ui.label(muted(tr(lang, "settings.dir_hint")));
             ui.label(muted(self.dir.read().unwrap().display().to_string()));
         });
         ui.add_space(16.0);
@@ -310,12 +311,7 @@ fn screen_button(ui: &mut egui::Ui, lang: Lang, fullscreen: bool) -> egui::Respo
     let hovered = resp.hovered();
     ui.painter().rect(rect, CornerRadius::same(8), if hovered { pal().hover } else { pal().panel }, Stroke::new(1.0, pal().border), egui::StrokeKind::Inside);
     icons::paint(ui, rect.center(), if fullscreen { icons::MINIMIZE } else { icons::MONITOR }, 16.0, if hovered { pal().accent } else { pal().text });
-    let tip = match (fullscreen, lang == Lang::Fr) {
-        (false, true) => "Mettre en plein écran (F11)",
-        (false, false) => "Full screen (F11)",
-        (true, true) => "Quitter le plein écran (F11)",
-        (true, false) => "Exit full screen (F11)",
-    };
+    let tip = tr(lang, if fullscreen { "app.fullscreen_exit" } else { "app.fullscreen_enter" });
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -431,13 +427,13 @@ impl eframe::App for App {
                 Page::Alerts => action = pages::alerts::show(ui, &hist, &mut self.settings, &mut self.alerts_state),
                 Page::Settings => self.settings_page(ui, &snap),
                 _ => {
-                    ui.label(muted(t(lang, "coming")));
+                    ui.label(muted(tr(lang, "coming")));
                 }
             });
         });
 
         // recherche globale (Ctrl+K)
-        let search_pages: Vec<(&'static str, &str)> = NAV.iter().map(|(_, key, _)| (*key, t(lang, key))).chain(std::iter::once(("nav.settings", t(lang, "nav.settings")))).collect();
+        let search_pages: Vec<(&'static str, &str)> = NAV.iter().map(|(_, key, _)| (*key, tr(lang, key))).chain(std::iter::once(("nav.settings", tr(lang, "nav.settings")))).collect();
         let search_go: Option<(&'static str, String)> = match search::show(ui.ctx(), &mut self.search, &snap, lang, &search_pages) {
             Some(h) if h.cat == "page" => {
                 let page = NAV.iter().find(|(_, key, _)| *key == h.id).map(|(p, _, _)| *p).or(if h.id == "nav.settings" { Some(Page::Settings) } else { None });
@@ -452,7 +448,7 @@ impl eframe::App for App {
 
         drop(hist); // les demandes ci-dessous modifient la vue : sans ça, elle serait recopiée
         if action.test_toast {
-            notify::toast(if lang == Lang::Fr { "Almanach : notification de test" } else { "Almanach: test notification" }, if lang == Lang::Fr { "Si tu vois ceci, les notifications fonctionnent." } else { "If you see this, notifications work." });
+            notify::toast(tr(lang, "app.test_toast_title"), tr(lang, "app.test_toast_body"));
         }
         if action.settings_changed {
             self.commit_settings(ui.ctx());

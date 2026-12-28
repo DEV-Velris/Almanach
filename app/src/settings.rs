@@ -10,6 +10,11 @@ pub enum Lang {
     En,
 }
 
+impl Lang {
+    /// Toutes les langues, dans l'ordre du sélecteur.
+    pub const ALL: [Lang; 2] = [Lang::Fr, Lang::En];
+}
+
 /// Affichage des quantités : Auto suit le mod « Litres en Tonnes » (lu dans rules.json).
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum QtyMode {

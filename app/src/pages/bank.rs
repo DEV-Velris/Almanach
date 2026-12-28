@@ -4,7 +4,7 @@
 //! Ce mod remplace le prêt du jeu de base (`farm.loan` est remis à 0 au lancement) : sans lui, l'écran Finances garde son
 //! affichage d'origine. Les règles de calcul des mensualités viennent de `LoanService.lua` (prélèvement au changement de période).
 use crate::data::*;
-use crate::i18n::{fmt_dec, fmt_int};
+use crate::i18n::{fmt_dec, fmt_int, tr, trf};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -169,26 +169,20 @@ impl Bank {
     }
 }
 
-fn type_name(k: Kind, fr: bool) -> &'static str {
-    match (k, fr) {
-        (Kind::Annuity, true) => "Amortissable",
-        (Kind::Annuity, false) => "Annuity",
-        (Kind::Bullet, true) => "In fine",
-        (Kind::Bullet, false) => "Bullet",
-        (Kind::Revolving, _) => "Revolving",
+fn type_name(k: Kind, lang: Lang) -> &'static str {
+    match k {
+        Kind::Annuity => tr(lang, "bank.type_annuity"),
+        Kind::Bullet => tr(lang, "bank.type_bullet"),
+        Kind::Revolving => tr(lang, "bank.type_revolving"),
     }
 }
 
-fn risk_name(r: u8, fr: bool) -> (&'static str, Color32) {
-    match (r, fr) {
-        (1, true) => ("Faible", pal().green),
-        (1, false) => ("Low", pal().green),
-        (2, true) => ("Modéré", pal().blue),
-        (2, false) => ("Moderate", pal().blue),
-        (3, true) => ("Élevé", pal().orange),
-        (3, false) => ("High", pal().orange),
-        (_, true) => ("Critique", pal().red),
-        (_, false) => ("Critical", pal().red),
+fn risk_name(r: u8, lang: Lang) -> (&'static str, Color32) {
+    match r {
+        1 => (tr(lang, "bank.risk_low"), pal().green),
+        2 => (tr(lang, "bank.risk_moderate"), pal().blue),
+        3 => (tr(lang, "bank.risk_high"), pal().orange),
+        _ => (tr(lang, "bank.risk_critical"), pal().red),
     }
 }
 
@@ -196,51 +190,43 @@ fn eur(lang: Lang, v: f64) -> String {
     format!("{} €", fmt_int(lang, v))
 }
 
-fn trend_text(t: u8, fr: bool) -> (&'static str, Color32) {
-    match (t, fr) {
-        (2, true) => ("en hausse", pal().red),
-        (2, false) => ("rising", pal().red),
-        (0, true) => ("en baisse", pal().green),
-        (0, false) => ("falling", pal().green),
-        (_, true) => ("stable", pal().muted),
-        (_, false) => ("stable", pal().muted),
+fn trend_text(t: u8, lang: Lang) -> (&'static str, Color32) {
+    match t {
+        2 => (tr(lang, "bank.trend_rising"), pal().red),
+        0 => (tr(lang, "bank.trend_falling"), pal().green),
+        _ => (tr(lang, "bank.trend_stable"), pal().muted),
     }
 }
 
 /// Carte « Prêts » : une ligne par prêt en cours.
 pub fn loans_card(ui: &mut egui::Ui, bank: &Bank, lang: Lang) {
-    let fr = lang == Lang::Fr;
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if fr { "Prêts en cours" } else { "Active loans" }).strong());
+            ui.label(RichText::new(tr(lang, "bank.active_loans")).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(muted("Bank And Credit")));
         });
         ui.add_space(6.0);
         let active: Vec<&Loan> = bank.active().collect();
         if active.is_empty() {
-            ui.label(muted(if fr { "Aucun prêt en cours." } else { "No active loan." }));
+            ui.label(muted(tr(lang, "bank.no_active_loan")));
         } else {
             let w = col_widths(ui.available_width(), &[1.6, 1.1, 1.1, 0.8, 1.2, 1.0, 0.9]);
-            let heads: [&str; 7] = if fr {
-                ["Type", "Montant", "Reste dû", "Taux", "Prochain prélèvement", "Mois restants", "Risque"]
-            } else {
-                ["Type", "Amount", "Balance", "Rate", "Next payment", "Months left", "Risk"]
-            };
+            let heads: [&str; 7] = [tr(lang, "bank.col_type"), tr(lang, "bank.col_amount"), tr(lang, "bank.col_balance"), tr(lang, "bank.col_rate"), tr(lang, "bank.col_next_payment"), tr(lang, "bank.col_months_left"), tr(lang, "bank.col_risk")];
             table_header(ui, &w, |i, ui| {
                 ui.label(RichText::new(heads[i]).size(10.5).color(pal().faint).strong());
             });
             for l in &active {
                 let due = l.next_due();
                 table_row(ui, &w, 30.0, false, |i, ui| match i {
-                    0 => cell_text(ui, RichText::new(format!("#{} {}", l.id, type_name(l.kind, fr))).size(12.5)),
+                    0 => cell_text(ui, RichText::new(format!("#{} {}", l.id, type_name(l.kind, lang))).size(12.5)),
                     1 => cell_text(ui, RichText::new(eur(lang, l.amount)).size(12.5).color(if l.kind == Kind::Revolving { pal().muted } else { pal().text })),
                     2 => cell_text(ui, RichText::new(eur(lang, l.rest)).size(12.5).strong().color(if l.rest > 0.0 { pal().orange } else { pal().muted })),
                     3 => cell_text(ui, RichText::new(format!("{} %", fmt_dec(lang, l.rate, 2))).size(12.5)),
                     4 => cell_text(ui, RichText::new(eur(lang, due.total())).size(12.5)),
                     5 => cell_text(ui, RichText::new(if l.kind == Kind::Revolving { "—".to_string() } else { format!("{} / {}", l.rest_duration, l.duration) }).size(12.5).color(pal().muted)),
                     _ => {
-                        let (n, c) = risk_name(l.risk, fr);
+                        let (n, c) = risk_name(l.risk, lang);
                         cell_text(ui, pill_text(n, c));
                     }
                 });
@@ -248,15 +234,11 @@ pub fn loans_card(ui: &mut egui::Ui, bank: &Bank, lang: Lang) {
             let paid = bank.loans.iter().filter(|l| l.paid_off).count();
             if paid > 0 {
                 ui.add_space(6.0);
-                ui.label(muted(if fr { format!("{paid} prêt(s) déjà remboursé(s)") } else { format!("{paid} loan(s) already repaid") }));
+                ui.label(muted(trf(lang, "bank.loans_repaid", &[("n", &paid)])));
             }
             if active.iter().any(|l| l.kind == Kind::Revolving) {
                 ui.add_space(2.0);
-                ui.label(muted(if fr {
-                    "Crédit renouvelable : montant = plafond, reste dû = part tirée ; prélèvement = intérêts + 1 %/an sur la part non tirée."
-                } else {
-                    "Revolving credit: amount = limit, balance = drawn part; payment = interest + 1 %/year on the undrawn part."
-                }));
+                ui.label(muted(tr(lang, "bank.revolving_note")));
             }
         }
     });
@@ -264,7 +246,6 @@ pub fn loans_card(ui: &mut egui::Ui, bank: &Bank, lang: Lang) {
 
 /// Carte « Banque » : taux, prochain prélèvement, capacité d'emprunt.
 pub fn bank_card(ui: &mut egui::Ui, bank: &Bank, money: f64, lang: Lang) {
-    let fr = lang == Lang::Fr;
     let row = |ui: &mut egui::Ui, label: &str, value: String, color: Color32| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).size(12.0).color(pal().muted));
@@ -273,32 +254,32 @@ pub fn bank_card(ui: &mut egui::Ui, bank: &Bank, money: f64, lang: Lang) {
     };
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(if fr { "Banque" } else { "Bank" }).strong());
+        ui.label(RichText::new(tr(lang, "bank.bank")).strong());
         ui.add_space(4.0);
-        let (tt, tc) = trend_text(bank.trend, fr);
-        row(ui, if fr { "Taux de base" } else { "Base rate" }, format!("{} %", fmt_dec(lang, bank.base_rate, 2)), pal().text);
-        row(ui, if fr { "Tendance" } else { "Trend" }, tt.to_string(), tc);
+        let (tt, tc) = trend_text(bank.trend, lang);
+        row(ui, tr(lang, "bank.base_rate"), format!("{} %", fmt_dec(lang, bank.base_rate, 2)), pal().text);
+        row(ui, tr(lang, "bank.trend"), tt.to_string(), tc);
         ui.add_space(6.0);
         let due = bank.next_due();
-        row(ui, if fr { "Prélevé au prochain mois" } else { "Due next month" }, eur(lang, due.total()), if due.total() > money { pal().red } else { pal().text });
-        row(ui, if fr { "dont intérêts" } else { "of which interest" }, eur(lang, due.interest), pal().muted);
-        row(ui, if fr { "dont capital" } else { "of which principal" }, eur(lang, due.principal), pal().muted);
+        row(ui, tr(lang, "bank.due_next_month"), eur(lang, due.total()), if due.total() > money { pal().red } else { pal().text });
+        row(ui, tr(lang, "bank.of_which_interest"), eur(lang, due.interest), pal().muted);
+        row(ui, tr(lang, "bank.of_which_principal"), eur(lang, due.principal), pal().muted);
         if due.total() > money {
             ui.add_space(2.0);
-            ui.label(RichText::new(if fr { "Le solde ne couvre pas le prochain prélèvement." } else { "The balance does not cover the next payment." }).size(11.5).color(pal().red));
+            ui.label(RichText::new(tr(lang, "bank.balance_too_low")).size(11.5).color(pal().red));
         }
         ui.add_space(6.0);
         if let Some(v) = bank.effective_limit {
-            row(ui, if fr { "Vous pouvez emprunter" } else { "You can borrow" }, eur(lang, v), pal().green);
+            row(ui, tr(lang, "bank.you_can_borrow"), eur(lang, v), pal().green);
         }
         if let Some(v) = bank.borrower_limit {
-            row(ui, if fr { "Plafond selon vos actifs" } else { "Limit from your assets" }, eur(lang, v), pal().muted);
+            row(ui, tr(lang, "bank.asset_limit"), eur(lang, v), pal().muted);
         }
         if let Some(v) = bank.avg_income {
-            row(ui, if fr { "Revenu mensuel retenu" } else { "Monthly income used" }, eur(lang, v), pal().muted);
+            row(ui, tr(lang, "bank.monthly_income"), eur(lang, v), pal().muted);
         }
         if let Some(v) = bank.available_capacity {
-            row(ui, if fr { "Capacité restante de la banque" } else { "Bank capacity left" }, eur(lang, v), pal().muted);
+            row(ui, tr(lang, "bank.capacity_left"), eur(lang, v), pal().muted);
         }
     });
 }
@@ -308,13 +289,12 @@ pub fn years_card(ui: &mut egui::Ui, bank: &Bank, lang: Lang) {
     if bank.years.is_empty() {
         return;
     }
-    let fr = lang == Lang::Fr;
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(if fr { "Remboursements par année" } else { "Repayments by year" }).strong());
+        ui.label(RichText::new(tr(lang, "bank.repayments_by_year")).strong());
         ui.add_space(6.0);
         let w = col_widths(ui.available_width(), &[0.8, 1.2, 1.2, 1.2, 1.0]);
-        let heads: [&str; 5] = if fr { ["Année", "Intérêts", "Capital", "Total", "Prêts ouverts / soldés"] } else { ["Year", "Interest", "Principal", "Total", "Loans opened / closed"] };
+        let heads: [&str; 5] = [tr(lang, "bank.year_col_year"), tr(lang, "bank.year_col_interest"), tr(lang, "bank.year_col_principal"), tr(lang, "bank.year_col_total"), tr(lang, "bank.year_col_opened_closed")];
         table_header(ui, &w, |i, ui| {
             ui.label(RichText::new(heads[i]).size(10.5).color(pal().faint).strong());
         });

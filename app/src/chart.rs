@@ -1,4 +1,5 @@
 //! Courbe simple (aire + ligne) pour les historiques : argent, stock d'un produit...
+use crate::i18n::{tr, trf};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Color32, Stroke};
@@ -16,7 +17,7 @@ fn label_x(x: f32, left: f32, right: f32) -> f32 {
 pub fn line_chart(ui: &mut egui::Ui, lang: Lang, pts: &[(f64, f64)], height: f32, color: Color32, value_fmt: &dyn Fn(f64) -> String) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
     if pts.len() < 2 {
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if lang == Lang::Fr { "L'historique se construit pendant que tu joues." } else { "History builds up while you play." }, egui::FontId::proportional(12.0), pal().muted);
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, tr(lang, "chart.empty"), egui::FontId::proportional(12.0), pal().muted);
         return;
     }
     let plot = egui::Rect::from_min_max(rect.min + egui::vec2(0.0, 6.0), rect.max - egui::vec2(0.0, 20.0));
@@ -43,7 +44,7 @@ pub fn line_chart(ui: &mut egui::Ui, lang: Lang, pts: &[(f64, f64)], height: f32
     for k in 0..5 {
         let x = x0 + (x1 - x0) * k as f64 / 4.0;
         let day = (x / 24.0).floor() as i64;
-        ui.painter().text(egui::pos2(label_x(sx(x), plot.left(), plot.right()), rect.bottom() - 6.0), egui::Align2::CENTER_CENTER, format!("{} {}", if lang == Lang::Fr { "Jour" } else { "Day" }, day), egui::FontId::proportional(11.0), pal().faint);
+        ui.painter().text(egui::pos2(label_x(sx(x), plot.left(), plot.right()), rect.bottom() - 6.0), egui::Align2::CENTER_CENTER, trf(lang, "chart.day", &[("n", &day)]), egui::FontId::proportional(11.0), pal().faint);
     }
 }
 
