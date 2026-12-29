@@ -125,6 +125,35 @@ fn hostile_sheets_are_refused_without_crashing() {
     let _ = std::fs::remove_dir_all(docs.parent().unwrap());
 }
 
+/// Ce qu'une fiche fait recopier à chaque véhicule reste court, ses modifications et la mémoire des fiches sont bornées.
+#[test]
+fn a_sheet_cannot_fill_the_memory() {
+    let (docs, game) = world("bounded");
+    let put = |name: &str, text: String| write(game.join("data").join(name), &text);
+    let long = "x".repeat(5000);
+    put("long.xml", format!("<vehicle><storeData><name>{long}</name><brand>{long}</brand><category>{long}</category></storeData></vehicle>"));
+    let changes = |n: usize| format!("<vehicle><parentFile xmlFilename=\"data/vehicles/acme/t/tractor.xml\"><attributes>{}</attributes></parentFile></vehicle>", "<remove path=\"vehicle.x\"/>".repeat(n));
+    put("full.xml", changes(MAX_CHANGES));
+    put("over.xml", changes(MAX_CHANGES + 1));
+    let mut c = catalog(Lang::Fr, &docs, &game);
+    let s = c.sheet("data/long.xml").unwrap();
+    assert_eq!((s.name.len(), s.brand.len(), s.category.len()), (60, 60, 60));
+    assert_eq!(c.sheet("data/full.xml").unwrap().name, "Série T");
+    assert_eq!(c.sheet("data/over.xml").err(), Some(Missing::Unreadable));
+
+    // plus de place : la fiche suivante est refusée, celles qui sont là restent, et tout repart à zéro quand on les oublie
+    let weight = s.weight();
+    assert!(weight < 1000, "{weight}");
+    c.forget();
+    c.room = weight;
+    assert!(c.sheet("data/long.xml").is_ok());
+    assert_eq!(c.sheet("data/full.xml").err(), Some(Missing::Unreadable));
+    assert!(c.sheet("data/long.xml").is_ok());
+    c.forget();
+    assert!(c.sheet("data/full.xml").is_ok() && c.room > MAX_KEPT - 10_000);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+}
+
 #[test]
 fn mods_come_from_the_folder_made_for_this_save() {
     let (docs, game) = world("folders");

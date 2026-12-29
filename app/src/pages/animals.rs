@@ -296,6 +296,16 @@ fn saved_stock(lang: Lang, o: &Value, qty: &dyn Fn(f64) -> String) -> String {
     }
 }
 
+fn counted(lang: Lang, key: &str, n: usize) -> String {
+    trn(lang, key, n as i64, &[("n", &n)])
+}
+
+/// « 12 animaux · 1 bâtiment » : chaque nombre a son accord.
+fn summary(lang: Lang, animals: f64, buildings: usize) -> String {
+    let animals = trn(lang, "animals.count", animals as i64, &[("n", &fmt_int(lang, animals))]);
+    trn(lang, "animals.summary", buildings as i64, &[("animals", &animals), ("n", &buildings)])
+}
+
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut AnimalsState) -> AnimalsAction {
     let mut act = AnimalsAction::default();
     let saved = snap.save.is_some();
@@ -316,8 +326,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let food_min = settings.rules.food_min;
     let critical: Vec<(&str, f64)> = with_animals.iter().filter_map(|h| food_pct(h).filter(|p| *p < food_min).map(|p| (s(h, "name"), p))).collect();
 
-    ui.label(muted(trf(lang, "animals.summary", &[("animals", &fmt_int(lang, total)), ("buildings", &all.len())])));
+    ui.label(muted(summary(lang, total, all.len())));
     if saved {
+        super::source::cut_notes(ui, lang, snap, &[crate::save::Cut::Barns, crate::save::Cut::Products]);
         for (text, fixable) in missing(lang, &all) {
             ui.add(egui::Label::new(RichText::new(text).size(12.0).color(if fixable { pal().orange } else { pal().muted })).wrap());
         }
@@ -326,10 +337,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let food_known = !saved || with_animals.is_empty() || with_animals.iter().any(|h| food_pct(h).is_some());
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
-        0 => kpi(ui, tr(lang, "animals.animals"), &fmt_int(lang, total), &trf(lang, "animals.kpi.in_buildings", &[("n", &all.len())]), pal().muted, pal().text),
+        0 => kpi(ui, tr(lang, "animals.animals"), &fmt_int(lang, total), &counted(lang, "animals.kpi.in_buildings", all.len()), pal().muted, pal().text),
         1 => kpi(ui, tr(lang, "animals.kpi.avg_health"), &health_txt, if health_avg.is_none() { "" } else { tr(lang, if health_ok { "animals.kpi.no_sick" } else { "animals.kpi.watch" }) }, if health_ok { pal().green } else { pal().orange }, pal().text),
         3 if saved => {
-            let value = if food_known { trf(lang, "animals.kpi.n_buildings", &[("n", &critical.len())]) } else { "—".into() };
+            let value = if food_known { counted(lang, "animals.kpi.n_buildings", critical.len()) } else { "—".into() };
             // les noms sont dans le tableau, en couleur : ici les trois premiers
             let mut names = critical.iter().take(3).map(|(n, p)| format!("{} {:.0}{pc}", n, p, pc = percent(lang))).collect::<Vec<_>>().join(" · ");
             if critical.len() > 3 {
@@ -341,7 +352,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
         _ => kpi(
             ui,
             tr(lang, "animals.kpi.critical_food"),
-            &trf(lang, "animals.kpi.n_buildings", &[("n", &critical.len())]),
+            &counted(lang, "animals.kpi.n_buildings", critical.len()),
             &critical.iter().map(|(n, p)| format!("{} {:.0}{pc}", n, p, pc = percent(lang))).collect::<Vec<_>>().join(" · "),
             pal().red,
             if critical.is_empty() { pal().text } else { pal().red },
@@ -513,6 +524,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         });
                         ui.add_space(4.0);
                     }
+                    // seulement d'après une sauvegarde
+                    if let Some(n) = known(h, "moreGroups") {
+                        ui.label(muted(counted(lang, "source.more_groups", n as usize)));
+                    }
                 }
                 let food = arr(h, "food");
                 if !food.is_empty() {
@@ -662,6 +677,18 @@ mod tests {
         // groupes incomplets : valeur du mod
         let cut = json!({"animals": 200.0, "health": 50.0, "clusters": [{"animals": 90.0, "health": 100.0}]});
         assert_eq!(health(&cut), Some(50.0));
+    }
+
+    #[test]
+    fn one_building_is_singular() {
+        assert_eq!((summary(Lang::En, 1.0, 1), summary(Lang::En, 1200.0, 2)), ("1 animal · 1 building".into(), "1,200 animals · 2 buildings".into()));
+        assert_eq!((summary(Lang::Fr, 1.0, 1), summary(Lang::Fr, 12.0, 3)), ("1 animal · 1 bâtiment".into(), "12 animaux · 3 bâtiments".into()));
+        assert_eq!((summary(Lang::Pl, 1.0, 1), summary(Lang::Pl, 12.0, 3)), ("Zwierzęta: 1 · budynki: 1".into(), "Zwierzęta: 12 · budynki: 3".into()), "forme sans accord");
+        let both = |lang, n| (counted(lang, "animals.kpi.in_buildings", n), counted(lang, "animals.kpi.n_buildings", n));
+        assert_eq!((both(Lang::En, 1), both(Lang::En, 0)), (("in 1 building".into(), "1 building".into()), ("in 0 buildings".into(), "0 buildings".into())));
+        assert_eq!((both(Lang::Fr, 1), both(Lang::Fr, 2)), (("dans 1 bâtiment".into(), "1 bâtiment".into()), ("dans 2 bâtiments".into(), "2 bâtiments".into())));
+        assert_eq!((both(Lang::Pl, 1), both(Lang::Pl, 5)), (("w 1 budynku".into(), "1 budynek".into()), ("w 5 budynkach".into(), "5 budynków".into())));
+        assert_eq!(both(Lang::Pl, 3), ("w 3 budynkach".into(), "3 budynki".into()));
     }
 
     #[test]

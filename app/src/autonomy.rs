@@ -219,8 +219,8 @@ mod tests {
 
     #[test]
     fn fill_time_is_a_minimum() {
-        // lisier de la porcherie (export du 19 déc.) : 74 986 / 128 250 L ; à 6 000 L/jour au plus
-        assert_eq!(describe_fill(Lang::Fr, 128250.0 - 74986.0, 6000.0).unwrap(), "plein dans ≈ 9 j au plus tôt");
+        // lisier (chiffres inventés) : 55 000 / 100 000 L ; à 5 000 L/jour au plus
+        assert_eq!(describe_fill(Lang::Fr, 100000.0 - 55000.0, 5000.0).unwrap(), "plein dans ≈ 9 j au plus tôt");
         assert_eq!(describe_fill(Lang::En, 3000.0, 6000.0).unwrap(), "full in ≈ 12 h at the earliest");
         assert_eq!(describe_fill(Lang::Fr, 0.0, 10.0).unwrap(), "plein");
         assert!(describe_fill(Lang::Fr, 100.0, 0.0).is_none());
@@ -228,14 +228,14 @@ mod tests {
 
     #[test]
     fn food_group_days_follow_the_game_mixture() {
-        // porcherie (export réel du 19 déc.) : 4 675 L/jour, mélange 50/25/20/5 consommé en parallèle
-        let h = json!({"foodPerDay": 4675.0,
-            "food": [{"title": "Aliments de base (50%)", "value": 10743.0}, {"title": "Céréales (25%)", "value": 2336.0},
-                     {"title": "Protéines (20%)", "value": 5751.0}, {"title": "Tubercules (5%)", "value": 4590.0}],
+        // porcherie (chiffres inventés) : 4 000 L/jour, mélange 50/25/20/5 consommé en parallèle
+        let h = json!({"foodPerDay": 4000.0,
+            "food": [{"title": "Aliments de base (50%)", "value": 9000.0}, {"title": "Céréales (25%)", "value": 2000.0},
+                     {"title": "Protéines (20%)", "value": 4800.0}, {"title": "Tubercules (5%)", "value": 4000.0}],
             "foodRules": {"consumptionType": "PARALLEL", "groups": [{"eatWeight": 0.5, "productionWeight": 0.5}, {"eatWeight": 0.25, "productionWeight": 0.25},
                                                                     {"eatWeight": 0.2, "productionWeight": 0.2}, {"eatWeight": 0.05, "productionWeight": 0.05}]}});
         let d: Vec<f64> = food_group_days(&h).unwrap().into_iter().map(|x| x.unwrap()).collect();
-        assert!((d[0] - 4.6).abs() < 0.05 && (d[1] - 2.0).abs() < 0.05 && (d[2] - 6.15).abs() < 0.05 && (d[3] - 19.6).abs() < 0.05, "{d:?}");
+        assert!((d[0] - 4.5).abs() < 1e-9 && (d[1] - 2.0).abs() < 1e-9 && (d[2] - 6.0).abs() < 1e-9 && (d[3] - 20.0).abs() < 1e-9, "{d:?}");
         // le mod exporte le nombre du moteur : "2" = parallèle (porcherie, 19 déc.), "1" = série (vaches)
         let mut num = h.clone();
         num["foodRules"]["consumptionType"] = json!("2");

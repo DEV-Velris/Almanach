@@ -6,16 +6,22 @@
 //!   `atLeast` est alors ce que contient le bâtiment, sans les tas.
 use crate::catalog::{Catalog, El, Missing};
 use crate::i18n::{tr, trf};
-use crate::save::{attr, child, children, clean, document, number, put};
+use crate::save::{attr, child, children, clean, document, number, put, usable_id, Cut, Cuts};
 use crate::settings::Lang;
 use roxmltree::Node;
 use serde_json::{json, Map, Value};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Groupes d'animaux gardés par bâtiment (comme le mod).
 const MAX_GROUPS: usize = 40;
 /// Élevages, et extensions, lus au plus : un fichier abîmé ou piégé ne doit pas bloquer la lecture.
-const MAX_BARNS: usize = 500;
+pub const MAX_BARNS: usize = 500;
+/// Produits montrés par élevage (une dizaine en vrai), et produits lus par stockage (une cuve ou un silo en accepte parfois une centaine).
+const MAX_PRODUCTS: usize = 64;
+const MAX_STORED: usize = 1000;
+/// Groupes d'aliments d'un type d'animal (moins de 10 en vrai) ; au-delà, les règles d'alimentation de la carte sont refusées.
+const MAX_FOOD_GROUPS: usize = 64;
 /// Au-delà, une clôture n'est pas mesurée (les vraies ont moins de 100 segments).
 const MAX_SEGMENTS: usize = 1000;
 /// Portée des extensions quand la fiche ne la donne pas.
@@ -58,13 +64,18 @@ fn size(el: &El, name: &str) -> Option<f64> {
 /// Contenance par produit d'un `<storage>` : une ligne par produit, ou une contenance commune à une liste de produits.
 fn storage(el: &El) -> BTreeMap<String, f64> {
     let common = size(el, "capacity");
-    let listed = el.attr("fillTypes").unwrap_or("").split_whitespace().filter_map(|t| Some((t.to_uppercase(), common?)));
-    let mut out: BTreeMap<String, f64> = listed.collect();
-    out.extend(el.all("capacity").filter_map(|c| Some((c.attr("fillType")?.to_uppercase(), size(c, "capacity")?))));
+    let listed = el.attr("fillTypes").unwrap_or("").split_whitespace().filter_map(|t| Some((clean(t).to_uppercase(), common?)));
+    let mut out: BTreeMap<String, f64> = listed.take(MAX_STORED).collect();
+    out.extend(el.all("capacity").filter_map(|c| Some((clean(c.attr("fillType")?).to_uppercase(), size(c, "capacity")?))).take(MAX_STORED));
     out
 }
 
 impl Barn {
+    /// Mémoire occupée, à peu près.
+    pub fn weight(&self) -> usize {
+        size_of::<Barn>() + self.name.len() + self.stocks.keys().chain(self.extension.keys()).map(|p| p.len() + size_of::<(String, f64)>()).sum::<usize>()
+    }
+
     pub fn read(root: &El, name: String) -> Barn {
         let extension = root.at(&["siloExtension", "storage"]).map(storage).unwrap_or_default();
         let Some(h) = root.at(&["husbandry"]) else { return Barn { name, extension, ..Default::default() } };
@@ -73,7 +84,7 @@ impl Barn {
         let station = h.at(&["unloadingStation"]).filter(|s| s.attr("supportsExtension") == Some("true"));
         Barn {
             name,
-            kind: animals.and_then(|a| a.attr("type")).unwrap_or("").to_uppercase(),
+            kind: clean(animals.and_then(|a| a.attr("type")).unwrap_or("")).to_uppercase(),
             base_places: places("baseMaxNumAnimals"),
             max_places: places("maxNumAnimals"),
             sqm: animals.and_then(|a| size(a, "sqmPerAnimal")),
@@ -170,7 +181,7 @@ pub struct AnimalRules {
 impl AnimalRules {
     pub fn read_animals(&mut self, root: &El) {
         for a in root.all("animal") {
-            let kind = a.attr("type").unwrap_or("").to_uppercase();
+            let kind = clean(a.attr("type").unwrap_or("")).to_uppercase();
             self.sqm.extend(a.at(&["pasture"]).and_then(|p| size(p, "sqmPerAnimal")).map(|s| (kind.clone(), s)));
             for b in a.all("subType") {
                 let Some(name) = b.attr("subType") else { continue };
@@ -192,6 +203,11 @@ impl AnimalRules {
 
     pub fn read_food(&mut self, root: &El, text: &mut dyn FnMut(&str) -> String) {
         for a in root.at(&["animals"]).into_iter().flat_map(|a| a.all("animal")) {
+            if a.all("foodGroup").count() > MAX_FOOD_GROUPS {
+                self.food = Some(Missing::Unreadable);
+                self.diets.clear();
+                return;
+            }
             let parallel = a.attr("consumptionType").is_some_and(|t| t.eq_ignore_ascii_case("PARALLEL"));
             // le jeu garde ces poids en simple précision, ce qui décide de l'arrondi affiché (0,45 / 1,2 donne 37 %, pas 38)
             let weight = |g: &El, key: &str| g.number(key).filter(|w| (0.0..=1000.0).contains(w)).map(|w| w as f32 as f64);
@@ -349,11 +365,16 @@ fn fenced_area(p: Node) -> Option<f64> {
 }
 
 /// Quantités enregistrées, par produit.
-fn levels(node: Option<Node>, item: &'static str) -> BTreeMap<String, f64> {
+fn levels(node: Option<Node>, item: &'static str, cut: &mut Cuts) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for n in node.into_iter().flat_map(|n| children(n, item)) {
         if let Some((product, level)) = n.attribute("fillType").zip(attr(n, "fillLevel").filter(|l| *l >= 0.0)) {
-            *out.entry(clean(product).to_uppercase()).or_insert(0.0) += level;
+            let product = clean(product).to_uppercase();
+            if out.len() >= MAX_STORED && !out.contains_key(&product) {
+                cut.insert(Cut::Products);
+                continue;
+            }
+            *out.entry(product).or_insert(0.0) += level;
         }
     }
     out
@@ -401,7 +422,7 @@ fn group(lang: Lang, lot: &Lot, breed: Option<&Breed>) -> Value {
 }
 
 /// Lignes de nourriture : une par groupe d'aliments, puis les produits d'aucun groupe, puis l'herbe du pré.
-fn food_rows(lang: Lang, food: &BTreeMap<String, f64>, meadow: Option<Node>, capacity: Option<f64>, diet: Option<&Diet>) -> Vec<Value> {
+fn food_rows(lang: Lang, food: &BTreeMap<String, f64>, meadow: Option<Node>, capacity: Option<f64>, diet: Option<&Diet>, cut: &mut Cuts) -> Vec<Value> {
     let percent = |title: &str, weight: f64| format!("{title} ({}%)", round(weight * 100.0, 0));
     let mut rows = Vec::new();
     let mut row = |title: String, value: f64, capacity: Option<f64>| {
@@ -413,7 +434,11 @@ fn food_rows(lang: Lang, food: &BTreeMap<String, f64>, meadow: Option<Node>, cap
     for g in groups {
         row(percent(&g.title, g.weight), g.products.iter().filter_map(|p| food.get(p)).fold(0.0, |a, v| a + v), capacity);
     }
-    for (product, level) in food.iter().filter(|(p, l)| **l > 0.0 && !groups.iter().any(|g| g.products.contains(p))) {
+    for (n, (product, level)) in food.iter().filter(|(p, l)| **l > 0.0 && !groups.iter().any(|g| g.products.contains(p))).enumerate() {
+        if n == MAX_PRODUCTS {
+            cut.insert(Cut::Products);
+            break;
+        }
         row(product_name(lang, product), *level, capacity);
     }
     for f in meadow.into_iter().flat_map(|m| children(m, "fillType")).take(4) {
@@ -425,10 +450,34 @@ fn food_rows(lang: Lang, food: &BTreeMap<String, f64>, meadow: Option<Node>, cap
     rows
 }
 
+/// Une cuve ou un tas de fumier qui agrandit les élevages voisins.
+struct Extension<'a, 'i> {
+    node: Node<'a, 'i>,
+    at: Option<(f64, f64)>,
+    /// lu une seule fois, pour le premier élevage à sa portée ; `None` : un tas, dont la quantité est inconnue
+    tank: OnceCell<Option<Tank>>,
+}
+
+struct Tank {
+    stored: BTreeMap<String, f64>,
+    /// place ajoutée par produit ; `None` : fiche illisible
+    adds: Option<BTreeMap<String, f64>>,
+}
+
+impl Extension<'_, '_> {
+    fn tank(&self, catalog: &mut Catalog, cut: &mut Cuts) -> Option<&Tank> {
+        let read = || {
+            let extension = child(self.node, "siloExtension")?;
+            let adds = self.node.attribute("filename").and_then(|f| catalog.barn(f).ok()).map(|b| b.extension.clone()).filter(|e| !e.is_empty());
+            Some(Tank { stored: levels(Some(extension), "node", cut), adds })
+        };
+        self.tank.get_or_init(read).as_ref()
+    }
+}
+
 /// Ce qui est commun à tous les bâtiments de la ferme.
 struct Farm<'a, 'i> {
-    /// cuves et tas de fumier qui agrandissent un élevage voisin
-    extensions: Vec<Node<'a, 'i>>,
+    extensions: Vec<Extension<'a, 'i>>,
     days_per_period: f64,
     /// (consommations, places) changées par un mod
     scaled: (bool, bool),
@@ -436,7 +485,7 @@ struct Farm<'a, 'i> {
     rules: std::sync::Arc<AnimalRules>,
 }
 
-fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog) -> Option<Value> {
+fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog, cut: &mut Cuts) -> Option<Value> {
     let lang = catalog.lang();
     let (id, file) = (p.attribute("uniqueId")?, p.attribute("filename")?);
     let state = child(p, "husbandry")?;
@@ -488,6 +537,7 @@ fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog) -> Option<Value> {
         let sum: Option<f64> = lots.iter().map(|l| Some(l.health? * l.count)).sum();
         put(&mut out, "health", sum.filter(|_| total > 0.0).map(|s| round(s / total, 1)));
         out.insert("clusters".into(), lots.iter().take(MAX_GROUPS).map(|l| group(lang, l, breed(l))).collect::<Vec<_>>().into());
+        put(&mut out, "moreGroups", lots.len().checked_sub(MAX_GROUPS).filter(|n| *n > 0));
     }
     if !farm.scaled.1 {
         put(&mut out, "maxAnimals", barn.places(fenced_area(p), rules.sqm.get(&kind).copied()));
@@ -498,12 +548,12 @@ fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog) -> Option<Value> {
     // --- nourriture ---
     // le jeu n'écrit rien pour une mangeoire vide : 0, si la fiche dit qu'il y en a une
     let saved_food = child(p, "husbandryFood");
-    let food = levels(saved_food, "fillLevel");
+    let food = levels(saved_food, "fillLevel", cut);
     let diet = rules.diets.get(&kind);
     if saved_food.is_some() || barn.food.is_some() {
         out.insert("foodTotal".into(), food.values().fold(0.0, |a, v| a + v).into());
         put(&mut out, "foodCapacity", barn.food);
-        out.insert("food".into(), food_rows(lang, &food, child(p, "husbandryMeadow"), barn.food, diet).into());
+        out.insert("food".into(), food_rows(lang, &food, child(p, "husbandryMeadow"), barn.food, diet, cut).into());
     }
     if let Some(d) = diet {
         let groups: Vec<Value> = d.groups.iter().map(|g| json!({"eatWeight": round(g.share, 4), "productionWeight": round(g.weight, 4)})).collect();
@@ -511,23 +561,21 @@ fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog) -> Option<Value> {
     }
 
     // --- stocks du bâtiment et de ses extensions ---
-    let inside = levels(child(state, "storage"), "node");
+    let inside = levels(child(state, "storage"), "node", cut);
     let mut held = inside.clone();
     let mut capacity: BTreeMap<String, Option<f64>> = barn.stocks.iter().map(|(p, c)| (p.clone(), Some(*c))).collect();
-    let near = |other: &Node| -> Option<bool> { Some(distance(position(*other)?, here?) <= barn.radius?) };
+    let near = |other: &Extension| -> Option<bool> { Some(distance(other.at?, here?) <= barn.radius?) };
     // sans fiche, on ne sait pas quels voisins comptent
     let mut heap = child(p, "manureHeap").is_some() || !known;
     for other in farm.extensions.iter().filter(|o| near(o) == Some(true)) {
-        let Some(extension) = child(*other, "siloExtension") else {
+        let Some(Tank { stored, adds }) = other.tank(catalog, cut) else {
             heap = true;
             continue;
         };
-        let stored = levels(Some(extension), "node");
-        let adds = other.attribute("filename").and_then(|f| catalog.barn(f).ok()).map(|b| b.extension.clone()).filter(|e| !e.is_empty());
         // fiche illisible : ce qu'elle contient se lit, pas la place qu'elle ajoute. Vide, c'est peut-être une cuve à lisier.
         let unsure: Vec<&str> = if stored.is_empty() { vec!["LIQUIDMANURE"] } else { stored.keys().map(String::as_str).collect() };
         for (product, room) in &mut capacity {
-            match &adds {
+            match adds {
                 Some(adds) => *room = room.map(|r| r + adds.get(product).copied().unwrap_or(0.0)),
                 None if unsure.contains(&product.as_str()) => *room = None,
                 None => {}
@@ -545,13 +593,16 @@ fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog) -> Option<Value> {
     if straw && heap {
         products.insert("MANURE".into());
     }
+    if products.len() > MAX_PRODUCTS {
+        cut.insert(Cut::Products);
+    }
     let stock = |product: &str| {
         let room = capacity.get(product).copied().flatten();
         // absent de la sauvegarde : vide, si la fiche dit que ce produit se stocke ici
         tank(held.get(product).copied().or(capacity.get(product).map(|_| 0.0)), room)
     };
     let mut outputs = Vec::new();
-    for product in &products {
+    for product in products.iter().take(MAX_PRODUCTS) {
         match product.as_str() {
             "WATER" => put(&mut out, "water", Some(Value::Object(stock(product)))),
             "STRAW" => put(&mut out, "straw", Some(Value::Object(stock(product)))),
@@ -600,21 +651,27 @@ fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-/// Les élevages de la ferme. `None` si `placeables.xml` est illisible.
-pub fn section(text: &str, ctx: &Context, catalog: &mut Catalog) -> Option<Value> {
+/// Les élevages de la ferme. `None` si `placeables.xml` est illisible. `cut` reçoit les listes coupées.
+pub fn section(text: &str, ctx: &Context, catalog: &mut Catalog, cut: &mut Cuts) -> Option<Value> {
     let doc = document(text).filter(|d| d.root_element().has_tag_name("placeables"))?;
     let placeables: Vec<Node> = children(doc.root_element(), "placeable").filter(|p| attr(*p, "farmId") == Some(ctx.farm as f64)).collect();
     catalog.begin(ctx.mods.iter().map(|(name, ..)| name.as_str()));
-    let (herds, others): (Vec<Node>, Vec<Node>) = placeables.into_iter().partition(|p| child(*p, "husbandry").is_some());
+    let (mut herds, mut others): (Vec<Node>, Vec<Node>) = placeables.into_iter().partition(|p| child(*p, "husbandry").is_some());
+    others.retain(|p| child(*p, "siloExtension").or(child(*p, "manureHeap")).is_some());
+    let found = herds.len();
+    herds.retain(|p| p.attribute("uniqueId").is_none_or(usable_id));
+    if herds.len() < found || herds.len() > MAX_BARNS || others.len() > MAX_BARNS {
+        cut.insert(Cut::Barns);
+    }
     let farm = Farm {
-        extensions: others.into_iter().filter(|p| child(*p, "siloExtension").or(child(*p, "manureHeap")).is_some()).take(MAX_BARNS).collect(),
+        extensions: others.into_iter().take(MAX_BARNS).map(|node| Extension { node, at: position(node), tank: OnceCell::new() }).collect(),
         days_per_period: ctx.days_per_period.max(1.0),
         scaled: ctx.scaled(),
         titles: ctx.mods.iter().filter(|(_, title, _)| !title.is_empty()).map(|(name, title, _)| (name.to_lowercase(), title.clone())).collect(),
         // sans élevage, pas besoin d'ouvrir la carte
         rules: if herds.is_empty() { Default::default() } else { catalog.animal_rules(ctx.map_id) },
     };
-    let list: Vec<Value> = herds.into_iter().take(MAX_BARNS).filter_map(|p| husbandry(p, &farm, catalog)).collect();
+    let list: Vec<Value> = herds.into_iter().take(MAX_BARNS).filter_map(|p| husbandry(p, &farm, catalog, cut)).collect();
     catalog.end();
     Some(list.into())
 }

@@ -29,6 +29,8 @@ pub struct Hints {
     pub game_dir: Option<String>,
     /// `…/Documents/My Games/FarmingSimulator2025` : on y cherche `mods*/` quand le mod ne donne pas le zip
     pub docs_root: Option<PathBuf>,
+    /// dossier du jeu saisi par le joueur dans les Paramètres ; vide = aucun
+    pub typed_game: String,
     pub cache_dir: PathBuf,
     /// côté maximal d'une texture sur cette carte graphique ; une image plus grande est réduite
     pub max_side: Option<usize>,
@@ -168,17 +170,43 @@ fn from_zip(zip: &Path) -> Option<Source> {
     guess_in_zip(zip).map(|entry| Source::Zip { zip: zip.to_path_buf(), entry })
 }
 
+/// Un chemin réseau de Windows (`//hôte/partage`, `\\?\…`). Le simple fait de tester son existence contacte l'hôte et peut lui
+/// envoyer l'empreinte du mot de passe Windows.
+fn is_network(path: &str) -> bool {
+    let p = path.trim_start().replace('\\', "/");
+    p.starts_with("//") || p.starts_with("/??/")
+}
+
+/// Un chemin écrit par le mod ou par la carte peut-il être ouvert ? Sur le réseau, seulement dans un dossier choisi par le joueur
+/// (`own`). Compare des textes : rien n'est touché.
+fn may_open(path: &str, own: &[PathBuf]) -> bool {
+    let plain = |p: &str| p.trim().replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let path = plain(path);
+    if !is_network(&path) {
+        return true;
+    }
+    let inside = |dir: &PathBuf| {
+        let dir = plain(&dir.to_string_lossy());
+        is_network(&dir) && path.strip_prefix(&dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    !path.split('/').any(|step| step == "..") && own.iter().any(inside)
+}
+
 fn locate(h: &Hints) -> Result<Source, Missing> {
-    if let Some(s) = h.image_path.as_deref().and_then(from_declared) {
+    let declared = [&h.image_path, &h.mod_file, &h.game_dir].map(|p| p.as_deref());
+    // un partage choisi par le joueur (Documents, mods ou jeu sur un serveur) continue à marcher ; cherché seulement si besoin
+    let own = if declared.iter().flatten().any(|p| is_network(p)) { crate::catalog::player_folders(h.docs_root.as_deref(), &h.typed_game) } else { Vec::new() };
+    let [image_path, mod_file, game_dir] = declared.map(|p| p.filter(|p| may_open(p, &own)));
+    if let Some(s) = image_path.and_then(from_declared) {
         return Ok(s);
     }
-    if let Some(s) = h.mod_file.as_deref().and_then(|z| from_zip(Path::new(z))) {
+    if let Some(s) = mod_file.and_then(|z| from_zip(Path::new(z))) {
         return Ok(s);
     }
     let l = h.map_id.to_ascii_lowercase();
     // carte de base : fichier en clair dans l'installation du jeu
     if matches!(l.as_str(), "mapus" | "mapeu" | "mapas") {
-        if let Some(g) = &h.game_dir {
+        if let Some(g) = game_dir {
             // le dossier s'écrit mapUS / mapEU / mapAS
             let f = Path::new(g).join("data").join("maps").join(format!("map{}", l[3..].to_ascii_uppercase())).join("textures").join("ui").join("overview.dds");
             if f.is_file() {
@@ -191,7 +219,8 @@ fn locate(h: &Hints) -> Result<Source, Missing> {
         if modname.to_ascii_lowercase().starts_with("pdlc_") {
             return Err(Missing::Dlc);
         }
-        if let Some(root) = &h.docs_root {
+        // un nom, pas un chemin : `join` abandonnerait le dossier des mods pour un chemin absolu ou réseau
+        if let Some(root) = h.docs_root.as_ref().filter(|_| !modname.contains(['/', '\\', ':'])) {
             if let Ok(rd) = std::fs::read_dir(root) {
                 let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("mods")).unwrap_or(false)).collect();
                 dirs.sort();
@@ -445,16 +474,23 @@ fn write_png(path: &Path, size: [usize; 2], rgb: &[u8]) -> bool {
 // Chargement
 // ---------------------------------------------------------------------------------------------------------------------------
 
-fn read_source(src: &Source) -> Result<Vec<u8>, String> {
+/// Octets lus au plus dans une image : 16 384² en BC3 avec ses réductions tient dedans. L'image principale est au début du fichier : une
+/// image coupée ici se décode si elle y est entière, et sinon est annoncée tronquée.
+const MAX_IMAGE: u64 = 400 * 1024 * 1024;
+
+fn read_source(src: &Source, limit: u64) -> Result<Vec<u8>, String> {
+    // la taille annoncée par un zip n'est pas crue : la mémoire est prise au fil de la lecture
+    let read = |source: &mut dyn Read| {
+        let mut v = Vec::new();
+        source.take(limit).read_to_end(&mut v).map(|_| v).map_err(|e| e.to_string())
+    };
     match src {
-        Source::File(p) => std::fs::read(p).map_err(|e| e.to_string()),
+        Source::File(p) => read(&mut std::fs::File::open(p).map_err(|e| e.to_string())?),
         Source::Zip { zip, entry } => {
             let f = std::fs::File::open(zip).map_err(|e| e.to_string())?;
             let mut a = zip::ZipArchive::new(std::io::BufReader::new(f)).map_err(|e| e.to_string())?;
             let mut e = a.by_name(entry).map_err(|e| e.to_string())?;
-            let mut v = Vec::with_capacity(e.size() as usize);
-            e.read_to_end(&mut v).map_err(|e| e.to_string())?;
-            Ok(v)
+            read(&mut e)
         }
     }
 }
@@ -500,7 +536,7 @@ fn load_full(h: &Hints) -> Result<Loaded, Missing> {
             return Ok(l);
         }
     }
-    let bytes = read_source(&src).map_err(Missing::Unreadable)?;
+    let bytes = read_source(&src, MAX_IMAGE).map_err(Missing::Unreadable)?;
     let (size, rgb) = decode_center(&bytes).map_err(Missing::Unreadable)?;
     let _ = std::fs::create_dir_all(&h.cache_dir);
     if write_png(&png_path, size, &rgb) {
@@ -625,6 +661,77 @@ mod tests {
         assert_eq!(load(&dlc2).err(), Some(Missing::Dlc));
         let unknown = Hints { map_id: "Rien".into(), cache_dir: dir.join("c"), ..Default::default() };
         assert_eq!(load(&unknown).err(), Some(Missing::NotFound));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Un chemin réseau écrit par une carte n'est jamais ouvert, sauf dans un dossier du joueur. Sous Linux « //tmp/x » désigne
+    /// « /tmp/x » : l'image existe donc bel et bien, et seul le refus l'écarte.
+    #[test]
+    fn network_paths_from_a_map_are_never_opened() {
+        let dir = std::env::temp_dir().join(format!("almanach_mapimg_net_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ui = dir.join("share/data/maps/mapEU/textures/ui");
+        std::fs::create_dir_all(&ui).unwrap();
+        std::fs::write(ui.join("overview.dds"), synthetic_bc1(64, 64, |_, _| 0)).unwrap();
+        let zip = dir.join("share/Carte.zip");
+        crate::save::tests::write_zip(&zip, &[("maps/overview.dds".into(), synthetic_bc1(64, 64, |_, _| 0))]);
+        let net = |p: &Path| format!("/{}", p.display());
+        let base = Hints { map_id: "X.Carte".into(), cache_dir: dir.join("c"), ..Default::default() };
+        let hostile = [
+            Hints { image_path: Some(net(&ui.join("overview.png"))), ..base.clone() },
+            Hints { image_path: Some(net(&ui.join("overview.png")).replacen("//", "\\\\", 1)), ..base.clone() },
+            Hints { image_path: Some(format!("{}/maps/overview.png", net(&zip))), ..base.clone() },
+            Hints { mod_file: Some(net(&zip)), ..base.clone() },
+            Hints { map_id: "MapEU".into(), game_dir: Some(format!("{}/", net(&dir.join("share")))), ..base.clone() },
+            // l'identifiant de la carte sert de nom de fichier
+            Hints { map_id: format!("{}.Carte", net(&zip.with_extension(""))), docs_root: Some(dir.clone()), ..base.clone() },
+        ];
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        for h in &hostile {
+            assert_eq!(locate(h), Err(Missing::NotFound), "{h:?}");
+        }
+        // le même chemin dans le partage du joueur : son dossier FS25, ses mods déplacés, le jeu qu'il a saisi
+        let shared = PathBuf::from(net(&dir.join("share")));
+        for h in &hostile[..4] {
+            assert!(locate(&Hints { docs_root: Some(shared.clone()), ..h.clone() }).is_ok(), "{h:?}");
+        }
+        let docs = dir.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("gameSettings.xml"), format!("<gameSettings><modsDirectoryOverride active=\"true\" directory=\"{}/\"/></gameSettings>", shared.display())).unwrap();
+        assert!(locate(&Hints { docs_root: Some(docs), ..hostile[3].clone() }).is_ok());
+        std::fs::create_dir_all(dir.join("share/data/vehicles")).unwrap();
+        assert!(locate(&Hints { typed_game: shared.display().to_string(), ..hostile[4].clone() }).is_ok());
+
+        let own = [PathBuf::from("\\\\NAS\\Jeux"), PathBuf::from("D:\\Jeux")];
+        for (path, open) in [("//nas/jeux/mods/a.zip", true), ("\\\\nas\\Jeux", true), ("//nas/jeux2/a.zip", false), ("//nas/jeux/../autre/a.zip", false), ("//autre/x.png", false), ("/\\autre/x.png", false), ("\\\\?\\UNC\\autre\\x.png", false), ("/??/UNC/autre/x.png", false), (" //autre/x.png", false), ("C:/Jeux/a.zip", true)] {
+            assert_eq!(may_open(path, &own), open, "{path}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Un zip qui annonce une image de 4 Go, et une image plus longue que la limite.
+    #[test]
+    fn an_announced_size_is_not_trusted() {
+        let dir = std::env::temp_dir().join(format!("almanach_mapimg_size_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (zip, entry) = (dir.join("a.zip"), "maps/overview.dds".to_string());
+        let image = synthetic_bc1(64, 64, |_, _| 0x07E0);
+        crate::save::tests::write_zip(&zip, &[(entry.clone(), image.clone())]);
+        // la taille dépliée dans l'index du zip : 24 octets après le début de l'entrée
+        let mut bytes = std::fs::read(&zip).unwrap();
+        let index = bytes.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        bytes[index + 24..index + 28].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        std::fs::write(&zip, bytes).unwrap();
+        let src = Source::Zip { zip, entry };
+        let size = zip::ZipArchive::new(std::fs::File::open(dir.join("a.zip")).unwrap()).unwrap().by_name("maps/overview.dds").unwrap().size();
+        assert_eq!(size, 0xFFFF_FFF0, "le zip ment bien");
+        let read = read_source(&src, MAX_IMAGE).unwrap_or_default();
+        assert!(read.capacity() < 1024 * 1024 && (read.is_empty() || read == image), "{} octets réservés", read.capacity());
+        assert_eq!(read_source(&src, 200).unwrap().len(), 200, "jamais plus que la limite");
+        std::fs::write(dir.join("b.dds"), &image).unwrap();
+        assert_eq!(read_source(&Source::File(dir.join("b.dds")), 200).unwrap().len(), 200);
+        assert_eq!(read_source(&Source::File(dir.join("b.dds")), MAX_IMAGE).unwrap(), image);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

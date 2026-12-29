@@ -11,7 +11,7 @@ use crate::i18n::{tr, trf};
 use crate::settings::{Lang, Settings};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,9 +35,21 @@ const SPARE: [&str; 3] = [VEHICLES, PLACEABLES, FOOD_SCALING];
 
 /// Taille maximale d'un fichier lu (les vrais font moins de 1 Mo).
 const MAX_FILE: u64 = 16 * 1024 * 1024;
-/// Distance maximale entre deux « < » : une balise démesurée bloquerait la recherche des attributs en double.
-const MAX_TAG: usize = 64 * 1024;
+/// Longueur maximale d'une balise : ses attributs sont comparés deux à deux pour trouver les doublons.
+const MAX_TAG: usize = 16 * 1024;
+/// Balises imbriquées et déclarations `xmlns` : la bibliothèque recopie à chaque niveau celles du parent, ce qui épuiserait la mémoire.
+const MAX_NESTING: usize = 256;
+const MAX_NAMESPACES: usize = 64;
 const MAX_NODES: u32 = 500_000;
+
+// Listes d'une sauvegarde : très au-dessus d'une vraie partie. Une liste coupée est signalée à l'écran (`Cut`).
+const MAX_FARMS: usize = 64;
+/// Prêts en cours affichés, et prêts remboursés comptés.
+const MAX_LOANS: usize = 200;
+const MAX_REPAID: usize = 1000;
+const MAX_YEARS: usize = 100;
+/// Longueur d'un identifiant du jeu (une quarantaine de caractères en vrai) : il est recopié à chaque objet qui le cite.
+const MAX_ID: usize = 128;
 
 const HOUR_MS: f64 = 3_600_000.0;
 const DAY_MS: f64 = 24.0 * HOUR_MS;
@@ -45,6 +57,12 @@ const DAY_MS: f64 = 24.0 * HOUR_MS;
 /// Le jeu écrit ses fichiers un par un : on ne lit la sauvegarde que si plus rien n'y a bougé depuis ce délai.
 pub const QUIET: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_secs(5);
+
+/// Délai avant de relire une sauvegarde refusée qui n'a pas changé : 5 s, puis le double à chaque échec, 5 min 20 au plus.
+fn retry_after(failures: u32) -> Duration {
+    RETRY * 2u32.pow(failures.min(6))
+}
+
 const SCAN_EVERY: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +91,45 @@ impl Problem {
     }
 }
 
+/// Une liste de la sauvegarde lue en partie seulement : l'écran qui la montre le dit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Cut {
+    Vehicles,
+    /// outils attelés ou réservoirs d'un véhicule
+    Details,
+    Loans,
+    Years,
+    Barns,
+    /// produits d'un élevage
+    Products,
+}
+
+pub type Cuts = BTreeSet<Cut>;
+
+impl Cut {
+    pub const ALL: [Cut; 6] = [Cut::Vehicles, Cut::Details, Cut::Loans, Cut::Years, Cut::Barns, Cut::Products];
+
+    pub fn text(self, lang: Lang) -> String {
+        match self {
+            Cut::Vehicles => trf(lang, "source.cut_vehicles", &[("n", &crate::fleet::MAX_VEHICLES)]),
+            Cut::Details => tr(lang, "source.cut_details").into(),
+            Cut::Loans => trf(lang, "source.cut_loans", &[("n", &MAX_LOANS)]),
+            Cut::Years => trf(lang, "source.cut_years", &[("n", &MAX_YEARS)]),
+            Cut::Barns => trf(lang, "source.cut_barns", &[("n", &crate::herd::MAX_BARNS)]),
+            Cut::Products => tr(lang, "source.cut_products").into(),
+        }
+    }
+}
+
+pub fn cut_farms_text(lang: Lang) -> String {
+    trf(lang, "source.cut_farms", &[("n", &MAX_FARMS)])
+}
+
+/// Un identifiant démesuré est ignoré, et l'objet qui le porte est compté comme non lu.
+pub fn usable_id(id: &str) -> bool {
+    id.len() <= MAX_ID
+}
+
 /// Ce que l'on sait d'une sauvegarde avant de choisir la ferme.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
@@ -83,6 +140,8 @@ pub struct Info {
     /// « AAAA-MM-JJ »
     pub date: String,
     pub farms: Vec<(i64, String)>,
+    /// la sauvegarde en déclare plus que `MAX_FARMS` : la liste est coupée
+    pub more_farms: bool,
 }
 
 /// Une sauvegarde du dossier du jeu.
@@ -121,6 +180,8 @@ pub struct SaveView {
     pub no_vehicles: bool,
     /// la même chose pour `placeables.xml`, où sont les élevages
     pub no_animals: bool,
+    /// listes lues en partie seulement
+    pub cut: Cuts,
     /// dossier du jeu installé, d'où viennent les fiches des véhicules et des bâtiments
     pub game: Option<PathBuf>,
     /// le jeu n'est pas dans le dossier saisi par le joueur
@@ -242,16 +303,20 @@ fn read_dir(dir: &Path) -> Result<Files, Problem> {
 fn read_zip(path: &Path) -> Result<Files, Problem> {
     let file = std::fs::File::open(path).map_err(|_| Problem::BadZip)?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|_| Problem::BadZip)?;
-    // dossier dans le zip -> fichiers voulus qu'il contient
-    let mut dirs: BTreeMap<String, Vec<(&'static str, usize)>> = BTreeMap::new();
+    // dossier dans le zip -> fichiers voulus qu'il contient, un seul par nom : des noms qui ne diffèrent que par la casse ne sont pas
+    // tous décompressés, celui écrit comme le jeu l'écrit passe devant
+    let mut dirs: BTreeMap<String, BTreeMap<&'static str, usize>> = BTreeMap::new();
     for i in 0..zip.len() {
         let Some(Ok(name)) = zip.name_for_index(i).map(|n| n.map(|n| n.replace('\\', "/"))) else { continue };
         let (dir, file) = name.rsplit_once('/').unwrap_or(("", &name));
         if let Some(wanted) = WANTED.iter().find(|w| w.eq_ignore_ascii_case(file)) {
-            dirs.entry(dir.to_string()).or_default().push((*wanted, i));
+            let found = dirs.entry(dir.to_string()).or_default();
+            if *wanted == file || !found.contains_key(wanted) {
+                found.insert(*wanted, i);
+            }
         }
     }
-    dirs.retain(|_, found| found.iter().any(|(w, _)| *w == CAREER));
+    dirs.retain(|_, found| found.contains_key(CAREER));
     // la sauvegarde la moins enfouie ; deux au même niveau : on ne choisit pas à la place du joueur
     let depth = |dir: &str| if dir.is_empty() { 0 } else { 1 + dir.matches('/').count() };
     let top = dirs.keys().map(|d| depth(d)).min().ok_or(Problem::NotASave)?;
@@ -267,11 +332,54 @@ fn read_zip(path: &Path) -> Result<Files, Problem> {
 
 // --- XML ----------------------------------------------------------------------------------------------------------------
 
+/// Ce qui peut rendre un XML très coûteux à analyser : sa plus longue balise, sa profondeur, ses déclarations `xmlns`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Shape {
+    tag: usize,
+    nesting: usize,
+    namespaces: usize,
+}
+
+/// Mesure un XML en une passe, avant de l'analyser. `None` : une balise, un commentaire ou un texte brut n'est pas refermé.
+fn shape(text: &str) -> Option<Shape> {
+    let mut out = Shape::default();
+    let (mut at, mut depth) = (0, 0usize);
+    while let Some(start) = text[at..].find('<').map(|i| at + i) {
+        let rest = &text[start..];
+        // ni balises ni attributs là-dedans : la longueur ne coûte rien
+        let raw = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")].into_iter().find(|(open, _)| rest.starts_with(open));
+        if let Some((open, close)) = raw {
+            at = start + open.len() + rest[open.len()..].find(close)? + close.len();
+            continue;
+        }
+        // un « > » entre guillemets ne ferme pas la balise
+        let mut quote = None;
+        let len = rest.bytes().position(|b| {
+            match quote {
+                Some(q) if q == b => quote = None,
+                Some(_) => {}
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                None => return b == b'>',
+            }
+            false
+        })?;
+        let tag = &rest[..len];
+        if tag.starts_with("</") {
+            depth = depth.saturating_sub(1);
+        } else if !tag.ends_with('/') {
+            depth += 1;
+        }
+        out.tag = out.tag.max(len);
+        out.nesting = out.nesting.max(depth);
+        out.namespaces += tag.matches("xmlns").count();
+        at = start + len + 1;
+    }
+    Some(out)
+}
+
 /// Un XML non fiable ; `None` s'il est mal formé ou démesuré.
 pub fn document(text: &str) -> Option<Document<'_>> {
-    if text.split('<').any(|part| part.len() > MAX_TAG) {
-        return None;
-    }
+    shape(text).filter(|s| s.tag <= MAX_TAG && s.nesting <= MAX_NESTING && s.namespaces <= MAX_NAMESPACES)?;
     // les DTD restent refusées (réglage par défaut) : pas d'entités à déplier
     let options = ParsingOptions { nodes_limit: MAX_NODES, ..Default::default() };
     Document::parse_with_options(text, options).ok()
@@ -335,13 +443,19 @@ fn info(files: &Files) -> Result<Info, Problem> {
     let career = parse(files, CAREER, "careerSavegame")?;
     let settings = career_settings(&career)?;
     let farms = parse(files, FARMS, "farms")?;
-    let farms: Vec<(i64, String)> = children(farms.root_element(), "farm")
-        .filter_map(|f| Some((attr(f, "farmId")? as i64, clean(f.attribute("name").unwrap_or("")))))
-        .filter(|(id, _)| *id > 0)
+    // sans doublon : `build` lit la première ferme qui porte le numéro
+    let mut seen = HashSet::new();
+    let mut farms: Vec<(i64, String)> = children(farms.root_element(), "farm")
+        .filter_map(|f| Some((attr(f, "farmId")? as i64, f)))
+        .filter(|(id, _)| *id > 0 && seen.insert(*id))
+        .take(MAX_FARMS + 1)
+        .map(|(id, f)| (id, clean(f.attribute("name").unwrap_or(""))))
         .collect();
     if farms.is_empty() {
         return Err(Problem::NoFarm);
     }
+    let more_farms = farms.len() > MAX_FARMS;
+    farms.truncate(MAX_FARMS);
     let text = |name: &str| child_text(settings, name);
     Ok(Info {
         id: fingerprint(&[&text("mapId"), &text("creationDate"), &text("savegameName"), &text("initialMoney")]),
@@ -349,6 +463,7 @@ fn info(files: &Files) -> Result<Info, Problem> {
         map: text("mapTitle"),
         date: text("saveDate"),
         farms,
+        more_farms,
     })
 }
 
@@ -361,6 +476,7 @@ struct Built {
     hour: i64,
     minute: i64,
     money: f64,
+    cut: Cuts,
 }
 
 pub fn put(map: &mut Map<String, Value>, key: &str, value: Option<impl Into<Value>>) {
@@ -492,17 +608,21 @@ fn counts(files: &Files, farm: i64) -> Result<Option<Value>, Problem> {
     let mut out = Map::new();
     out.insert("farmlandsOwned".into(), owned.len().into());
     if let Some(fields) = parse_optional(files, FIELDS, "fields")? {
-        out.insert("fieldsOwned".into(), children(fields.root_element(), "field").filter(|f| f.attribute("id").is_some_and(|id| owned.contains(&id))).count().into());
+        let owned: HashSet<&str> = owned.into_iter().collect();
+        out.insert("fieldsOwned".into(), children(fields.root_element(), "field").filter(|f| f.attribute("id").is_some_and(|id| owned.contains(id))).count().into());
     }
     Ok(Some(Value::Object(out)))
 }
 
 /// Prêts du mod « Bank And Credit ». Seulement ce que le fichier contient : la capacité d'emprunt et le patrimoine dépendent de la
 /// valeur des biens, que le mod calcule en jeu. `None` si un prêt n'a pas la forme attendue : mieux vaut ne rien dire de la dette.
-fn bank(root: Node, farm: i64, version: Option<&str>) -> Option<Value> {
+/// La dette compte tous les prêts, même ceux qu'une liste coupée ne montre pas.
+fn bank(root: Node, farm: i64, version: Option<&str>) -> Option<(Value, Cuts)> {
     let mine = |n: &Node| attr(*n, "farmId") == Some(farm as f64);
     let numbers = |n: Node, keys: &[&str]| -> Option<Map<String, Value>> { keys.iter().map(|k| Some((k.to_string(), attr(n, k)?.into()))).collect() };
+    let mut cut = Cuts::new();
     let mut loans = Vec::new();
+    let (mut active, mut repaid) = (0, 0);
     let mut outstanding = 0.0;
     for l in children(root, "loan").filter(mine) {
         let mut loan = numbers(l, &["id", "type", "amount", "restAmount", "interestRate", "riskLevel", "duration", "restDuration", "monthlyPayment"])?;
@@ -518,6 +638,12 @@ fn bank(root: Node, farm: i64, version: Option<&str>) -> Option<Value> {
         if !paid_off {
             outstanding += attr(l, "restAmount")?;
         }
+        let (kept, max) = if paid_off { (&mut repaid, MAX_REPAID) } else { (&mut active, MAX_LOANS) };
+        if *kept == max {
+            cut.insert(Cut::Loans);
+            continue;
+        }
+        *kept += 1;
         loans.push(loan);
     }
     let mut out = Map::new();
@@ -526,7 +652,8 @@ fn bank(root: Node, farm: i64, version: Option<&str>) -> Option<Value> {
     out.insert("outstanding".into(), outstanding.into());
     if let Some(m) = child(root, "rateModel") {
         if let (Some(base), Some(trend)) = (attr(m, "currentRate"), attr(m, "trend")) {
-            let history: Vec<_> = children(m, "history").filter_map(|h| numbers(h, &["year", "rate"])).collect();
+            // pas affiché : une borne suffit
+            let history: Vec<_> = children(m, "history").take(1000).filter_map(|h| numbers(h, &["year", "rate"])).collect();
             let mut rate = Map::from_iter([("base".to_string(), base.into()), ("trend".to_string(), trend.into()), ("history".to_string(), history.into())]);
             put(&mut rate, "trendMonthsRemaining", attr(m, "trendMonthsRemaining"));
             out.insert("rate".into(), Value::Object(rate));
@@ -536,9 +663,13 @@ fn bank(root: Node, farm: i64, version: Option<&str>) -> Option<Value> {
     if let Some(report) = child(root, "annualReport") {
         let mut years: Vec<_> = children(report, "entry").filter(mine).filter_map(|e| numbers(e, &["year", "interestPaid", "principalPaid", "loansOpened", "loansClosed"])).collect();
         years.sort_by(|a, b| a["year"].as_f64().unwrap_or(0.0).total_cmp(&b["year"].as_f64().unwrap_or(0.0)));
+        if years.len() > MAX_YEARS {
+            cut.insert(Cut::Years);
+            years.drain(..years.len() - MAX_YEARS); // les plus récentes restent
+        }
         out.insert("years".into(), years.into());
     }
-    Some(Value::Object(out))
+    Some((Value::Object(out), cut))
 }
 
 fn build(files: &Files, farm_id: i64) -> Result<Built, Problem> {
@@ -567,9 +698,13 @@ fn build(files: &Files, farm_id: i64) -> Result<Built, Problem> {
     )];
     // Bank And Credit remet le prêt du jeu à 0 : le prêt de `farms.xml` ne vaut que sans ce mod
     let loan = if bank_version.is_none() { attr(farm, "loan") } else { None };
+    let mut cut = Cuts::new();
     if bank_version.is_some() {
         if let Some(doc) = parse_optional(files, BANK, "bankcredit")? {
-            sections.extend(bank(doc.root_element(), farm_id, bank_version.as_deref()).map(|b| ("bank", b)));
+            if let Some((bank, lists)) = bank(doc.root_element(), farm_id, bank_version.as_deref()) {
+                sections.push(("bank", bank));
+                cut.extend(lists);
+            }
         }
     }
 
@@ -589,7 +724,7 @@ fn build(files: &Files, farm_id: i64) -> Result<Built, Problem> {
     sections.push(("finances", Value::Object(finances)));
 
     let (hour, minute) = clock.hour_minute();
-    Ok(Built { sections, game_time: clock.json(), hour: clock.monotonic * 24 + hour, minute, money })
+    Ok(Built { sections, game_time: clock.json(), hour: clock.monotonic * 24 + hour, minute, money, cut })
 }
 
 /// Les mods que la sauvegarde déclare : (nom, titre, version).
@@ -600,12 +735,12 @@ fn mods(files: &Files) -> Vec<(String, String, String)> {
 }
 
 /// La section des véhicules ; `None` si `vehicles.xml` est absent ou illisible.
-fn vehicles(files: &Files, farm: i64, catalog: &mut Catalog) -> Option<Value> {
-    crate::fleet::section(files.get(VEHICLES)?, farm, &mods(files), catalog)
+fn vehicles(files: &Files, farm: i64, catalog: &mut Catalog, cut: &mut Cuts) -> Option<Value> {
+    crate::fleet::section(files.get(VEHICLES)?, farm, &mods(files), catalog, cut)
 }
 
 /// La section des élevages ; `None` si `placeables.xml` est absent ou illisible.
-fn husbandries(files: &Files, farm: i64, catalog: &mut Catalog) -> Option<Value> {
+fn husbandries(files: &Files, farm: i64, catalog: &mut Catalog, cut: &mut Cuts) -> Option<Value> {
     let career = parse(files, CAREER, "careerSavegame").ok()?;
     let env = parse(files, ENVIRONMENT, "environment").ok()?;
     let clock = Clock::read(env.root_element())?;
@@ -616,7 +751,7 @@ fn husbandries(files: &Files, farm: i64, catalog: &mut Catalog) -> Option<Value>
         mods: &mods(files),
         scaling: files.get(FOOD_SCALING).map(String::as_str),
     };
-    crate::herd::section(files.get(PLACEABLES)?, &ctx, catalog)
+    crate::herd::section(files.get(PLACEABLES)?, &ctx, catalog, cut)
 }
 
 // --- suivi --------------------------------------------------------------------------------------------------------------
@@ -641,6 +776,8 @@ pub struct Follower {
     seen: Option<(Result<Place, Problem>, Instant)>,
     read: Option<Result<Place, Problem>>,
     tried: Option<Instant>,
+    /// relectures ratées de la même version : chacune éloigne la suivante
+    failures: u32,
     current: Option<Content>,
     view: SaveView,
     /// base d'historique de la partie et de la ferme affichées
@@ -655,7 +792,7 @@ pub struct Follower {
 
 impl Follower {
     pub fn new(quiet: Duration) -> Self {
-        Self { catalog: Catalog::default(), quiet, path: None, seen: None, read: None, tried: None, current: None, view: SaveView::default(), key: String::new(), db: None, db_tried: None, point: None, scanned: None, known: HashMap::new() }
+        Self { catalog: Catalog::default(), quiet, path: None, seen: None, read: None, tried: None, failures: 0, current: None, view: SaveView::default(), key: String::new(), db: None, db_tried: None, point: None, scanned: None, known: HashMap::new() }
     }
 
     /// Un tour. Renvoie true si l'affichage doit changer.
@@ -695,11 +832,12 @@ impl Follower {
             self.seen = Some((now.clone(), Instant::now()));
         }
         let still = self.seen.as_ref().is_some_and(|(_, since)| since.elapsed() >= self.quiet);
-        let retry = self.view.problem.is_some() && self.tried.map_or(true, |t| t.elapsed() >= RETRY);
+        let retry = self.view.problem.is_some() && self.tried.map_or(true, |t| t.elapsed() >= retry_after(self.failures));
         if !still || (self.read.as_ref() == Some(&now) && !retry) {
             return None;
         }
         self.tried = Some(Instant::now());
+        self.failures = if self.read.as_ref() == Some(&now) { self.failures + 1 } else { 0 };
         let result = now.clone().and_then(|place| {
             let files = read_files(&place)?;
             let info = info(&files)?;
@@ -740,13 +878,16 @@ impl Follower {
             }
         };
         // les fiches se lisent sur le disque : avant de prendre le verrou de l'affichage
+        self.view.cut = Cuts::new();
         if let (Some(b), Some(id)) = (&mut built, farm) {
-            let fleet = vehicles(&content.files, id, &mut self.catalog);
+            let mut cut = std::mem::take(&mut b.cut);
+            let fleet = vehicles(&content.files, id, &mut self.catalog, &mut cut);
             self.view.no_vehicles = fleet.is_none();
             b.sections.extend(fleet.map(|v| ("vehicles", v)));
-            let herds = husbandries(&content.files, id, &mut self.catalog);
+            let herds = husbandries(&content.files, id, &mut self.catalog, &mut cut);
             self.view.no_animals = herds.is_none();
             b.sections.extend(herds.map(|v| ("husbandries", v)));
+            self.view.cut = cut;
         }
         let key = farm.map(|id| format!("sauvegarde-{}-f{id}", content.info.id)).unwrap_or_default();
         let modified = content.modified;

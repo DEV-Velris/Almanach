@@ -155,11 +155,37 @@ pub fn ago(lang: Lang, secs: u64) -> String {
     trf(lang, key, &[("n", &n)])
 }
 
+/// Remplace « C:/Users/<nom> » par « ~ » : une erreur Lua peut citer un chemin complet. Sans séparateur après le nom, le reste du
+/// mot part avec lui : mieux vaut en cacher trop.
+fn hide_home(text: &str) -> String {
+    let lower = text.to_ascii_lowercase(); // mêmes positions que `text`
+    let separator = ['/', '\\'];
+    let (mut out, mut at) = (String::new(), 0);
+    while let Some(found) = lower[at..].find("users").map(|i| at + i) {
+        let after = &text[found + "users".len()..];
+        let name = after.trim_start_matches(separator);
+        if name.len() == after.len() {
+            out.push_str(&text[at..found + "users".len()]);
+            at = found + "users".len();
+            continue;
+        }
+        let before = &text[at..found];
+        // la lettre du disque part aussi
+        let disk = before.trim_end_matches(separator).strip_suffix(':').and_then(|d| d.strip_suffix(|c: char| c.is_ascii_alphabetic()));
+        out.push_str(disk.unwrap_or(before));
+        out.push('~');
+        let end = name.find(separator).or_else(|| name.find([' ', '"', '\'', '\n'])).unwrap_or(name.len());
+        at = text.len() - name.len() + end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 /// Le diagnostic en texte brut, à coller dans une conversation.
 pub fn text(r: &Report, lang: Lang, app_version: &str) -> String {
     let mut o = String::new();
     let mut line = |l: &str| {
-        o.push_str(l);
+        o.push_str(&hide_home(l));
         o.push('\n');
     };
     line(&trf(lang, "diagnostic.report_header", &[("app", &app_version), ("mod", &EXPECTED_MOD)]));
@@ -305,6 +331,23 @@ mod tests {
         assert!(t.contains("Almanach 0.20.0") && t.contains("ERREUR fields: boom") && t.contains("0.8.0.0: rendement et taux de semis"), "{t}");
         // les fichiers jamais écrits sont signalés
         assert!(r.files.iter().any(|f| f.0 == "bank" && f.1.is_none()));
+    }
+
+    #[test]
+    fn copied_errors_do_not_name_the_player() {
+        for (error, shown) in [
+            ("C:/Users/Jean Dupont/Documents/My Games/x.lua:12: attempt", "~/Documents/My Games/x.lua:12: attempt"),
+            ("open 'c:\\users\\jean\\mods\\a.zip' and D:/Users/Jean/b", "open '~\\mods\\a.zip' and ~/b"),
+            ("...Users/Jean/a.lua", "...~/a.lua"),
+            ("no file C:/Users/Jean", "no file ~"),
+            ("table 'users' is nil, é", "table 'users' is nil, é"),
+        ] {
+            assert_eq!(hide_home(error), shown);
+        }
+        let mut snap = Snapshot::default();
+        put(&mut snap, "status", serde_json::json!({"mod": EXPECTED_MOD, "errors": {"fields": "C:/Users/Jean/a.lua:1: boom"}, "timingMs": {}}));
+        let t = text(&report(&snap, Lang::Fr), Lang::Fr, "x");
+        assert!(t.contains("~/a.lua:1: boom") && !t.contains("Jean"), "{t}");
     }
 
     #[test]

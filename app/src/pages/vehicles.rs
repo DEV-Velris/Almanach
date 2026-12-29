@@ -417,6 +417,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
             parts.push(trf(lang, "source.fleet_value", &[("value", &fmt_int(lang, value_total)), ("n", &valued), ("total", &all.len())]));
         }
         ui.add(egui::Label::new(muted(parts.join(" · "))).wrap());
+        super::source::cut_notes(ui, lang, snap, &[crate::save::Cut::Vehicles, crate::save::Cut::Details]);
         for (text, fixable) in missing_sheets(lang, &all) {
             ui.add(egui::Label::new(RichText::new(text).size(12.0).color(if fixable { pal().orange } else { pal().muted })).wrap());
         }

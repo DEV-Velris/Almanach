@@ -441,9 +441,18 @@ mod tests {
             ("failed", view(&|v| *v = SaveView { chosen: true, problem: Some(Problem::NotASave), ..Default::default() })),
             ("farms", view(&|v| {
                 v.farm = None;
+                v.info.as_mut().unwrap().more_farms = true;
                 v.info.as_mut().unwrap().farms = vec![(1, "Les Essarts".into()), (2, "La Ferme au nom vraiment très très long du bout du chemin".into()), (3, String::new()), (4, "Haut-Pré".into())];
             })),
         ]
+    }
+
+    /// La même sauvegarde, comme si toutes ses listes avaient été coupées.
+    fn with_cuts(mut snap: Snapshot) -> Snapshot {
+        let mut save = crate::save::SaveView::clone(snap.save.as_ref().unwrap());
+        save.cut = crate::save::Cut::ALL.into();
+        snap.save = Some(Arc::new(save));
+        snap
     }
 
     /// Ferme et Finances d'après une sauvegarde (inventée, puis réelle si `ALMANACH_SAVE_TEST` la désigne), fenêtre entière.
@@ -454,6 +463,7 @@ mod tests {
         let mut sets = vec![("invented", crate::save::tests::invented_snapshot(None)), ("bank_unread", crate::save::tests::invented_snapshot(Some(false)))];
         sets.push(("fleet", crate::save::tests::invented_fleet("render_farm", Lang::Fr, true, "0.9.2.8")));
         sets.push(("herds", crate::save::tests::invented_herds("render_farm_herds", Lang::Fr, true, crate::herd::tests::MAP)));
+        sets.push(("cut", with_cuts(crate::save::tests::invented_snapshot(Some(true)))));
         sets.extend(crate::save::tests::real_snapshot(Lang::Fr, true, true).map(|s| ("real", s)));
         for (name, snap) in &sets {
             let mut hist = crate::history::HistoryView::default();
@@ -488,6 +498,7 @@ mod tests {
             for id in ["tracteur", "connue"] {
                 vehicles_frame((900.0, 600.0), lang, &bare, id).save(&dir.join(format!("save_vehicles_nogame_{id}_{lang:?}.png")));
             }
+            vehicles_frame((900.0, 800.0), lang, &with_cuts(full), "tracteur").save(&dir.join(format!("save_vehicles_cut_{lang:?}.png")));
         }
         // vehicles.xml absent
         let none = crate::save::tests::invented_snapshot(None);
@@ -527,6 +538,12 @@ mod tests {
                 animals_frame((900.0, 1000.0), lang, &full, id).save(&dir.join(format!("save_animals_invented_{id}_{lang:?}.png")));
             }
             animals_frame((900.0, 600.0), lang, &full, "etable").save(&dir.join(format!("save_animals_invented_small_{lang:?}.png")));
+            let mut cut = with_cuts(full);
+            // un seul bâtiment, qui a plus de groupes que la fiche n'en montre
+            let one = Arc::get_mut(cut.sections.get_mut("husbandries").unwrap()).unwrap().data.as_array_mut().unwrap();
+            one.truncate(1);
+            one[0]["moreGroups"] = 3.into();
+            animals_frame((900.0, 1000.0), lang, &cut, "etable").save(&dir.join(format!("save_animals_cut_{lang:?}.png")));
             animals_frame((900.0, 1000.0), lang, &make("herds_locked", true, "MapEU"), "etable").save(&dir.join(format!("save_animals_locked_{lang:?}.png")));
             animals_frame((900.0, 1000.0), lang, &make("herds_bare", false, "MapEU"), "etable").save(&dir.join(format!("save_animals_nogame_{lang:?}.png")));
         }

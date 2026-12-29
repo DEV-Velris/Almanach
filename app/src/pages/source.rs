@@ -2,7 +2,7 @@
 use crate::data::{b, list, s, Snapshot};
 use crate::i18n::{tr, trf};
 use crate::pages::diagnostic::ago;
-use crate::save::{farm_label, show_date, Found, SaveView, Status};
+use crate::save::{cut_farms_text, farm_label, show_date, Cut, Found, SaveView, Status};
 use crate::settings::{Lang, Settings, Source};
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -67,7 +67,17 @@ fn farm_chips(ui: &mut egui::Ui, lang: Lang, save: &SaveView) -> Option<i64> {
             }
         }
     });
+    if save.info.as_ref().is_some_and(|i| i.more_farms) {
+        wrapped(ui, RichText::new(cut_farms_text(lang)).size(12.0).color(pal().orange));
+    }
     picked
+}
+
+/// Les listes de cet écran que la sauvegarde remplit au-delà de ce qu'Almanach lit.
+pub fn cut_notes(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot, lists: &[Cut]) {
+    for cut in snap.save.iter().flat_map(|save| &save.cut).filter(|c| lists.contains(c)) {
+        wrapped(ui, RichText::new(cut.text(lang)).size(12.0).color(pal().orange));
+    }
 }
 
 /// Pas de ferme à montrer (rien de choisi, illisible, plusieurs fermes) : une carte prend la place de l'écran.
@@ -312,7 +322,7 @@ mod tests {
 
     #[test]
     fn copied_diagnostic_has_no_path_and_does_not_ask_for_the_mod() {
-        let info = Info { id: "x".into(), name: "Test".into(), map: "Carte".into(), date: "2026-01-31".into(), farms: vec![(1, "A".into())] };
+        let info = Info { id: "x".into(), name: "Test".into(), map: "Carte".into(), date: "2026-01-31".into(), farms: vec![(1, "A".into())], more_farms: false };
         let save = SaveView { chosen: true, info: Some(info), farm: Some(1), problem: Some(Problem::Unreadable("farms.xml")), ..Default::default() };
         let rows = report(&Snapshot::default(), Lang::Fr, &save);
         let text = rows.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n");

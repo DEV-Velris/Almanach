@@ -83,7 +83,7 @@ fn herds(tag: &str, map_id: &str, game: bool, scaling: Option<&str>) -> Vec<Valu
     let typed = if game { dir.display().to_string() } else { String::new() };
     catalog.refresh(Lang::Fr, &typed, || if game { vec![docs.clone()] } else { Vec::new() });
     let ctx = Context { farm: 1, map_id, days_per_period: 2.0, mods: &mods(), scaling };
-    let list = section(&format!("<placeables>{}</placeables>", invented_placeables()), &ctx, &mut catalog).unwrap();
+    let list = section(&format!("<placeables>{}</placeables>", invented_placeables()), &ctx, &mut catalog, &mut Cuts::new()).unwrap();
     let _ = std::fs::remove_dir_all(docs.parent().unwrap());
     list.as_array().unwrap().clone()
 }
@@ -140,7 +140,7 @@ fn unknown_manure_is_never_a_number() {
     let mut catalog = Catalog::default();
     let ctx = Context { farm: 1, map_id: MAP, days_per_period: 1.0, mods: &[], scaling: None };
     let body = one("p", "x.xml", "0 0 0", &format!("{STATE}<storage><node fillType=\"MANURE\" fillLevel=\"14083.07\"/></storage></husbandry>"));
-    let list = section(&format!("<placeables>{body}</placeables>"), &ctx, &mut catalog).unwrap();
+    let list = section(&format!("<placeables>{body}</placeables>"), &ctx, &mut catalog, &mut Cuts::new()).unwrap();
     assert_eq!(output(&list[0], "MANURE"), &json!({"fillType": "MANURE", "title": "Manure", "atLeast": 14083.0}));
 }
 
@@ -202,11 +202,65 @@ fn curves_and_fences() {
     assert_eq!(area(&long), None, "clôture démesurée : pas mesurée");
 }
 
+/// Produits, élevages et lots sans fin : listes coupées et signalées ; les totaux comptent encore tout.
+#[test]
+fn endless_lists_are_cut_and_say_so() {
+    let ctx = Context { farm: 1, map_id: "", days_per_period: 1.0, mods: &[], scaling: None };
+    let read = |body: &str| {
+        let mut cut = Cuts::new();
+        let list = section(&format!("<placeables>{body}</placeables>"), &ctx, &mut Catalog::default(), &mut cut).unwrap();
+        (list.as_array().unwrap().clone(), cut)
+    };
+    let rows = |tag: &str, n: usize| (0..n).map(|i| format!("<{tag} fillType=\"P{i}\" fillLevel=\"2\"/>")).collect::<String>();
+    let barn = |food: usize, stock: usize| one("a", "x.xml", "0 0 0", &format!("{STATE}<storage>{}</storage></husbandry><husbandryFood>{}</husbandryFood>", rows("node", stock), rows("fillLevel", food)));
+    for (food, stock, expected) in [(MAX_PRODUCTS, MAX_PRODUCTS, Cuts::new()), (MAX_PRODUCTS + 3, 1, Cuts::from([Cut::Products])), (1, MAX_PRODUCTS + 3, Cuts::from([Cut::Products]))] {
+        let (list, cut) = read(&barn(food, stock));
+        let len = |key: &str| list[0][key].as_array().unwrap().len();
+        assert_eq!((len("food"), len("outputs"), cut), (food.min(MAX_PRODUCTS), stock.min(MAX_PRODUCTS), expected));
+        assert_eq!(list[0]["foodTotal"], json!(2.0 * food as f64));
+    }
+    assert_eq!(read(&barn(MAX_STORED + 1, 0)).1, Cuts::from([Cut::Products]));
+
+    let many = |n: usize| (0..n).map(|i| one(&format!("b{i}"), "x.xml", "0 0 0", "<husbandry/>")).collect::<String>();
+    let (list, cut) = read(&many(MAX_BARNS));
+    assert_eq!((list.len(), cut), (MAX_BARNS, Cuts::new()));
+    let (list, cut) = read(&many(MAX_BARNS + 1));
+    assert_eq!((list.len(), cut), (MAX_BARNS, Cuts::from([Cut::Barns])));
+    let (list, cut) = read(&(one(&"x".repeat(crate::save::tests::LONG_ID), "x.xml", "0 0 0", "<husbandry/>") + &many(1)));
+    assert_eq!((list.len(), cut), (1, Cuts::from([Cut::Barns])));
+
+    let lots = |n: usize| read(&one("a", "x.xml", "0 0 0", &format!("<husbandry/><husbandryAnimals><clusters>{}</clusters></husbandryAnimals>", "<animal subType=\"GOAT\" numAnimals=\"2\" age=\"1\"/>".repeat(n)))).0.remove(0);
+    assert!(lots(MAX_GROUPS).get("moreGroups").is_none());
+    let h = lots(MAX_GROUPS + 2);
+    assert_eq!((h["clusters"].as_array().unwrap().len(), &h["moreGroups"], &h["animals"]), (MAX_GROUPS, &json!(2), &json!(2.0 * (MAX_GROUPS + 2) as f64)));
+
+    // des règles de mod démesurées sont données pour illisibles
+    let food = format!("<animalFood><animals><animal animalType=\"COW\">{}</animal></animals></animalFood>", "<foodGroup fillTypes=\"X\"/>".repeat(MAX_FOOD_GROUPS + 1));
+    let mut rules = AnimalRules::default();
+    rules.read_food(&El::copy(document(&food).unwrap().root_element(), 0).unwrap(), &mut |t| t.to_string());
+    assert_eq!((rules.food, rules.diets.len()), (Some(Missing::Unreadable), 0));
+}
+
+/// Une cuve partagée par deux élevages est lue une fois et compte pour les deux.
+#[test]
+fn a_shared_tank_serves_every_barn_around() {
+    let (docs, game) = world("herd_shared");
+    let mut catalog = Catalog::default();
+    catalog.refresh(Lang::Fr, game.to_str().unwrap(), || vec![docs.clone()]);
+    let barn = |id: &str, at: &str| one(id, "$moddir$FS25_Carte/etable.xml", at, "<husbandry/>");
+    let tank = one("cuve", "$moddir$FS25_Carte/cuve.xml", "0 0 10", "<siloExtension><node fillType=\"LIQUIDMANURE\" fillLevel=\"200\"/></siloExtension>");
+    let ctx = Context { farm: 1, map_id: MAP, days_per_period: 1.0, mods: &[], scaling: None };
+    let list = section(&format!("<placeables>{}{}{tank}{}</placeables>", barn("a", "0 0 0"), barn("b", "0 0 20"), barn("loin", "0 0 90")), &ctx, &mut catalog, &mut Cuts::new()).unwrap();
+    let slurry = |i: usize| (output(&list[i], "LIQUIDMANURE")["level"].clone(), output(&list[i], "LIQUIDMANURE")["capacity"].clone());
+    assert_eq!((slurry(0), slurry(1), slurry(2)), ((json!(200.0), json!(4500.0)), (json!(200.0), json!(4500.0)), (json!(0.0), json!(500.0))));
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+}
+
 #[test]
 fn odd_files_do_not_crash() {
     let mut catalog = Catalog::default();
     let ctx = Context { farm: 1, map_id: "", days_per_period: 0.0, mods: &[], scaling: None };
-    let mut read = |text: &str| section(text, &ctx, &mut catalog);
+    let mut read = |text: &str| section(text, &ctx, &mut catalog, &mut Cuts::new());
     assert!(read("").is_none() && read("<placeables><placeable").is_none() && read("<vehicles/>").is_none());
     assert_eq!(read("<placeables/>"), Some(json!([])));
     let odd = "<placeables><placeable farmId=\"1\"><husbandry/></placeable><placeable farmId=\"1\" uniqueId=\"a\" filename=\"x\" position=\"1 2\"><husbandry globalProductionFactor=\"NaN\" productionFactor=\"1\"/>\

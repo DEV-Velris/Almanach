@@ -253,6 +253,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     let from_save = saved.then(|| saved_kpis(snap, lang, bank.as_ref().map(|b_| b_.outstanding)));
 
     ui.label(muted(tr(lang, "finances.history_kept")));
+    super::source::cut_notes(ui, lang, snap, &[crate::save::Cut::Loans, crate::save::Cut::Years]);
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
         _ if from_save.is_some() => {
@@ -522,30 +523,30 @@ mod tests {
 
     #[test]
     fn latest_period_is_the_last_history_entry() {
-        // lu en jeu le 10 déc. : `stats.history` va du plus ancien au plus récent (5 périodes) ; l'intérêt du prêt baisse d'une
-        // période à l'autre (4 041 → 3 636 €) et la dernière entrée = le prélèvement qui venait d'avoir lieu
-        let h = vec![json!({"bankLoanInterest": -4040.977}), json!({"bankLoanInterest": -3940.135}), json!({"bankLoanInterest": -3635.696})];
-        assert_eq!(h.last().map(|x| f(x, "bankLoanInterest")), Some(-3635.696));
+        // lu en jeu : `stats.history` va du plus ancien au plus récent (5 périodes) ; l'intérêt du prêt baisse d'une période à l'autre
+        // et la dernière entrée = le prélèvement qui venait d'avoir lieu (chiffres inventés)
+        let h = vec![json!({"bankLoanInterest": -500.25}), json!({"bankLoanInterest": -450.5}), json!({"bankLoanInterest": -400.75})];
+        assert_eq!(h.last().map(|x| f(x, "bankLoanInterest")), Some(-400.75));
     }
 
     #[test]
     fn period_summary_separates_operations_investments_and_principal() {
-        // postes réels de P2 an 8 (10 déc., les petits postes sont omis ici : la somme exacte est contrôlée plus bas)
-        let p2 = json!({"soldProducts": 69216.0, "harvestIncome": 22792.0, "incomeBga": 28603.0, "propertyIncome": 10159.0, "other": 46776.0, "vehicleRunningCost": -13460.0,
-            "wagePayment": -7712.0, "purchaseSeeds": -6300.0, "purchaseFertilizer": -5760.0, "propertyMaintenance": -4402.0, "bankLoanInterest": -3737.0,
-            "purchaseWater": -1707.0, "productionCosts": -1073.0, "newVehiclesCost": -809530.0, "soldVehicles": 587054.0, "bankLoanPrincipal": -32571.0});
+        // un mois complet, chiffres inventés : 65 000 de revenus, 19 000 de dépenses
+        let p2 = json!({"soldProducts": 40000.0, "harvestIncome": 12000.0, "incomeBga": 8000.0, "propertyIncome": 3000.0, "other": 2000.0, "vehicleRunningCost": -5000.0,
+            "wagePayment": -4000.0, "purchaseSeeds": -3000.0, "purchaseFertilizer": -2500.0, "propertyMaintenance": -2000.0, "bankLoanInterest": -1500.0,
+            "purchaseWater": -700.0, "productionCosts": -300.0, "newVehiclesCost": -300000.0, "soldVehicles": 180000.0, "bankLoanPrincipal": -12000.0});
         let r = row_of(&p2, Some(3), None);
-        assert_eq!(r.invest_buy, -809530.0);
-        assert_eq!(r.invest_sell, 587054.0);
-        assert_eq!(r.invest(), -222476.0);
-        assert_eq!(r.capital, -32571.0);
-        assert_eq!(r.interest, -3737.0);
-        assert_eq!(r.exploitation(), 133395.0);
+        assert_eq!(r.invest_buy, -300000.0);
+        assert_eq!(r.invest_sell, 180000.0);
+        assert_eq!(r.invest(), -120000.0);
+        assert_eq!(r.capital, -12000.0);
+        assert_eq!(r.interest, -1500.0);
+        assert_eq!(r.exploitation(), 46000.0);
         // le net est la somme de tout : identique à l'ancien « Total » de la carte de détail (revenus + dépenses de `split_entries`)
         let (inc, exp) = split_entries(&p2, Lang::Fr);
         let old_total: f64 = inc.iter().chain(exp.iter()).map(|x| x.1).sum();
         assert!((r.net() - old_total).abs() < 1e-6, "{} {}", r.net(), old_total);
-        assert_eq!(r.net(), 133395.0 - 222476.0 - 32571.0);
+        assert_eq!(r.net(), 46000.0 - 120000.0 - 12000.0);
         // acheter / vendre du bétail reste dans l'exploitation
         let a = row_of(&json!({"newAnimalsCost": -1000.0, "soldAnimals": 1500.0}), None, None);
         assert_eq!((a.exploitation(), a.invest()), (500.0, 0.0));

@@ -324,6 +324,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
     let saved = snap.save.is_some();
     if saved {
         ui.add(egui::Label::new(muted(tr(lang, "source.note"))).wrap());
+        super::source::cut_notes(ui, lang, snap, &crate::save::Cut::ALL);
         ui.add_space(8.0);
     }
 

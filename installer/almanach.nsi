@@ -73,9 +73,10 @@ LangString ModKept ${LANG_ENGLISH} "The mod could not be removed. Delete FS25_Al
 LangString ModKept ${LANG_FRENCH} "Le mod n'a pas pu être retiré. Supprime FS25_Almanach.zip de ton dossier mods."
 LangString ModKept ${LANG_POLISH} "Nie udało się usunąć moda. Usuń FS25_Almanach.zip z folderu mods."
 
-; $0 = 0 si le processus tourne
+; $0 = 0 si le processus tourne. Chemins complets : cmd.exe cherche d'abord dans le dossier courant (souvent Téléchargements).
+; Les guillemets autour de toute la commande sont retirés par « cmd /c ».
 !macro IsRunning image
-  nsExec::ExecToStack '"$SYSDIR\cmd.exe" /c tasklist /FO CSV /NH | find /I "${image}"'
+  nsExec::ExecToStack '"$SYSDIR\cmd.exe" /c ""$SYSDIR\tasklist.exe" /FO CSV /NH | "$SYSDIR\find.exe" /I "${image}""'
   Pop $0
   Pop $1
 !macroend

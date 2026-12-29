@@ -5,6 +5,9 @@ use crate::data::{arr, f, s, Snapshot};
 use std::io::Write;
 use std::sync::RwLock;
 
+/// Longueur d'un identifiant refusé.
+pub const LONG_ID: usize = MAX_ID + 1;
+
 pub fn career(name: &str, mods: &str) -> String {
     format!(
         "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?><careerSavegame revision=\"2\" valid=\"true\"><settings><savegameName>{name}</savegameName><creationDate>2026-01-02</creationDate>\
@@ -152,6 +155,146 @@ fn broken_files_are_refused() {
     assert_eq!(with(1, "<!DOCTYPE farms [<!ENTITY a \"aaaa\">]><farms>&a;</farms>"), Some(Problem::Unreadable(FARMS)));
     let wide = format!("<farms><farm {}/></farms>", (0..20_000).map(|i| format!("a{i}=\"\" ")).collect::<String>());
     assert_eq!(with(1, &wide), Some(Problem::Unreadable(FARMS)), "balise démesurée");
+}
+
+/// Ce qui rend l'analyse très coûteuse est vu avant elle. Tout reste petit ici : quelques Ko, jamais les Go d'un vrai piège.
+#[test]
+fn costly_xml_is_refused_before_it_is_parsed() {
+    let nested = |n: usize, attribute: &dyn Fn(usize) -> String| format!("{}{}", (0..n).map(|i| format!("<a {}>", attribute(i))).collect::<String>(), "</a>".repeat(n));
+    let declare = |i: usize| format!("xmlns:b{i}=\"\"");
+    assert!(document(&nested(MAX_NAMESPACES + 1, &declare)).is_none(), "déclarations imbriquées");
+    assert!(document(&nested(MAX_NESTING, &|_| String::new())).is_some());
+    assert!(document(&nested(MAX_NESTING + 1, &|_| String::new())).is_none(), "trop profond");
+    let tag = |n: usize| format!("<a b=\"{}\"/>", "x".repeat(n));
+    assert!(document(&tag(MAX_TAG - 100)).is_some() && document(&tag(MAX_TAG)).is_none(), "balise démesurée");
+    // les longs textes ne coûtent rien ; « < » et « > » dans un commentaire, un texte brut ou un attribut ne comptent pas
+    let odd = format!("<?xml version=\"1.0\"?><a t=\"x > y\" u='\"'><!-- <b 'c {long}--><![CDATA[<z \"{long}]]><b/>{long}</a>", long = "é ".repeat(MAX_TAG));
+    let doc = document(&odd).unwrap();
+    assert_eq!((doc.root_element().attribute("t"), child(doc.root_element(), "b").is_some()), (Some("x > y"), true));
+    let s = shape(&odd).unwrap();
+    assert_eq!((s.nesting, s.namespaces), (1, 0));
+    assert!(s.tag < 30, "{s:?}");
+    for broken in ["<a><!-- ", "<a b=\"", "<a", "<![CDATA["] {
+        assert!(document(broken).is_none(), "{broken}");
+    }
+}
+
+/// Les vrais XML (sauvegarde, jeu et mods) : rien de lisible avec l'ancienne limite n'est refusé, et les limites sont loin.
+#[test]
+fn real_files_stay_far_below_the_limits() {
+    let Some(root) = std::env::var_os("ALMANACH_SAVE_TEST").map(PathBuf::from) else { return };
+    fn walk(dir: &Path, out: &mut Vec<(String, String)>) {
+        for path in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+            let name = path.display().to_string();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if name.ends_with(".xml") {
+                out.push((name, read_bounded(std::fs::File::open(&path).unwrap(), "").unwrap()));
+            } else if name.ends_with(".zip") {
+                let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+                for i in 0..zip.len() {
+                    let entry = zip.by_index(i).unwrap();
+                    let inside = format!("{name}/{}", entry.name().unwrap());
+                    if inside.ends_with(".xml") {
+                        out.push((inside, read_bounded(entry, "").unwrap()));
+                    }
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&root, &mut files);
+    let (mut most, mut attributes, mut refused) = (Shape::default(), 0, Vec::new());
+    for (name, text) in &files {
+        let before = text.split('<').all(|part| part.len() <= 64 * 1024) && Document::parse_with_options(text, ParsingOptions { nodes_limit: MAX_NODES, ..Default::default() }).is_ok();
+        let now = document(text);
+        if before && now.is_none() {
+            refused.push(name);
+        }
+        let Some(doc) = now else { continue };
+        attributes = doc.descendants().map(|n| n.attributes().len()).max().unwrap_or(0).max(attributes);
+        let s = shape(text).unwrap();
+        most = Shape { tag: most.tag.max(s.tag), nesting: most.nesting.max(s.nesting), namespaces: most.namespaces.max(s.namespaces) };
+    }
+    println!("{} XML, au plus : {most:?}, {attributes} attributs", files.len());
+    assert!(refused.is_empty(), "{refused:?}");
+    assert!(most.tag * 2 < MAX_TAG && most.nesting * 4 < MAX_NESTING && most.namespaces * 4 < MAX_NAMESPACES, "{most:?}");
+}
+
+#[test]
+fn long_lists_are_cut_and_say_so() {
+    let mut list = base(BANK_MOD);
+    let farms = |n: i64| format!("<farms>{}{}</farms>", (1..=n).map(|id| farm(id, "F", 1.0, 0.0)).collect::<String>(), farm(1, "Doublon", 2.0, 0.0));
+    let look = |list: &[(&'static str, String)]| info(&files(list)).unwrap();
+    list[1].1 = farms(MAX_FARMS as i64);
+    assert_eq!((look(&list).farms.len(), look(&list).more_farms, look(&list).farms[0].1.as_str()), (MAX_FARMS, false, "F"), "le doublon ne compte pas");
+    list[1].1 = farms(MAX_FARMS as i64 + 1);
+    assert_eq!((look(&list).farms.len(), look(&list).more_farms), (MAX_FARMS, true));
+
+    let loan = |id: usize, paid: bool| format!("<loan id=\"{id}\" farmId=\"1\" type=\"1\" amount=\"9\" restAmount=\"2\" interestRate=\"4\" riskLevel=\"1\" duration=\"12\" restDuration=\"6\" paidOff=\"{paid}\" monthlyPayment=\"1\"/>");
+    let year = |y: usize| format!("<entry farmId=\"1\" year=\"{y}\" interestPaid=\"5\" principalPaid=\"5\" loansOpened=\"1\" loansClosed=\"0\"/>");
+    let bank = |active: usize, repaid: usize, years: usize| {
+        let mut list = base(BANK_MOD);
+        let loans: String = (0..repaid).map(|i| loan(i, true)).chain((0..active).map(|i| loan(5000 + i, false))).collect();
+        list.push((BANK, format!("<bankcredit>{loans}<annualReport>{}</annualReport></bankcredit>", (1..=years).map(year).collect::<String>())));
+        let built = build(&files(&list), 1).unwrap();
+        (section(&built, "bank").unwrap().clone(), built.cut)
+    };
+    let (full, cut) = bank(MAX_LOANS, MAX_REPAID, MAX_YEARS);
+    assert_eq!((arr(&full, "loans").len(), arr(&full, "years").len(), cut), (MAX_LOANS + MAX_REPAID, MAX_YEARS, Cuts::new()), "à la limite : tout est là");
+    let (long, cut) = bank(MAX_LOANS + 5, MAX_REPAID + 5, MAX_YEARS + 5);
+    assert_eq!((arr(&long, "loans").len(), arr(&long, "years").len(), cut), (MAX_LOANS + MAX_REPAID, MAX_YEARS, Cuts::from([Cut::Loans, Cut::Years])));
+    assert_eq!((f(&long, "outstanding"), f(&arr(&long, "years")[0], "year")), (2.0 * (MAX_LOANS + 5) as f64, 6.0), "la dette compte tout ; les dernières années restent");
+    // le texte existe dans chaque langue
+    for lang in Lang::ALL {
+        for text in Cut::ALL.map(|c| c.text(lang)).into_iter().chain([cut_farms_text(lang)]) {
+            assert!(text.len() > 20 && !text.contains('{'), "{text}");
+        }
+    }
+}
+
+/// Des noms qui ne diffèrent que par la casse : un seul est lu, celui du jeu s'il y est.
+#[test]
+fn a_zip_gives_one_file_per_name() {
+    let dir = tmp("case");
+    let good: Vec<_> = base("").into_iter().map(|(n, t)| (n.to_string(), t.into_bytes())).collect();
+    let bad = || (FARMS.to_uppercase(), vec![b' '; 100]);
+    let (mut before, mut after) = (vec![bad()], good.clone());
+    before.extend(good.clone());
+    after.push(bad());
+    for (name, entries) in [("before.zip", before), ("after.zip", after)] {
+        write_zip(&dir.join(name), &entries);
+        assert_eq!(read_at(&dir.join(name)).as_ref(), Ok(&files(&base(""))), "{name}");
+    }
+    let upper: Vec<_> = good.into_iter().map(|(n, t)| (n.to_uppercase(), t)).collect();
+    write_zip(&dir.join("upper.zip"), &upper);
+    assert_eq!(read_at(&dir.join("upper.zip")).as_ref(), Ok(&files(&base(""))), "aucun au nom exact : lu quand même");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Une sauvegarde refusée est relue de moins en moins souvent, et tout de suite dès qu'elle change.
+#[test]
+fn a_refused_save_is_read_again_less_and_less() {
+    let _env = crate::data::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tmp("retry");
+    std::env::set_var("APPDATA", dir.join("appdata"));
+    let mut list = base("");
+    list[1].1 = "<farms>".into();
+    write_dir(&dir.join("s"), &list);
+    let mut b = Bench::new(&dir.join("s"));
+    b.step();
+    assert_eq!((b.view().status(), b.follower.failures), (Status::Failed, 0));
+    // (temps écoulé depuis le dernier essai, relectures ratées ensuite)
+    for (waited, failures) in [(4, 0), (5, 1), (9, 1), (10, 2), (19, 2), (20, 3)] {
+        b.follower.tried = Some(Instant::now() - Duration::from_secs(waited));
+        b.step();
+        assert_eq!(b.follower.failures, failures, "après {waited} s");
+    }
+    assert_eq!((retry_after(6), retry_after(u32::MAX)), (Duration::from_secs(320), Duration::from_secs(320)));
+    std::fs::write(dir.join("s").join(FARMS), &base("")[1].1).unwrap();
+    b.step();
+    assert_eq!((b.view().status(), b.money(), b.follower.failures), (Status::Ready, Some(5000.25), 0));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -439,10 +582,11 @@ fn snapshot_of(files: &Files, catalog: &mut Catalog) -> Snapshot {
     let info = info(files).unwrap();
     let farm = info.farms[0].0;
     let mut built = build(files, farm).unwrap();
-    let fleet = vehicles(files, farm, catalog);
+    let mut cut = std::mem::take(&mut built.cut);
+    let fleet = vehicles(files, farm, catalog, &mut cut);
     let (no_vehicles, game) = (fleet.is_none(), catalog.game().map(Path::to_path_buf));
     built.sections.extend(fleet.map(|v| ("vehicles", v)));
-    let herds = husbandries(files, farm, catalog);
+    let herds = husbandries(files, farm, catalog, &mut cut);
     let no_animals = herds.is_none();
     built.sections.extend(herds.map(|v| ("husbandries", v)));
     let now = SystemTime::now() - Duration::from_secs(3 * 3600);
@@ -451,7 +595,7 @@ fn snapshot_of(files: &Files, catalog: &mut Catalog) -> Snapshot {
         snap.sections.insert(name.into(), Arc::new(Section { seq: 1, wall: String::new(), modified: now, game_time: built.game_time.clone(), data, mod_version: String::new(), role: String::new(), session: String::new() }));
     }
     let present = WANTED.into_iter().filter(|w| files.contains_key(w)).collect();
-    snap.save = Some(Arc::new(SaveView { chosen: true, info: Some(info), farm: Some(farm), modified: Some(now), files: present, no_vehicles, no_animals, game, ..Default::default() }));
+    snap.save = Some(Arc::new(SaveView { chosen: true, info: Some(info), farm: Some(farm), modified: Some(now), files: present, no_vehicles, no_animals, cut, game, ..Default::default() }));
     snap
 }
 
@@ -528,7 +672,9 @@ fn real_herds_match_the_mod_export() {
     let files = read_at(&root.join("save")).unwrap();
     let farm = info(&files).unwrap().farms[0].0;
     let start = Instant::now();
-    let ours = husbandries(&files, farm, &mut real_catalog(&root, Lang::Fr, true, true)).unwrap();
+    let mut cut = Cuts::new();
+    let ours = husbandries(&files, farm, &mut real_catalog(&root, Lang::Fr, true, true), &mut cut).unwrap();
+    assert!(cut.is_empty(), "{cut:?}");
     let ours = ours.as_array().unwrap();
     println!("{} élevages lus en {:?}", ours.len(), start.elapsed());
     let export: Value = serde_json::from_str(&std::fs::read_to_string(root.join("mod/husbandries.json")).unwrap()).unwrap();
@@ -672,7 +818,9 @@ fn real_fleet_matches_the_mod_export() {
     let files = read_at(&root.join("save")).unwrap();
     let farm = info(&files).unwrap().farms[0].0;
     let start = Instant::now();
-    let ours = vehicles(&files, farm, &mut real_catalog(&root, Lang::Fr, true, true)).unwrap();
+    let mut cut = Cuts::new();
+    let ours = vehicles(&files, farm, &mut real_catalog(&root, Lang::Fr, true, true), &mut cut).unwrap();
+    assert!(cut.is_empty(), "{cut:?}");
     println!("{} véhicules lus en {:?}", ours.as_array().unwrap().len(), start.elapsed());
     let export: Value = serde_json::from_str(&std::fs::read_to_string(root.join("mod/vehicles.json")).unwrap()).unwrap();
     let theirs = export["data"].as_array().unwrap();
@@ -753,6 +901,7 @@ fn real_save_matches_the_mod_export() {
 
     let farm = info(&from_dir).unwrap().farms[0].0;
     let built = build(&from_dir, farm).unwrap();
+    assert!(built.cut.is_empty(), "{:?}", built.cut);
     let (mut wrong, mut total) = (Vec::new(), 0);
     for (name, ours) in &built.sections {
         let export: Value = serde_json::from_str(&std::fs::read_to_string(root.join("mod").join(format!("{name}.json"))).unwrap()).unwrap();

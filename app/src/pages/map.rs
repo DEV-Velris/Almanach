@@ -975,6 +975,7 @@ fn map_hints(snap: &Snapshot, settings: &Settings) -> mapimg::Hints {
         mod_file: text("modFile"),
         game_dir: text("gameDir"),
         docs_root,
+        typed_game: settings.game_dir.clone(),
         cache_dir: crate::history::base_dir().join("maps"),
         max_side: None,
     }

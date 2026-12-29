@@ -38,7 +38,7 @@ fn fleet(tag: &str, body: &str, ads: &str) -> Vec<Value> {
     let (docs, game) = world(tag);
     let mut catalog = Catalog::default();
     catalog.refresh(Lang::Fr, game.to_str().unwrap(), || vec![docs.clone()]);
-    let list = section(&format!("<vehicles>{body}</vehicles>"), 1, &invented_mods(ads), &mut catalog).unwrap();
+    let list = section(&format!("<vehicles>{body}</vehicles>"), 1, &invented_mods(ads), &mut catalog, &mut Cuts::new()).unwrap();
     let _ = std::fs::remove_dir_all(docs.parent().unwrap());
     list.as_array().unwrap().clone()
 }
@@ -106,10 +106,45 @@ fn a_hidden_breakdown_cannot_be_guessed() {
     assert_eq!(condition_known(&list[0]), None);
 }
 
+/// Identifiants démesurés et listes sans fin : rien n'est recopié en masse, et ce qui manque est signalé.
+#[test]
+fn huge_identifiers_and_lists_are_cut_and_say_so() {
+    let read = |body: &str| {
+        let mut cut = Cuts::new();
+        let list = section(&format!("<vehicles>{body}</vehicles>"), 1, &[], &mut Catalog::default(), &mut cut).unwrap();
+        (list.as_array().unwrap().clone(), cut)
+    };
+    let hitch = |tools: &[String]| format!("<attacherJoints>{}</attacherJoints>", tools.iter().map(|t| format!("<attachedImplement attachedVehicleUniqueId=\"{t}\"/>")).collect::<String>());
+    let ids = |n: usize| (0..n).map(|i| format!("t{i}")).collect::<Vec<_>>();
+    let long = "x".repeat(crate::save::tests::LONG_ID);
+
+    // le tracteur au nom géant n'est pas lu, et son nom n'est pas recopié dans l'outil qu'il tire
+    let (list, cut) = read(&(one(&long, "x", "OWNED", &hitch(&ids(1))) + &one("t0", "x", "OWNED", "")));
+    assert_eq!((list.len(), &list[0]["id"], list[0].get("rootId"), cut), (1, &json!("t0"), None, Cuts::from([Cut::Vehicles])));
+    let (list, cut) = read(&one("a", "x", "OWNED", &hitch(&[long, "t0".into()])));
+    assert_eq!((&list[0]["attached"], cut), (&json!(["t0"]), Cuts::from([Cut::Details])));
+
+    for (n, expected) in [(MAX_ATTACHED, Cuts::new()), (MAX_ATTACHED + 1, Cuts::from([Cut::Details]))] {
+        let (list, cut) = read(&one("a", "x", "OWNED", &hitch(&ids(n))));
+        assert_eq!((list[0]["attached"].as_array().unwrap().len(), cut), (MAX_ATTACHED, expected));
+    }
+    for (n, expected) in [(MAX_TANKS, Cuts::new()), (MAX_TANKS + 1, Cuts::from([Cut::Details]))] {
+        let units: String = (1..=n).map(|i| format!("<unit index=\"{i}\" fillType=\"WHEAT\" fillLevel=\"5\"/>")).collect();
+        let (list, cut) = read(&one("a", "x", "OWNED", &format!("<fillUnit>{units}</fillUnit>")));
+        assert_eq!((list[0]["loads"].as_array().unwrap().len(), cut), (MAX_TANKS, expected));
+    }
+    // les véhicules d'une autre ferme ne comptent pas
+    let many = |n: usize| (0..n).map(|i| format!("<vehicle farmId=\"1\" uniqueId=\"v{i}\" filename=\"x\"/>")).collect::<String>() + "<vehicle farmId=\"2\" uniqueId=\"w\" filename=\"x\"/>";
+    let (list, cut) = read(&many(MAX_VEHICLES));
+    assert_eq!((list.len(), cut), (MAX_VEHICLES, Cuts::new()));
+    let (list, cut) = read(&many(MAX_VEHICLES + 1));
+    assert_eq!((list.len(), cut), (MAX_VEHICLES, Cuts::from([Cut::Vehicles])));
+}
+
 #[test]
 fn odd_files_do_not_crash() {
     let mut catalog = Catalog::default();
-    let mut read = |text: &str| section(text, 1, &[], &mut catalog);
+    let mut read = |text: &str| section(text, 1, &[], &mut catalog, &mut Cuts::new());
     assert!(read("").is_none() && read("<vehicles><vehicle").is_none() && read("<autre/>").is_none());
     assert_eq!(read("<vehicles/>"), Some(json!([])));
     // sans identifiant ni fiche : ignoré ; valeurs absentes ou absurdes : absentes

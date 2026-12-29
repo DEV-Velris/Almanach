@@ -6,13 +6,19 @@
 //! donnés pour les machines qu'il gère. Une panne pas encore découverte est dans la sauvegarde et fausse la valeur de revente : la
 //! masquer seulement sur les machines concernées trahirait la panne, donc aucune machine gérée par ADS n'a de valeur.
 use crate::catalog::{Catalog, Sheet};
-use crate::save::{attr, child, children, clean, document, put};
+use crate::save::{attr, child, children, clean, document, put, usable_id, Cut, Cuts};
 use roxmltree::Node;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
 /// Carburants, à part des autres chargements (les mêmes que dans le mod).
 const FUELS: [&str; 4] = ["DIESEL", "ELECTRICCHARGE", "METHANE", "DEF"];
+
+/// Véhicules d'une ferme (plusieurs centaines dans une grande partie), puis outils attelés, réservoirs et options de chacun.
+pub const MAX_VEHICLES: usize = 5000;
+const MAX_ATTACHED: usize = 32;
+const MAX_TANKS: usize = 64;
+const MAX_OPTIONS: usize = 256;
 
 fn round(v: f64, dec: i32) -> f64 {
     let k = 10f64.powi(dec);
@@ -73,11 +79,15 @@ fn repaint_cost(price: f64, wear: f64) -> f64 {
 }
 
 /// Réservoirs : (carburants, chargements). Les réservoirs d'air et ceux qui sont vides et sans produit ne disent rien.
-fn tanks(v: Node, sheet: Option<&Sheet>, config: Option<&str>) -> (Vec<Value>, Vec<Value>) {
+fn tanks(v: Node, sheet: Option<&Sheet>, config: Option<&str>, cut: &mut Cuts) -> (Vec<Value>, Vec<Value>) {
     let (mut fuels, mut loads) = (Vec::new(), Vec::new());
     // film, ficelle, filet : la place dépend du consommable et de ses emplacements, pas du réservoir de la fiche
-    let consumables: Vec<&str> = child(v, "consumable").into_iter().flat_map(|c| children(c, "type")).filter_map(|t| t.attribute("typeName")).collect();
-    for u in child(v, "fillUnit").into_iter().flat_map(|f| children(f, "unit")) {
+    let consumables: Vec<&str> = child(v, "consumable").into_iter().flat_map(|c| children(c, "type")).filter_map(|t| t.attribute("typeName")).take(MAX_TANKS).collect();
+    for (n, u) in child(v, "fillUnit").into_iter().flat_map(|f| children(f, "unit")).enumerate() {
+        if n == MAX_TANKS {
+            cut.insert(Cut::Details);
+            break;
+        }
         let (Some(index), Some(product), Some(level)) = (attr(u, "index"), u.attribute("fillType"), attr(u, "fillLevel")) else { continue };
         let fuel = FUELS.contains(&product);
         if product == "AIR" || product == "UNKNOWN" || (!fuel && level <= 0.0) {
@@ -100,12 +110,17 @@ fn tanks(v: Node, sheet: Option<&Sheet>, config: Option<&str>) -> (Vec<Value>, V
     (fuels, loads)
 }
 
-fn vehicle(v: Node, titles: &HashMap<String, String>, roots: &HashMap<&str, &str>, ads_format: bool, catalog: &mut Catalog) -> Option<Value> {
+/// Identifiants des outils attelés à ce véhicule.
+fn attached<'a, 'i: 'a>(v: Node<'a, 'i>) -> impl Iterator<Item = &'a str> {
+    child(v, "attacherJoints").into_iter().flat_map(|a| children(a, "attachedImplement")).filter_map(|i| i.attribute("attachedVehicleUniqueId"))
+}
+
+fn vehicle(v: Node, titles: &HashMap<String, String>, roots: &HashMap<&str, &str>, ads_format: bool, catalog: &mut Catalog, cut: &mut Cuts) -> Option<Value> {
     let id = v.attribute("uniqueId")?;
     let file = v.attribute("filename")?;
     let mut out = Map::from_iter([("id".to_string(), id.into())]);
 
-    let active: Vec<(&str, &str)> = children(v, "configuration").filter(|c| c.attribute("isActive") == Some("true")).filter_map(|c| c.attribute("name").zip(c.attribute("id"))).collect();
+    let active: Vec<(&str, &str)> = children(v, "configuration").filter(|c| c.attribute("isActive") == Some("true")).filter_map(|c| c.attribute("name").zip(c.attribute("id"))).take(MAX_OPTIONS).collect();
     let chosen = |config: &str| active.iter().find(|(name, _)| *name == config).map(|(_, id)| *id);
     let sheet = catalog.sheet(file);
     match &sheet {
@@ -149,15 +164,19 @@ fn vehicle(v: Node, titles: &HashMap<String, String>, roots: &HashMap<&str, &str
         }
     }
 
-    let (fuels, loads) = tanks(v, sheet.as_deref(), chosen("fillUnit"));
+    let (fuels, loads) = tanks(v, sheet.as_deref(), chosen("fillUnit"), cut);
     out.insert("fuels".into(), fuels.into());
     out.insert("loads".into(), loads.into());
 
     let state = v.attribute("propertyState").unwrap_or("");
     out.insert("leased".into(), (state == "LEASED").into());
     out.insert("missionVehicle".into(), (state == "MISSION").into());
-    let attached = child(v, "attacherJoints").into_iter().flat_map(|a| children(a, "attachedImplement")).filter_map(|i| i.attribute("attachedVehicleUniqueId"));
-    out.insert("attached".into(), attached.collect::<Vec<_>>().into());
+    let tools: Vec<&str> = attached(v).take(MAX_ATTACHED + 1).collect();
+    let kept: Vec<&str> = tools.iter().copied().take(MAX_ATTACHED).filter(|id| usable_id(id)).collect();
+    if kept.len() < tools.len() {
+        cut.insert(Cut::Details);
+    }
+    out.insert("attached".into(), kept.into());
     put(&mut out, "rootId", root_of(id, roots));
 
     let worn = child(v, "wearable");
@@ -197,23 +216,33 @@ fn root_of<'a>(id: &str, parents: &HashMap<&str, &'a str>) -> Option<&'a str> {
 }
 
 /// La flotte de la ferme. `None` si `vehicles.xml` est illisible. `mods` : (nom, titre, version) déclarés par la sauvegarde.
-pub fn section(text: &str, farm: i64, mods: &[(String, String, String)], catalog: &mut Catalog) -> Option<Value> {
+/// `cut` reçoit les listes coupées.
+pub fn section(text: &str, farm: i64, mods: &[(String, String, String)], catalog: &mut Catalog, cut: &mut Cuts) -> Option<Value> {
     let doc = document(text).filter(|d| d.root_element().has_tag_name("vehicles"))?;
     let all: Vec<Node> = children(doc.root_element(), "vehicle").collect();
     let mut parents: HashMap<&str, &str> = HashMap::new();
     for v in &all {
-        for i in child(*v, "attacherJoints").into_iter().flat_map(|a| children(a, "attachedImplement")) {
-            if let Some((tool, puller)) = i.attribute("attachedVehicleUniqueId").zip(v.attribute("uniqueId")) {
-                parents.insert(tool, puller);
-            }
-        }
+        // recopié pour chaque outil attelé : un identifiant démesuré ne compte pas
+        let Some(puller) = v.attribute("uniqueId").filter(|id| usable_id(id)) else { continue };
+        parents.extend(attached(*v).take(MAX_ATTACHED).map(|tool| (tool, puller)));
     }
     let titles = mods.iter().filter(|(_, title, _)| !title.is_empty()).map(|(name, title, _)| (name.to_lowercase(), title.clone())).collect();
     let ads_format = mods.iter().any(|(name, _, version)| name == "FS25_AdvancedDamageSystem" && version.starts_with("0.9."));
     catalog.begin(mods.iter().map(|(name, ..)| name.as_str()));
     // les palettes et sacs sont aussi des « véhicules » pour le jeu
     let mine = all.iter().filter(|v| attr(**v, "farmId") == Some(farm as f64) && child(**v, "pallet").is_none());
-    let list: Vec<Value> = mine.filter_map(|v| vehicle(*v, &titles, &parents, ads_format, catalog)).collect();
+    let mut list: Vec<Value> = Vec::new();
+    for v in mine {
+        if list.len() == MAX_VEHICLES {
+            cut.insert(Cut::Vehicles);
+            break;
+        }
+        if v.attribute("uniqueId").is_some_and(|id| !usable_id(id)) {
+            cut.insert(Cut::Vehicles);
+            continue;
+        }
+        list.extend(vehicle(*v, &titles, &parents, ads_format, catalog, cut));
+    }
     catalog.end();
     Some(list.into())
 }

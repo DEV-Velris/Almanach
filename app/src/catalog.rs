@@ -25,6 +25,10 @@ const MAX_PARENTS: usize = 4;
 const MAX_INDEX: usize = 256;
 /// Éléments qu'une fiche peut ajouter à celle de son parent.
 const MAX_CREATED: usize = 10_000;
+/// Modifications (`set`, `remove`, `clearList`) d'une fiche à celle de son parent ; au-delà, la fiche est refusée.
+const MAX_CHANGES: usize = 10_000;
+/// Mémoire (approximative) des fiches gardées. Une vraie fiche en prend quelques Ko : c'est la place de plusieurs milliers.
+const MAX_KEPT: usize = 64 * 1024 * 1024;
 
 /// Pourquoi une fiche manque.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +95,14 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// Mémoire occupée, à peu près.
+    fn weight(&self) -> usize {
+        let item = |i: &Item| size_of::<Item>() + i.save_id.as_ref().map_or(0, String::len) + i.name.len() + i.vehicle_name.len() + i.vehicle_brand.len();
+        let items: usize = self.items.iter().map(|(config, list)| config.len() + list.iter().map(item).sum::<usize>()).sum();
+        let units: usize = self.units.iter().map(|u| size_of::<Vec<Option<f64>>>() + u.len() * size_of::<Option<f64>>()).sum();
+        size_of::<Sheet>() + items + units + self.motors.len() * size_of::<Motor>()
+    }
+
     /// Rang de la variante `id` d'une configuration.
     fn index(&self, config: &str, id: &str) -> Option<usize> {
         let items = self.items.get(config)?;
@@ -319,15 +331,33 @@ fn scan_folder(dir: &Path) -> Folder {
     mods
 }
 
-/// Dossiers de mods d'un dossier FS25 : celui des réglages du jeu (`modsDirectoryOverride`), `mods`, puis ses voisins
-/// (« mods Deutschland »), que certains joueurs échangent d'une carte à l'autre.
-fn mods_folders(game_dir: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let settings = std::fs::File::open(game_dir.join("gameSettings.xml")).ok().and_then(|f| read_bounded(f, "gameSettings.xml").ok());
-    if let Some(doc) = settings.as_deref().and_then(document) {
-        let moved = child(doc.root_element(), "modsDirectoryOverride").filter(|o| o.attribute("active") == Some("true"));
-        dirs.extend(moved.and_then(|o| o.attribute("directory")).map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from));
+/// Le dossier de mods choisi dans les réglages du jeu (`modsDirectoryOverride`).
+fn moved_mods(game_dir: &Path) -> Option<PathBuf> {
+    let settings = read_bounded(std::fs::File::open(game_dir.join("gameSettings.xml")).ok()?, "gameSettings.xml").ok()?;
+    let doc = document(&settings)?;
+    let moved = child(doc.root_element(), "modsDirectoryOverride").filter(|o| o.attribute("active") == Some("true"))?;
+    moved.attribute("directory").map(str::trim).filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// Dossiers que le joueur a lui-même choisis ou installés : `docs` et les dossiers habituels de FS25, leurs mods déplacés, le jeu.
+/// Un chemin réseau écrit par un mod ou dans un export n'est ouvert que s'il est dans l'un d'eux. `typed` : dossier du jeu saisi.
+pub fn player_folders(docs: Option<&Path>, typed: &str) -> Vec<PathBuf> {
+    let mut dirs = crate::settings::game_dirs();
+    dirs.extend(docs.map(Path::to_path_buf));
+    let moved: Vec<PathBuf> = dirs.iter().filter_map(|d| moved_mods(d)).collect();
+    dirs.extend(moved);
+    let typed = typed.trim().trim_matches('"');
+    if !typed.is_empty() {
+        dirs.extend(game_root(Path::new(typed)));
     }
+    dirs.extend(installed_games());
+    dirs
+}
+
+/// Dossiers de mods d'un dossier FS25 : celui des réglages du jeu, `mods`, puis ses voisins (« mods Deutschland »), que certains
+/// joueurs échangent d'une carte à l'autre.
+fn mods_folders(game_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = moved_mods(game_dir).into_iter().collect();
     dirs.push(game_dir.join("mods"));
     let mut others: Vec<PathBuf> = std::fs::read_dir(game_dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     others.retain(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).is_some_and(|n| n.starts_with("mods") && n != "modsettings"));
@@ -365,15 +395,20 @@ fn steam_games(steam: &[PathBuf]) -> Vec<PathBuf> {
     libraries.iter().map(|l| l.join("steamapps").join("common").join("Farming Simulator 25")).collect()
 }
 
-/// Cherche le jeu installé : Steam, puis les programmes installés de Windows, puis les dossiers habituels.
-fn find_game() -> Option<PathBuf> {
+/// Où le jeu peut être installé : Steam, puis les programmes installés de Windows, puis les dossiers habituels.
+fn installed_games() -> Vec<PathBuf> {
     let mut candidates = steam_games(&registry::steam());
     candidates.extend(registry::installed());
     for root in ["ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"].iter().filter_map(std::env::var_os) {
         candidates.extend(["Farming Simulator 2025", "Farming Simulator 25"].map(|name| Path::new(&root).join(name)));
         candidates.extend(steam_games(&[Path::new(&root).join("Steam")]));
     }
-    candidates.iter().filter(|c| c.is_absolute()).find_map(|c| game_root(c))
+    candidates.retain(|c| c.is_absolute());
+    candidates
+}
+
+fn find_game() -> Option<PathBuf> {
+    installed_games().iter().find_map(|c| game_root(c))
 }
 
 #[cfg(windows)]
@@ -578,6 +613,8 @@ pub struct Catalog {
     scanned: Option<Instant>,
     sheets: HashMap<String, Result<Arc<Sheet>, Missing>>,
     barns: HashMap<String, Result<Arc<Barn>, Missing>>,
+    /// place encore libre pour les fiches gardées
+    room: usize,
     /// (carte, règles de ses animaux)
     rules: Option<(String, Arc<AnimalRules>)>,
     /// mods cherchés pour les fiches en mémoire, parents compris : seuls leurs changements comptent
@@ -587,7 +624,7 @@ pub struct Catalog {
 
 impl Default for Catalog {
     fn default() -> Self {
-        Catalog { lang: Lang::En, wanted: String::new(), places: Places::default(), order: Vec::new(), scanned: None, sheets: HashMap::new(), barns: HashMap::new(), rules: None, used: BTreeSet::new(), open: HashMap::new() }
+        Catalog { lang: Lang::En, wanted: String::new(), places: Places::default(), order: Vec::new(), scanned: None, sheets: HashMap::new(), barns: HashMap::new(), room: MAX_KEPT, rules: None, used: BTreeSet::new(), open: HashMap::new() }
     }
 }
 
@@ -600,7 +637,14 @@ impl Catalog {
     fn forget(&mut self) {
         self.sheets.clear();
         self.barns.clear();
+        self.room = MAX_KEPT;
         self.rules = None;
+    }
+
+    /// Réserve la place d'une fiche. Plus de place : elle est donnée pour illisible.
+    fn keep<T>(&mut self, sheet: T, weight: usize) -> Result<Arc<T>, Missing> {
+        self.room = self.room.checked_sub(weight).ok_or(Missing::Unreadable)?;
+        Ok(Arc::new(sheet))
     }
 
     /// Suit les réglages et les dossiers. Renvoie true si des fiches peuvent avoir changé : elles seront relues.
@@ -661,7 +705,11 @@ impl Catalog {
         if let Some(known) = self.sheets.get(&key) {
             return known.clone();
         }
-        let sheet = self.load(file, None, None, 0, "vehicle").map(|(root, name)| Arc::new(self.extract(&root, name.as_deref())));
+        let sheet = self.load(file, None, None, 0, "vehicle").and_then(|(root, name)| {
+            let sheet = self.extract(&root, name.as_deref());
+            let weight = sheet.weight();
+            self.keep(sheet, weight)
+        });
         self.sheets.insert(key, sheet.clone());
         sheet
     }
@@ -672,9 +720,11 @@ impl Catalog {
         if let Some(known) = self.barns.get(&key) {
             return known.clone();
         }
-        let barn = self.load(file, None, None, 0, "placeable").map(|(root, name)| {
+        let barn = self.load(file, None, None, 0, "placeable").and_then(|(root, name)| {
             let title = self.title(root.at(&["storeData"]), name.as_deref());
-            Arc::new(Barn::read(&root, title))
+            let barn = Barn::read(&root, title);
+            let weight = barn.weight();
+            self.keep(barn, weight)
         });
         self.barns.insert(key, barn.clone());
         barn
@@ -788,9 +838,13 @@ impl Catalog {
             return Err(Missing::Unreadable);
         }
         let from = parent.attr("xmlFilename").ok_or(Missing::Unreadable)?;
+        let changes = parent.at(&["attributes"]).map(|a| a.children.as_slice()).unwrap_or(&[]);
+        if changes.len() > MAX_CHANGES {
+            return Err(Missing::Unreadable);
+        }
         let (mut merged, _) = self.load(from, name.as_deref(), Some(&folder), depth + 1, kind)?;
         let mut budget = MAX_CREATED;
-        for change in parent.at(&["attributes"]).into_iter().flat_map(|a| &a.children) {
+        for change in changes {
             match (change.name.as_str(), change.attr("path"), change.attr("value")) {
                 ("set", Some(path), Some(value)) => merged.set(path, value, &mut budget),
                 ("remove", Some(path), _) => merged.remove(path),
@@ -825,7 +879,7 @@ impl Catalog {
     }
 
     fn brand(&mut self, code: &str, name: Option<&str>) -> String {
-        let code = code.trim().to_uppercase();
+        let code = clean(code).to_uppercase();
         if code.is_empty() || code == "NONE" {
             return String::new();
         }
@@ -870,7 +924,8 @@ impl Catalog {
         Sheet {
             name: self.title(store, name),
             brand: self.brand(value("brand"), name),
-            category: value("category").split_whitespace().next().unwrap_or("").to_uppercase(),
+            // recopiée pour chaque véhicule qui a cette fiche
+            category: clean(value("category").split_whitespace().next().unwrap_or("")).to_uppercase(),
             price: number(value("price")),
             lifetime: number(value("lifetime")).filter(|l| *l > 0.0).unwrap_or(600.0),
             has_power: store.is_some_and(|s| s.at(&["specs", "power"]).is_some()),
