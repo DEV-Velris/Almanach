@@ -10,6 +10,7 @@ use crate::alerts::{merged_silos, silo_pct};
 use crate::data::*;
 use crate::geom;
 use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
+use crate::layout::{self, kv};
 use crate::mapimg;
 use crate::pages::map_layers;
 use crate::pages::{fields, productions, vehicles};
@@ -44,6 +45,10 @@ fn map_art(map_id: &str) -> Option<&'static MapArt> {
     ARTS.iter().find(|a| a.id == map_id)
 }
 const MAX_ZOOM: f32 = 4.0;
+/// Largeur du panneau de droite en fenêtre étroite : les noms de cultures et le sélecteur de page y tiennent.
+const PANEL_W: f32 = 300.0;
+/// Largeur utile sous laquelle le panneau passe sous la carte.
+const MAP_MIN: f32 = 700.0;
 
 /// Zoom le plus fort : jamais sous le zoom « tout voir », qui dépasse 4 sur une petite carte dans une très grande fenêtre (`clamp` paniquerait).
 fn max_zoom(min_zoom: f32) -> f32 {
@@ -1090,7 +1095,14 @@ fn legend_row(ui: &mut egui::Ui, lang: Lang, e: &LegendEntry, hidden: &mut HashS
     let mut sw_ui = ui.new_child(egui::UiBuilder::new().max_rect(sw));
     swatch(&mut sw_ui, e.color, &e.stops);
     let faded = e.count == 0 || !on;
-    ui.painter().text(Pos2::new(sw.right() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, &e.label, egui::FontId::proportional(12.5), if faded { pal().muted } else { pal().text });
+    let (at, color) = (Pos2::new(sw.right() + 8.0, rect.center().y), if faded { pal().muted } else { pal().text });
+    if layout::tight(ui) {
+        // un nom trop long s'abrège avant le nombre de champs
+        let name = layout::elided(ui, &e.label, 12.5, color, rect.right() - 36.0 - at.x);
+        ui.painter().galley(at - Vec2::new(0.0, name.size().y / 2.0), name, color);
+    } else {
+        ui.painter().text(at, egui::Align2::LEFT_CENTER, &e.label, egui::FontId::proportional(12.5), color);
+    }
     ui.painter().text(Pos2::new(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, e.count.to_string(), egui::FontId::proportional(12.0), mix(pal().muted, pal().text, 0.3));
     if resp.on_hover_text(format!("{} ha", fmt_dec(lang, e.ha as f64, 1))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         if on {
@@ -1155,7 +1167,13 @@ fn selector(ui: &mut egui::Ui, id: &str, title: &str, count: usize, idx: &mut us
         *idx = (*idx + 1) % count;
         changed = true;
     }
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, if big { title.to_uppercase() } else { title.to_string() }, egui::FontId::proportional(if big { 14.5 } else { 13.0 }), pal().text);
+    let (title, mut size) = (if big { title.to_uppercase() } else { title.to_string() }, if big { 14.5 } else { 13.0 });
+    if layout::tight(ui) {
+        // le titre tient entre les deux flèches, quitte à être un peu plus petit
+        let room = rect.width() - 2.0 * h - 12.0;
+        size = (size * room / layout::width_of(ui, &RichText::new(&title).size(size)).max(1.0)).clamp(9.0, size);
+    }
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(size), pal().text);
     ui.add_space(2.0);
     ui.horizontal(|ui| {
         let w = count as f32 * 16.0;
@@ -1171,13 +1189,6 @@ fn selector(ui: &mut egui::Ui, id: &str, title: &str, count: usize, idx: &mut us
     });
     ui.add_space(6.0);
     changed
-}
-
-fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>, color: Color32) {
-    ui.horizontal(|ui| {
-        ui.label(muted(k));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v.into()).size(12.0).strong().color(color)));
-    });
 }
 
 /// Case à cocher d'une couche de la carte avec, à droite, le symbole qui la représente sur la carte (rond, carré, losange…).
@@ -1323,9 +1334,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let contract_fields: HashSet<i64> = list(snap.data("contracts")).iter().filter(|c| b(c, "mine") && !b(c, "finished")).map(|c| f(c, "field") as i64).collect();
     let mode = st.mode;
 
-    split(ui, &[3.0, 1.0], 16.0, |i, ui| {
+    // le panneau ne descend pas sous `PANEL_W` ; sous `MAP_MIN`, il passe sous la carte
+    let map_w = ui.available_width() - layout::GAP - PANEL_W;
+    let ratios = if map_w > 3.0 * PANEL_W { [3.0, 1.0] } else { [map_w, PANEL_W] };
+    layout::panes(ui, &ratios, MAP_MIN, |i, ui, stacked| {
+        let screen = ui.ctx().content_rect();
         if i == 0 {
-            let h = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 24.0).max(320.0);
+            // empilée, la carte laisse voir le haut du panneau : la molette y zoome, il faut de quoi faire défiler la page
+            let h = if stacked { (screen.height() * 0.55).max(160.0) } else { (screen.bottom() - ui.cursor().top() - 24.0).max(320.0) };
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click_and_drag());
             st.min_zoom = (rect.width() / bounds.width()).min(rect.height() / bounds.height());
             if st.fit {
@@ -1526,8 +1542,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
         } else {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let h = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 44.0).max(280.0);
-                egui::ScrollArea::vertical().max_height(h).auto_shrink([false, false]).show(ui, |ui| {
+                let h = if stacked { f32::INFINITY } else { (screen.bottom() - ui.cursor().top() - 44.0).max(280.0) };
+                egui::ScrollArea::vertical().max_height(h).auto_shrink([false, stacked]).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     // --- sélecteur de page (comme le jeu) ; « Agriculture de précision » a en plus un sous-sélecteur
                     let avail = pages(has_pf);
@@ -1541,7 +1557,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let mi = mode_idx(st.mode);
                     let entries: Vec<LegendEntry> = if has_shapes && page != Page::Points { legend(lang, st.mode, &st.shapes, &infos, st.layers.others, &catalog) } else { Vec::new() };
                     // la liste prend la place disponible (le reste du panneau : boutons, zoom, aide, fiche, ~320 px) ; sinon elle défile
-                    let list_h = (h - 330.0).max(220.0);
+                    let list_h = if stacked { 260.0 } else { (h - 330.0).max(220.0) };
                     egui::ScrollArea::vertical().id_salt("map_page").max_height(list_h).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         match page {
@@ -1606,7 +1622,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     });
                     if has_shapes && page != Page::Points {
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
+                        layout::flow(ui, |ui| {
                             if chip(ui, false, tr(lang, "map.hide_all")).clicked() {
                                 st.hidden[mi] = entries.iter().map(|e| e.key.clone()).collect();
                             }
@@ -1677,7 +1693,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             Some(m) => {
                                 ui.horizontal(|ui| {
                                     dot(ui, m.color);
-                                    ui.label(RichText::new(&m.title).strong());
+                                    let title = RichText::new(&m.title).strong();
+                                    if layout::tight(ui) {
+                                        ui.add(egui::Label::new(title).wrap());
+                                    } else {
+                                        ui.label(title);
+                                    }
                                 });
                                 ui.label(muted(&m.sub));
                                 ui.add_space(4.0);

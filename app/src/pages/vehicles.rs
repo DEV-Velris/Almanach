@@ -2,6 +2,7 @@
 use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
+use crate::layout::{self, column};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -310,16 +311,21 @@ pub fn category_label(lang: Lang, key: &str) -> String {
     c
 }
 
-fn state_tag(ui: &mut egui::Ui, lang: Lang, st: St) {
+fn state_style(lang: Lang, st: St) -> (&'static str, Color32) {
     match st {
-        St::Driven => tag(ui, tr(lang, "vehicles.state.driven"), pal().green),
-        St::Ai => tag(ui, tr(lang, "vehicles.state.ai"), pal().blue),
-        St::Engine => tag(ui, tr(lang, "vehicles.state.engine"), pal().accent),
-        St::Contract => tag(ui, tr(lang, "vehicles.state.contract"), pal().accent),
-        St::Stopped => tag(ui, tr(lang, "vehicles.state.stopped"), pal().muted),
-        St::Workshop => tag(ui, tr(lang, "vehicles.state.workshop"), pal().blue),
-        St::Broken => tag(ui, tr(lang, "vehicles.state.broken"), pal().red),
+        St::Driven => (tr(lang, "vehicles.state.driven"), pal().green),
+        St::Ai => (tr(lang, "vehicles.state.ai"), pal().blue),
+        St::Engine => (tr(lang, "vehicles.state.engine"), pal().accent),
+        St::Contract => (tr(lang, "vehicles.state.contract"), pal().accent),
+        St::Stopped => (tr(lang, "vehicles.state.stopped"), pal().muted),
+        St::Workshop => (tr(lang, "vehicles.state.workshop"), pal().blue),
+        St::Broken => (tr(lang, "vehicles.state.broken"), pal().red),
     }
+}
+
+fn state_tag(ui: &mut egui::Ui, lang: Lang, st: St) {
+    let (text, color) = state_style(lang, st);
+    tag(ui, text, color);
 }
 
 /// Champ de la colonne « Valeur ». Une sauvegarde donne le prix d'achat de toutes les machines, mais pas toujours la revente.
@@ -387,9 +393,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     let all: Vec<&Value> = list(snap.data("vehicles")).iter().collect();
     let any_sheet = !saved || has_sheets(snap);
     // dans une colonne étroite, un libellé trop long passe au-dessus de sa valeur au lieu de la recouvrir
-    let kv = |ui: &mut egui::Ui, k: &str, v: String, color: Color32| if saved && !fits(ui, k, &v) { kv_stacked(ui, k, v, color) } else { kv(ui, k, v, color) };
+    let wraps = saved || layout::tight(ui);
+    let kv = |ui: &mut egui::Ui, k: &str, v: String, color: Color32| if wraps && !fits(ui, k, &v) { kv_stacked(ui, k, v, color) } else { kv(ui, k, v, color) };
     let meter = |ui: &mut egui::Ui, label: &str, right: String, frac: f32, color: Color32| {
-        if saved && !fits(ui, label, &right) {
+        if wraps && !fits(ui, label, &right) {
             ui.add(egui::Label::new(RichText::new(label).size(12.0)).wrap());
             meter(ui, "", right, frac, color);
         } else {
@@ -422,15 +429,21 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
             ui.add(egui::Label::new(RichText::new(text).size(12.0).color(if fixable { pal().orange } else { pal().muted })).wrap());
         }
     } else {
-        ui.horizontal(|ui| {
-            ui.label(muted(trf(lang, "vehicles.summary", &[("total", &all.len()), ("motorised", &n_motor), ("in_use", &n_service)])));
-            ui.label(muted(trf(lang, "vehicles.summary_value", &[("value", &fmt_int(lang, value_total))])));
-        });
+        let fleet = trf(lang, "vehicles.summary", &[("total", &all.len()), ("motorised", &n_motor), ("in_use", &n_service)]);
+        let value = trf(lang, "vehicles.summary_value", &[("value", &fmt_int(lang, value_total))]);
+        if layout::tight(ui) {
+            ui.label(muted(format!("{} {}", fleet.trim_end(), value.trim_start())));
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(muted(fleet));
+                ui.label(muted(value));
+            });
+        }
     }
     let _ = upkeep;
     ui.add_space(10.0);
 
-    split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    layout::master_detail(ui, |i, ui, stacked| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -466,16 +479,6 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                     let o = sort_cmp(lang, saved, a, b2, st.sort);
                     if st.asc { o } else { o.reverse() }
                 });
-                let fit = rows_that_fit(ui, ROW_H + ui.spacing().item_spacing.y, 96.0);
-                let per_page = if shown.len() <= fit { shown.len().max(1) } else { fit };
-                let pages = shown.len().div_ceil(per_page).max(1);
-                if reveal {
-                    if let Some(ix) = st.selected.as_deref().and_then(|id| shown.iter().position(|v| s(v, "id") == id)) {
-                        st.page = ix / per_page;
-                    }
-                }
-                st.page = st.page.min(pages - 1);
-
                 let mut cols: Vec<(Col, &str, f32)> = vec![
                     (Col::Name, tr(lang, "vehicles.col.name"), 3.0),
                     (Col::Fuel, tr(lang, "vehicles.col.fuel"), 1.5),
@@ -489,7 +492,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                 cols.push((Col::Value, tr(lang, if saved { "source.col_price" } else { "vehicles.col.value" }), 1.3));
                 // une sauvegarde ne dit pas quels moteurs tournent : la colonne ne sert que pour l'atelier, une panne ou un prêt ;
                 // sans la place, la fiche de la machine le dit
-                if !saved || (ui.available_width() > 560.0 && all.iter().any(|v| state(v) != St::Stopped)) {
+                if !saved || all.iter().any(|v| state(v) != St::Stopped) {
                     cols.push((Col::State, tr(lang, "vehicles.col.status"), 1.5));
                 }
                 if saved {
@@ -504,23 +507,53 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                         };
                     }
                 }
-                let widths = col_widths(ui.available_width(), &cols.iter().map(|c| c.2).collect::<Vec<_>>());
-                table_header(ui, &widths, |i, ui| {
-                    let (col, name, _) = cols[i];
-                    let state = if st.sort == col { Some(st.asc) } else { None };
-                    if sort_header(ui, name, state) {
-                        if st.sort == col {
-                            st.asc = !st.asc;
-                        } else {
-                            st.sort = col;
-                            st.asc = matches!(col, Col::Name);
-                        }
+                let hours = |v: &Value| format!("{} h", fmt_dec(lang, f(v, "hours"), 1));
+                let fit = {
+                    let widest = |text: &dyn Fn(&Value) -> String| layout::widest(ui, all.iter().map(|v| text(v)));
+                    let spec: Vec<layout::Column> = cols
+                        .iter()
+                        .map(|(col, name, ratio)| {
+                            // (rang, contenu) ; Peinture et Saleté, demandées par le joueur, restent plus longtemps
+                            let (rank, content) = match col {
+                                Col::Name => (0, 120.0),
+                                Col::Fuel => (3, 72.0),
+                                Col::Condition => (1, widest(&|v| pct_text(lang, condition_known(v), 0))),
+                                Col::Paint | Col::Dirt => (2, layout::widest(ui, [pct_text(lang, Some(100.0), 0)])),
+                                Col::Hours => (4, widest(&hours)),
+                                Col::Value => (0, widest(&|v| euros(v, value_key(saved)))),
+                                Col::State => (5, layout::widest_tag(ui, all.iter().map(|v| state_style(lang, state(v)).0))),
+                            };
+                            column(ui, name, *ratio, rank, content)
+                        })
+                        .collect();
+                    layout::columns(ui, &spec)
+                };
+                let sorted = |col: Col| if st.sort == col { Some(st.asc) } else { None };
+                let sorts: Vec<(&str, Option<Option<bool>>)> = cols.iter().map(|(col, name, _)| (*name, Some(sorted(*col)))).collect();
+                let mut clicked = layout::hidden_sorts(ui, lang, &fit, &sorts);
+                let rows_fit = layout::page_rows(ui, ROW_H + ui.spacing().item_spacing.y, 96.0, stacked);
+                let per_page = if shown.len() <= rows_fit { shown.len().max(1) } else { rows_fit };
+                let pages = shown.len().div_ceil(per_page).max(1);
+                if reveal {
+                    if let Some(ix) = st.selected.as_deref().and_then(|id| shown.iter().position(|v| s(v, "id") == id)) {
+                        st.page = ix / per_page;
+                    }
+                }
+                st.page = st.page.min(pages - 1);
+                table_header(ui, &fit.widths, |k, ui| {
+                    let (col, name, _) = cols[fit.show[k]];
+                    if sort_header(ui, name, sorted(col)) {
+                        clicked = Some(fit.show[k]);
                     }
                 });
+                if let Some((col, _, _)) = clicked.map(|i| cols[i]) {
+                    st.asc = if st.sort == col { !st.asc } else { matches!(col, Col::Name) };
+                    st.sort = col;
+                }
                 for v in shown.iter().skip(st.page * per_page).take(per_page) {
                     let id = s(v, "id");
                     let sel = st.selected.as_deref() == Some(id);
-                    let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match cols[i].0 {
+                    let resp = table_row(ui, &fit.widths, ROW_H, sel, |k, ui| match cols[fit.show[k]].0 {
                         Col::Name => cell_text(ui, RichText::new(title(lang, v)).size(12.5).strong()),
                         Col::Fuel => match (diesel_frac(v), diesel(v)) {
                             (Some(fr_), _) => {
@@ -535,16 +568,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                         Col::Condition => cell_text(ui, RichText::new(pct_text(lang, condition_known(v), 0)).size(12.0).color(if condition_low(v) { pal().orange } else { pal().text })),
                         Col::Paint => cell_text(ui, RichText::new(pct_text(lang, known(v, "wear"), 0)).size(12.0).color(if f(v, "wear") >= PAINT_FROM { pal().orange } else { pal().text })),
                         Col::Dirt => cell_text(ui, RichText::new(pct_text(lang, known(v, "dirt"), 0)).size(12.0).color(if f(v, "dirt") >= DIRT_FROM { pal().orange } else { pal().text })),
-                        Col::Hours => cell_text(ui, RichText::new(format!("{} h", fmt_dec(lang, f(v, "hours"), 1))).size(12.0)),
+                        Col::Hours => cell_text(ui, RichText::new(hours(v)).size(12.0)),
                         Col::Value => cell_text(ui, RichText::new(euros(v, value_key(saved))).size(12.0).strong()),
                         Col::State if saved && state(v) == St::Stopped => {}
                         Col::State => state_tag(ui, lang, state(v)),
                     });
                     if resp.clicked() {
                         st.selected = Some(id.to_string());
+                        layout::reveal_detail(ui.ctx());
                     }
                 }
-                pin_footer(ui, 36.0);
+                if !stacked {
+                    pin_footer(ui, 36.0);
+                }
                 ui.horizontal(|ui| {
                     ui.label(muted(if pages > 1 { trf(lang, "vehicles.footer.range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(shown.len())), ("total", &shown.len())]) } else { trf(lang, "vehicles.footer.count", &[("n", &shown.len())]) }));
                     if pages > 1 {
@@ -574,10 +610,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                         state_tag(ui, lang, state(v));
                     }
                 } else {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(s(v, "fullName")).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, state(v)));
-                    });
+                    layout::lead(ui, None, RichText::new(s(v, "fullName")).strong(), |ui| state_tag(ui, lang, state(v)));
                 }
                 let name = |o: &Value| if s(o, "name").is_empty() { title(lang, o) } else { s(o, "name").to_string() };
                 let attached: Vec<String> = arr(v, "attached").iter().filter_map(|a| a.as_str()).filter_map(|id| all.iter().find(|o| s(o, "id") == id).map(|o| name(o))).collect();

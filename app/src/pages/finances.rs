@@ -3,6 +3,7 @@ use crate::chart::line_chart_or;
 use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{percent, fmt_int, tr, trf, trn};
+use crate::layout::{self, Column};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -255,7 +256,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     ui.label(muted(tr(lang, "finances.history_kept")));
     super::source::cut_notes(ui, lang, snap, &[crate::save::Cut::Loans, crate::save::Cut::Years]);
     ui.add_space(8.0);
-    split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    layout::kpis(ui, 4, |i, ui| match i {
         _ if from_save.is_some() => {
             let (label, value, sub, color) = &from_save.as_ref().unwrap()[i];
             kpi_fit(ui, label, value, sub, pal().muted, *color);
@@ -267,15 +268,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     });
     ui.add_space(16.0);
 
-    // petite fenêtre : les prêts sur toute la largeur et deux colonnes égales, sinon des montants sont tronqués ou hors de l'écran
-    let narrow = saved && ui.available_width() < 800.0;
-    if let Some(bk) = bank.as_ref().filter(|_| narrow) {
-        super::bank::loans_card(ui, bk, lang);
-        ui.add_space(16.0);
-        super::bank::bank_card(ui, bk, money_now, lang);
-        ui.add_space(16.0);
-    } else if let Some(bk) = &bank {
-        split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    if let Some(bk) = &bank {
+        layout::panes(ui, &[2.1, 1.0], layout::SIDE_BY_SIDE, |i, ui, _| {
             if i == 0 {
                 super::bank::loans_card(ui, bk, lang)
             } else {
@@ -297,7 +291,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
     });
     let sel_name = sel_row.map(|r| period_name(lang, r)).unwrap_or_default();
 
-    split(ui, if narrow { &[1.0, 1.0] } else { &[2.1, 1.0] }, 16.0, |i, ui| {
+    layout::master_detail(ui, |i, ui, _| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -338,7 +332,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                     help(ui, &period_help(lang, days_per_period));
                 });
                 ui.add_space(2.0);
-                ui.horizontal(|ui| {
+                layout::flow(ui, |ui| {
                     ui.label(RichText::new(money(lang, r.exploitation())).size(22.0).strong().color(if r.exploitation() >= 0.0 { pal().green } else { pal().red }));
                     ui.label(muted(tr(lang, "finances.from_operations")));
                     help(ui, tr(lang, "finances.operating_result_help"));
@@ -346,17 +340,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, 
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                     let line = |ui: &mut egui::Ui, n: &str, v: f64, color: egui::Color32| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(n).size(12.0));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(money(lang, v)).size(12.0).color(color)));
-                        });
+                        layout::pair(ui, RichText::new(n).size(12.0), RichText::new(money(lang, v)).size(12.0).color(color));
                     };
                     let total = |ui: &mut egui::Ui, n: &str, v: f64, color: egui::Color32| {
                         ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(n).strong());
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(money(lang, v)).strong().color(color)));
-                        });
+                        layout::pair(ui, RichText::new(n).strong(), RichText::new(money(lang, v)).strong().color(color));
                     };
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr(lang, "finances.operations_header")).size(10.0).color(pal().faint).strong());
@@ -459,7 +447,6 @@ fn periods_card(ui: &mut egui::Ui, rows: &[PeriodRow], st: &mut FinancesState, l
         });
         ui.label(muted(tr(lang, "finances.monthly_summary_note")));
         ui.add_space(6.0);
-        let w = col_widths(ui.available_width(), &[1.9, 1.3, 1.2, 1.3, 1.2, 1.6]);
         let heads: [(&str, &str); 6] = [
             (tr(lang, "finances.col_month"), tr(lang, "finances.col_month_help")),
             (tr(lang, "finances.col_operating_income"), tr(lang, "finances.col_operating_income_help")),
@@ -468,8 +455,17 @@ fn periods_card(ui: &mut egui::Ui, rows: &[PeriodRow], st: &mut FinancesState, l
             (tr(lang, "finances.operations"), tr(lang, "finances.col_operations_help")),
             (tr(lang, "finances.col_breakdown"), tr(lang, "finances.col_breakdown_help")),
         ];
-        table_header(ui, &w, |i, ui| {
-            let (name, tip) = heads[i];
+        // les colonnes qui partent (répartition d'abord) se retrouvent en choisissant le mois : la carte du dessus les détaille
+        let cols = {
+            let amounts = |of: &dyn Fn(&PeriodRow) -> f64| layout::widest(ui, rows.iter().map(|r| money(lang, of(r))));
+            let contents = [layout::widest(ui, rows.iter().map(|r| period_name(lang, r))), amounts(&|r| r.op_income), amounts(&|r| r.net()), amounts(&|r| r.invest()), amounts(&|r| r.exploitation()), 90.0];
+            let head = |i: usize| if layout::tight(ui) { layout::width_of(ui, &RichText::new(heads[i].0.to_uppercase()).size(11.0)) + 1.0 } else { 0.0 };
+            let (ratios, ranks) = ([1.9, 1.3, 1.2, 1.3, 1.2, 1.6], [0, 3, 0, 2, 1, 4]);
+            let spec: Vec<Column> = (0..6).map(|i| Column { ratio: ratios[i], min: contents[i].max(head(i)), rank: ranks[i] }).collect();
+            layout::columns(ui, &spec)
+        };
+        table_header(ui, &cols.widths, |k, ui| {
+            let (name, tip) = heads[cols.show[k]];
             ui.add(egui::Label::new(RichText::new(name.to_uppercase()).size(11.0).color(pal().faint).strong()).truncate().sense(egui::Sense::hover()))
                 .on_hover_cursor(egui::CursorIcon::Help)
                 .on_hover_ui(|ui| {
@@ -482,7 +478,7 @@ fn periods_card(ui: &mut egui::Ui, rows: &[PeriodRow], st: &mut FinancesState, l
                 (Some(a), Some(b_)) => a == b_,
                 _ => false,
             };
-            let resp = table_row(ui, &w, 28.0, selected, |i, ui| match i {
+            let resp = table_row(ui, &cols.widths, 28.0, selected, |k, ui| match cols.show[k] {
                 0 => cell_text(ui, RichText::new(period_name(lang, r)).size(12.0).strong()),
                 1 => cell_text(ui, RichText::new(money(lang, r.op_income)).size(12.0).color(pal().green)),
                 2 => cell_tip(ui, RichText::new(money(lang, r.net())).size(12.0).strong().color(if r.net() >= 0.0 { pal().green } else { pal().red }), &trf(lang, "finances.net_tip", &[("operations", &money(lang, r.exploitation())), ("investments", &money(lang, r.invest())), ("principal", &money(lang, r.capital))])),
@@ -497,6 +493,7 @@ fn periods_card(ui: &mut egui::Ui, rows: &[PeriodRow], st: &mut FinancesState, l
                 _ => split_bar(ui, lang, r),
             });
             if resp.clicked() {
+                layout::reveal_detail(ui.ctx());
                 match r.idx {
                     Some(i) => st.pick = Some(i),
                     None => {

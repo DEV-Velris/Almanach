@@ -4,6 +4,7 @@ use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
 use crate::icons;
+use crate::layout;
 use crate::settings::{Lang, Rules};
 use crate::theme::*;
 use eframe::egui::{self, Color32, CornerRadius, RichText};
@@ -330,7 +331,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
 
     // --- KPI ---
     let from_save = saved.then(|| saved_kpis(snap, lang));
-    split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    layout::kpis(ui, 4, |i, ui| match i {
         _ if from_save.is_some() => {
             let (label, value, sub) = &from_save.as_ref().unwrap()[i];
             kpi_fit(ui, label, value, sub, pal().muted, pal().text);
@@ -376,12 +377,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
     ui.add_space(16.0);
 
     // --- argent + météo ---
-    split(ui, &[1.7, 1.0], 16.0, |i, ui| {
+    layout::panes(ui, &[1.7, 1.0], layout::SIDE_BY_SIDE, |i, ui, stacked| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 // même hauteur que la carte météo (qui s'allonge avec les prévisions horaires)
-                ui.set_min_height(if crate::weather::slots(snap).is_empty() { 300.0 } else if saved { 384.0 } else { 412.0 });
+                ui.set_min_height(if stacked { 0.0 } else if crate::weather::slots(snap).is_empty() { 300.0 } else if saved { 384.0 } else { 412.0 });
                 ui.label(RichText::new(tr(lang, "chart.money")).strong());
                 ui.add_space(6.0);
                 money_chart(ui, lang, hist, saved);
@@ -389,7 +390,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
         } else {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.set_min_height(300.0);
+                if !stacked {
+                    ui.set_min_height(300.0);
+                }
                 let w = farm.get("weather").unwrap_or(&Value::Null);
                 let (label, _glyph, color) = weather(lang, s(w, "type"));
                 ui.label(RichText::new(tr(lang, "weather.title")).strong());
@@ -407,6 +410,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
                 }
                 hourly_outlook(ui, snap, lang);
                 ui.add_space(8.0);
+                // carte étroite : la vitesse seule, le mot « Vent » est déjà au-dessus
+                let short_wind = layout::tight(ui) && ui.available_width() < 370.0;
                 for d in arr(w, "daily").iter().take(7) {
                     let (dl, dg, dc) = weather(lang, s(d, "type"));
                     ui.horizontal(|ui| {
@@ -418,7 +423,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
                             return;
                         }
                         ui.add_sized([62.0, 20.0], egui::Label::new(RichText::new(format!("{:.0}° / {:.0}°", f(d, "high"), f(d, "low"))).size(12.0).strong()));
-                        ui.label(muted(format!("{} {:.0} km/h", tr(lang, "weather.wind"), f(d, "windSpeed"))));
+                        let speed = format!("{:.0} km/h", f(d, "windSpeed"));
+                        ui.label(muted(if short_wind { speed } else { format!("{} {speed}", tr(lang, "weather.wind")) }));
                     });
                 }
             });
@@ -429,7 +435,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
     // --- à surveiller / contrats en cours / machines ---
     let mine: Vec<&Value> = list(snap.data("contracts")).iter().filter(|c| b(c, "mine") && !b(c, "finished")).collect();
     let machines = machines_in_use(snap);
-    split(ui, &[1.0, 1.0, 1.0], 16.0, |i, ui| {
+    layout::panes(ui, &[1.0, 1.0, 1.0], layout::SIDE_BY_SIDE, |i, ui, stacked| {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             if saved {
@@ -449,32 +455,30 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
                 }
                 return;
             }
-            ui.set_min_height(230.0);
+            if !stacked {
+                ui.set_min_height(230.0);
+            }
             match i {
                 0 => {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr(lang, "watch.title")).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if !alerts.is_empty() {
-                                tag(ui, &alerts.len().to_string(), pal().accent);
-                            }
-                        });
+                    layout::lead(ui, None, RichText::new(tr(lang, "watch.title")).strong(), |ui| {
+                        if !alerts.is_empty() {
+                            tag(ui, &alerts.len().to_string(), pal().accent);
+                        }
                     });
                     ui.add_space(6.0);
                     if alerts.is_empty() {
                         ui.label(muted(tr(lang, "watch.none")));
                     }
                     for a in alerts.iter().take(6) {
-                        ui.horizontal(|ui| {
-                            dot(ui, match a.severity {
-                                Severity::Critical => pal().red,
-                                Severity::Warn => pal().orange,
-                                Severity::Info => pal().green,
-                            });
-                            ui.label(RichText::new(a.title(lang)).size(12.5));
-                            let (tg, tc) = alert_tag(lang, &a.key());
+                        let color = match a.severity {
+                            Severity::Critical => pal().red,
+                            Severity::Warn => pal().orange,
+                            Severity::Info => pal().green,
+                        };
+                        let (tg, tc) = alert_tag(lang, &a.key());
+                        layout::lead(ui, Some(color), RichText::new(a.title(lang)).size(12.5), |ui| {
                             if !tg.is_empty() {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, tg, tc));
+                                tag(ui, tg, tc);
                             }
                         });
                     }
@@ -483,22 +487,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
                     }
                 }
                 1 => {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr(lang, "contracts.title")).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            tag(ui, &format!("{} {}", mine.len(), tr(lang, "contracts.accepted")), pal().blue);
-                        });
+                    layout::lead(ui, None, RichText::new(tr(lang, "contracts.title")).strong(), |ui| {
+                        tag(ui, &format!("{} {}", mine.len(), tr(lang, "contracts.accepted")), pal().blue);
                     });
                     ui.add_space(6.0);
                     if mine.is_empty() {
                         ui.label(muted(tr(lang, "contracts.none")));
                     }
                     for c in mine.iter().take(3) {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("{} · {} {}", s(c, "title"), tr(lang, "field"), f(c, "field") as i64)).size(12.5));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
-                            });
+                        layout::lead(ui, None, RichText::new(format!("{} · {} {}", s(c, "title"), tr(lang, "field"), f(c, "field") as i64)).size(12.5), |ui| {
+                            ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
                         });
                         ui.horizontal(|ui| {
                             let costs = f(c, "vehicleCosts");
@@ -516,13 +514,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
                     }
                 }
                 _ => {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr(lang, "machines.title")).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if !machines.is_empty() {
-                                tag(ui, &machines.len().to_string(), pal().green);
-                            }
-                        });
+                    layout::lead(ui, None, RichText::new(tr(lang, "machines.title")).strong(), |ui| {
+                        if !machines.is_empty() {
+                            tag(ui, &machines.len().to_string(), pal().green);
+                        }
                     });
                     ui.add_space(6.0);
                     if machines.is_empty() {
@@ -532,17 +527,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
                         // toute la ligne (nom, étiquette, réservoirs) est cliquable et ouvre le véhicule dans l'écran Véhicules
                         let bg = ui.painter().add(egui::Shape::Noop);
                         let block = ui.scope(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(s(v, "name")).size(12.5));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if b(v, "ai") {
-                                    tag(ui, tr(lang, "machines.ai"), pal().blue);
-                                } else if b(v, "entered") {
-                                    tag(ui, tr(lang, "machines.driven"), pal().green);
-                                } else {
-                                    tag(ui, tr(lang, "machines.engine"), pal().muted);
-                                }
-                            });
+                        layout::lead(ui, None, RichText::new(s(v, "name")).size(12.5), |ui| {
+                            if b(v, "ai") {
+                                tag(ui, tr(lang, "machines.ai"), pal().blue);
+                            } else if b(v, "entered") {
+                                tag(ui, tr(lang, "machines.driven"), pal().green);
+                            } else {
+                                tag(ui, tr(lang, "machines.engine"), pal().muted);
+                            }
                         });
                         // carburant + AdBlue (ou batterie) côte à côte : un libellé et une barre par réservoir
                         let tanks: Vec<(&str, f32)> = arr(v, "fuels")

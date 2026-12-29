@@ -13,6 +13,7 @@ mod fonts;
 mod herd;
 mod history;
 mod icons;
+mod layout;
 mod notify;
 mod i18n;
 mod mapimg;
@@ -22,6 +23,8 @@ mod save;
 mod search;
 #[cfg(test)]
 mod render_test;
+#[cfg(test)]
+mod responsive_test;
 mod settings;
 mod theme;
 mod units;
@@ -114,66 +117,135 @@ const UI_ZOOM: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 fn status_card(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot) {
     theme::card().inner_margin(egui::Margin::same(12)).fill(pal().panel2).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        if let Some(save) = &snap.save {
-            pages::source::status(ui, lang, save);
-            return;
-        }
-        let (dot, text) = if snap.sections.is_empty() {
-            (pal().faint, tr(lang, "status.no_data"))
-        } else if snap.connected() {
-            (pal().green, tr(lang, "status.connected"))
-        } else {
-            (pal().orange, tr(lang, "status.stale"))
-        };
-        ui.horizontal(|ui| {
-            theme::dot(ui, dot);
-            ui.add(egui::Label::new(RichText::new(text).size(12.0).strong()).wrap());
-        });
-        let farm = snap.data("farm");
-        let sg = farm.get("savegame");
-        if let Some(sg) = sg {
-            ui.label(muted(trf(lang, "app.savegame", &[("map", &data::s(sg, "map")), ("n", &(data::f(sg, "index") as i64))])));
-        }
-        if let Some(age) = snap.age_secs() {
-            ui.label(RichText::new(format!("{} {} s", tr(lang, "status.ago"), age)).size(11.0).color(pal().faint));
-        }
+        status_lines(ui, lang, snap);
+    });
+}
+
+/// Couleur et texte court de l'état du jeu (données du mod).
+fn game_state(lang: Lang, snap: &Snapshot) -> (egui::Color32, &'static str) {
+    if snap.sections.is_empty() {
+        (pal().faint, tr(lang, "status.no_data"))
+    } else if snap.connected() {
+        (pal().green, tr(lang, "status.connected"))
+    } else {
+        (pal().orange, tr(lang, "status.stale"))
+    }
+}
+
+fn status_lines(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot) {
+    if let Some(save) = &snap.save {
+        pages::source::status(ui, lang, save);
+        return;
+    }
+    let (dot, text) = game_state(lang, snap);
+    ui.horizontal(|ui| {
+        theme::dot(ui, dot);
+        ui.add(egui::Label::new(RichText::new(text).size(12.0).strong()).wrap());
+    });
+    let farm = snap.data("farm");
+    let sg = farm.get("savegame");
+    if let Some(sg) = sg {
+        ui.label(muted(trf(lang, "app.savegame", &[("map", &data::s(sg, "map")), ("n", &(data::f(sg, "index") as i64))])));
+    }
+    if let Some(age) = snap.age_secs() {
+        ui.label(RichText::new(format!("{} {} s", tr(lang, "status.ago"), age)).size(11.0).color(pal().faint));
+    }
+}
+
+/// La carte d'état quand la barre est réduite : sa pastille, et tout son contenu au survol.
+fn status_dot(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot) {
+    let color = match &snap.save {
+        Some(save) => pages::source::status_text(lang, save).0,
+        None => game_state(lang, snap).0,
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(10), if resp.hovered() { pal().hover } else { pal().panel2 });
+    ui.painter().circle_filled(rect.center(), 5.0, color);
+    resp.on_hover_ui(|ui| {
+        ui.set_max_width(260.0);
+        status_lines(ui, lang, snap);
     });
 }
 
 /// Barre latérale. `update` = version proposée, s'il y en a une.
 fn sidebar(ui: &mut egui::Ui, lang: Lang, current: &mut Page, snap: &Snapshot, alert_count: usize, update: Option<&str>) {
-    ui.add_space(8.0);
-    brand::header(ui);
-    ui.add_space(14.0);
+    let compact = layout::compact_sidebar(ui.ctx());
+    // zoom fort : la hauteur va d'abord aux écrans, puis au logo
+    if ui.available_height() > 330.0 {
+        ui.add_space(8.0);
+        brand::header(ui, !compact);
+        ui.add_space(14.0);
+    }
     // 12 entrées + carte d'état + Paramètres : sur une petite fenêtre on réduit la hauteur des lignes (26 à 34 px) plutôt que de les faire se chevaucher
     let reserved = if update.is_some() { 192.0 } else { 150.0 };
     let item_h = ((ui.available_height() - reserved) / (NAV.len() as f32 + 1.0) - ui.spacing().item_spacing.y).clamp(26.0, 34.0);
-    for (page, key, glyph) in NAV {
-        let label = tr(lang, key);
-        let badge = if *page == Page::Alerts && alert_count > 0 { Some(alert_count) } else { None };
-        if nav_item(ui, glyph, label, *current == *page, badge, item_h) {
-            *current = *page;
+    // hauteur du bas de la barre : Paramètres, carte d'état, mise à jour
+    let bottom = item_h + if compact { 50.0 } else { 104.0 } + if update.is_some() { 36.0 } else { 0.0 };
+    let list_h = ui.available_height() - bottom;
+    let mut list = |ui: &mut egui::Ui| {
+        for (page, key, glyph) in NAV {
+            let label = tr(lang, key);
+            let badge = if *page == Page::Alerts && alert_count > 0 { Some(alert_count) } else { None };
+            if nav_item(ui, glyph, label, *current == *page, badge, item_h, compact) {
+                *current = *page;
+            }
         }
+    };
+    if NAV.len() as f32 * (item_h + ui.spacing().item_spacing.y) > list_h {
+        egui::ScrollArea::vertical().id_salt("nav").max_height(list_h.max(60.0)).show(ui, list);
+    } else {
+        list(ui);
     }
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-        ui.add_space(8.0);
-        status_card(ui, lang, snap);
-        if nav_item(ui, icons::SETTINGS, tr(lang, "nav.settings"), *current == Page::Settings, None, item_h) {
+        if !compact || ui.available_height() > 100.0 {
+            ui.add_space(8.0);
+        }
+        if compact {
+            status_dot(ui, lang, snap);
+        } else {
+            status_card(ui, lang, snap);
+        }
+        if nav_item(ui, icons::SETTINGS, tr(lang, "nav.settings"), *current == Page::Settings, None, item_h, compact) {
             *current = Page::Settings;
         }
         if let Some(v) = update {
-            if theme::primary_button(ui, trf(lang, "app.update_to", &[("version", &v)])).clicked() {
+            let text = trf(lang, "app.update_to", &[("version", &v)]);
+            let centred = |ui: &mut egui::Ui| {
+                ui.add_space((ui.available_width() - CTRL_H) / 2.0);
+                theme::primary_icon_button(ui, icons::CHEV_UP)
+            };
+            let resp = if compact {
+                ui.add_space(3.0);
+                // hauteur donnée : dans une pile qui monte, une rangée plus haute que prévu mordrait sur l'icône du dessous
+                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), CTRL_H), Layout::left_to_right(Align::Center), centred).inner.on_hover_text(text)
+            } else {
+                theme::primary_button(ui, text)
+            };
+            if resp.clicked() {
                 *current = Page::Settings;
             }
         }
     });
 }
 
-fn nav_item(ui: &mut egui::Ui, glyph: &str, label: &str, active: bool, badge: Option<usize>, height: f32) -> bool {
+fn nav_item(ui: &mut egui::Ui, glyph: &str, label: &str, active: bool, badge: Option<usize>, height: f32, compact: bool) -> bool {
     let desired = egui::vec2(ui.available_width(), height);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
     if active || resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(8), if active { pal().hover } else { pal().panel2 });
+    }
+    if compact {
+        // l'icône seule, son nom au survol ; le nombre d'alertes en coin
+        icons::paint(ui, rect.center(), glyph, 18.0, if active { pal().accent } else { pal().muted });
+        if let Some(n) = badge {
+            let text = if n > 99 { "99+".to_string() } else { n.to_string() };
+            let galley = ui.painter().layout_no_wrap(text, egui::FontId::proportional(9.5), pal().red);
+            let size = egui::vec2((galley.size().x + 7.0).max(14.0), 13.0);
+            let r = egui::Rect::from_min_size(egui::pos2(rect.right() - size.x - 1.0, rect.top()), size);
+            ui.painter().rect_filled(r, CornerRadius::same(7), mix(pal().panel2, pal().red, 0.22));
+            ui.painter().galley(r.center() - galley.size() / 2.0, galley, pal().red);
+        }
+        return resp.on_hover_text(label).clicked();
     }
     let color = if active { pal().text } else { pal().muted };
     let font = egui::FontId::proportional(13.0);
@@ -199,7 +271,7 @@ fn topbar(ui: &mut egui::Ui, lang: Lang, page: Page, snap: &Snapshot) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new(page_name(lang, page)).size(22.0).strong());
-            if page == Page::Farm {
+            if page == Page::Farm && !layout::compact_sidebar(ui.ctx()) {
                 ui.label(muted(tr(lang, "farm.title_sub")));
             }
         });
@@ -208,34 +280,48 @@ fn topbar(ui: &mut egui::Ui, lang: Lang, page: Page, snap: &Snapshot) {
             if screen_button(ui, lang, fullscreen).clicked() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
             }
+            // les pastilles qui ne tiennent pas à côté du titre disparaissent : d'abord la recherche, puis la météo, puis le jour (ces deux
+            // dernières sont sur l'écran Ferme) ; l'argent reste
             chip(ui, tr(lang, "top.money"), &pages::farm::money_text(lang, farm), true);
             let saved = snap.save.is_some();
-            let weather = farm.get("weather").map(|w| (w, pages::farm::weather(lang, data::s(w, "type")).0));
-            if let Some((w, label)) = weather.filter(|_| !saved) {
-                chip(ui, &format!("{} °C", i18n::fmt_dec(lang, data::f(w, "temperature"), 0)), label, false);
-            }
-            if let Some(gt) = snap.sections.get("farm").map(|s| &s.game_time) {
+            let clock = snap.sections.get("farm").map(|s| &s.game_time).map(|gt| {
                 let day = data::f(gt, "monotonicDay") as i64;
                 let (h, m) = (data::f(gt, "hour") as i64, data::f(gt, "minute") as i64);
                 let speed = if saved && farm.get("timeScale").is_none() { String::new() } else { format!(" ×{}", data::f(farm, "timeScale") as i64) };
-                chip(ui, &trf(lang, "app.day_season", &[("day", &day), ("season", &pages::farm::season_of(snap, lang))]), &format!("{h:02}:{m:02}{speed}"), false);
+                (trf(lang, "app.day_season", &[("day", &day), ("season", &pages::farm::season_of(snap, lang))]), format!("{h:02}:{m:02}{speed}"))
+            });
+            let clock_w = clock.as_ref().map_or(0.0, |(a, b)| chip_width(ui, a, b));
+            let weather = farm.get("weather").map(|w| (w, pages::farm::weather(lang, data::s(w, "type")).0));
+            if let Some((w, label)) = weather.filter(|_| !saved) {
+                let temperature = format!("{} °C", i18n::fmt_dec(lang, data::f(w, "temperature"), 0));
+                if !layout::tight(ui) || chip_width(ui, &temperature, label) + clock_w <= ui.available_width() {
+                    chip(ui, &temperature, label, false);
+                }
             }
-            // une sauvegarde ne donne pas la température ; ces deux pastilles ne s'affichent que s'il reste de la place à côté du titre
+            if let Some((day, time)) = clock.filter(|_| !layout::tight(ui) || clock_w <= ui.available_width()) {
+                chip(ui, &day, &time, false);
+            }
+            // une sauvegarde ne donne pas la température
             if let Some((_, label)) = weather.filter(|_| saved) {
                 if chip_fits(ui, tr(lang, "weather.title"), label) {
                     chip(ui, tr(lang, "weather.title"), label, false);
                 }
             }
-            if !saved || chip_fits(ui, "Ctrl+K", tr(lang, "app.search")) {
+            if !(saved || layout::tight(ui)) || chip_fits(ui, "Ctrl+K", tr(lang, "app.search")) {
                 chip(ui, "Ctrl+K", tr(lang, "app.search"), false);
             }
         });
     });
 }
 
-fn chip_fits(ui: &egui::Ui, a: &str, b: &str) -> bool {
+/// Place que prend une pastille, écart avec la suivante compris.
+fn chip_width(ui: &egui::Ui, a: &str, b: &str) -> f32 {
     let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), egui::FontId::proportional(12.0), pal().text).size().x;
-    width(a) + width(b) + 24.0 + 2.0 + 2.0 * ui.spacing().item_spacing.x <= ui.available_width()
+    width(a) + width(b) + 24.0 + 2.0 + 2.0 * ui.spacing().item_spacing.x
+}
+
+fn chip_fits(ui: &egui::Ui, a: &str, b: &str) -> bool {
+    chip_width(ui, a, b) <= ui.available_width()
 }
 
 impl App {
@@ -304,48 +390,12 @@ impl App {
         }
         changed |= pages::source::settings_card(ui, lang, &mut self.settings, &mut self.save_edit, &mut self.game_edit, snap.save.as_deref());
         ui.add_space(16.0);
-        theme::card().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let mut fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-            if theme::checkbox(ui, &mut fullscreen, tr(lang, "app.fullscreen")).changed() {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
-            }
-            ui.add_space(10.0);
-            ui.label(RichText::new(tr(lang, "settings.language")).strong());
-            theme::segmented(ui, |ui| {
-                for l in Lang::ALL {
-                    changed |= choice(ui, &mut self.settings.lang, l, tr(l, "lang.name")).changed();
-                }
-            });
-            ui.add_space(10.0);
-            ui.label(RichText::new(tr(lang, "settings.qty")).strong());
-            theme::segmented(ui, |ui| {
-                changed |= choice(ui, &mut self.settings.qty, QtyMode::Auto, tr(lang, "qty.auto")).changed();
-                changed |= choice(ui, &mut self.settings.qty, QtyMode::Liters, tr(lang, "qty.liters")).changed();
-                changed |= choice(ui, &mut self.settings.qty, QtyMode::Tonnes, tr(lang, "qty.tonnes")).changed();
-            });
-            ui.add_space(10.0);
-            ui.label(RichText::new(tr(lang, "settings.price")).strong());
-            theme::segmented(ui, |ui| {
-                changed |= choice(ui, &mut self.settings.price, PriceMode::Auto, tr(lang, "qty.auto")).changed();
-                changed |= choice(ui, &mut self.settings.price, PriceMode::Per1000L, tr(lang, "price.1000l")).changed();
-                changed |= choice(ui, &mut self.settings.price, PriceMode::PerTonne, tr(lang, "price.tonne")).changed();
-                changed |= choice(ui, &mut self.settings.price, PriceMode::Per100Kg, tr(lang, "price.100kg")).changed();
-            });
-            if self.settings.source == Source::Save {
-                return; // le dossier du mod ne sert pas
-            }
-            ui.add_space(10.0);
-            ui.label(RichText::new(tr(lang, "settings.dir")).strong());
-            let resp = theme::text_input(ui, &mut self.dir_edit, "", f32::INFINITY);
-            if resp.lost_focus() && self.dir_edit != self.settings.data_dir {
-                self.settings.data_dir = self.dir_edit.clone();
-                *self.dir.write().unwrap() = self.settings.resolved_data_dir();
-                changed = true;
-            }
-            ui.label(muted(tr(lang, "settings.dir_hint")));
-            ui.label(muted(self.dir.read().unwrap().display().to_string()));
-        });
+        let shown_dir = self.dir.read().unwrap().display().to_string();
+        let (general, new_dir) = general_card(ui, lang, &mut self.settings, &mut self.dir_edit, shown_dir);
+        changed |= general;
+        if new_dir {
+            *self.dir.write().unwrap() = self.settings.resolved_data_dir();
+        }
         ui.add_space(16.0);
         changed |= pages::appearance::show(ui, lang, &mut self.settings.theme);
         ui.add_space(16.0);
@@ -357,6 +407,75 @@ impl App {
             self.commit_settings(ui.ctx());
         }
     }
+}
+
+/// Carte des réglages généraux : plein écran, langue, unités, dossier du mod. Renvoie (réglage modifié, dossier modifié).
+fn general_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, dir_edit: &mut String, shown_dir: String) -> (bool, bool) {
+    let (mut changed, mut new_dir) = (false, false);
+    theme::card().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        let mut fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if theme::checkbox(ui, &mut fullscreen, tr(lang, "app.fullscreen")).changed() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new(tr(lang, "settings.language")).strong());
+        theme::segmented(ui, |ui| {
+            for l in Lang::ALL {
+                changed |= choice(ui, &mut settings.lang, l, tr(l, "lang.name")).changed();
+            }
+        });
+        ui.add_space(10.0);
+        ui.label(RichText::new(tr(lang, "settings.qty")).strong());
+        theme::segmented(ui, |ui| {
+            changed |= choice(ui, &mut settings.qty, QtyMode::Auto, tr(lang, "qty.auto")).changed();
+            changed |= choice(ui, &mut settings.qty, QtyMode::Liters, tr(lang, "qty.liters")).changed();
+            changed |= choice(ui, &mut settings.qty, QtyMode::Tonnes, tr(lang, "qty.tonnes")).changed();
+        });
+        ui.add_space(10.0);
+        ui.label(RichText::new(tr(lang, "settings.price")).strong());
+        theme::segmented(ui, |ui| {
+            changed |= choice(ui, &mut settings.price, PriceMode::Auto, tr(lang, "qty.auto")).changed();
+            changed |= choice(ui, &mut settings.price, PriceMode::Per1000L, tr(lang, "price.1000l")).changed();
+            changed |= choice(ui, &mut settings.price, PriceMode::PerTonne, tr(lang, "price.tonne")).changed();
+            changed |= choice(ui, &mut settings.price, PriceMode::Per100Kg, tr(lang, "price.100kg")).changed();
+        });
+        if settings.source == Source::Save {
+            return; // le dossier du mod ne sert pas
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new(tr(lang, "settings.dir")).strong());
+        let resp = theme::text_input(ui, dir_edit, "", f32::INFINITY);
+        if resp.lost_focus() && *dir_edit != settings.data_dir {
+            settings.data_dir = dir_edit.clone();
+            changed = true;
+            new_dir = true;
+        }
+        ui.label(muted(tr(lang, "settings.dir_hint")));
+        ui.label(muted(shown_dir));
+    });
+    (changed, new_dir)
+}
+
+/// La fenêtre autour d'un écran : barre latérale, barre du haut, zone centrale défilante. `notes` = avertissements au-dessus du
+/// contenu, hors du défilement. L'écran affiché est celui choisi dans la barre latérale (`page`).
+fn shell(ui: &mut egui::Ui, lang: Lang, page: &mut Page, snap: &Snapshot, alert_count: usize, update: Option<&str>, notes: impl FnOnce(&mut egui::Ui), content: impl FnOnce(&mut egui::Ui, Page)) {
+    layout::begin(ui.ctx());
+    // deux identifiants : egui retient la largeur d'un panneau, et elle change ici d'un coup
+    let (id, width, inset) = if layout::compact_sidebar(ui.ctx()) { ("sidebar_icons", 60.0, egui::Margin::symmetric(8, 12)) } else { ("sidebar", 220.0, egui::Margin::same(12)) };
+    egui::Panel::left(id).exact_size(width).frame(egui::Frame::new().fill(pal().panel).inner_margin(inset)).show(ui, |ui| {
+        sidebar(ui, lang, page, snap, alert_count, update);
+    });
+    let side = layout::page_margin(ui.ctx());
+    let over = if ui.ctx().content_rect().height() < 450.0 { 8 } else { 16 };
+    egui::Panel::top("topbar").frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(side, over))).show(ui, |ui| {
+        topbar(ui, lang, *page, snap);
+    });
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(side, 6))).show(ui, |ui| {
+        notes(ui);
+        // un défilement par écran : en changer ne laisse pas au milieu du suivant
+        egui::ScrollArea::vertical().id_salt(*page as u8).auto_shrink([false, false]).show(ui, |ui| content(ui, *page));
+    });
 }
 
 /// Bouton « plein écran » de la barre du haut, à la hauteur des pastilles voisines ; en plein écran il sert à en sortir.
@@ -449,16 +568,11 @@ impl eframe::App for App {
             }
         }
 
-        egui::Panel::left("sidebar").exact_size(220.0).frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
-            let update = match self.updater.state() {
-                update::State::Available(v) => Some(update::show_version(v)),
-                _ => None,
-            };
-            sidebar(ui, lang, &mut self.page, &snap, hist.unread, update.as_deref());
-        });
-        egui::Panel::top("topbar").frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 16))).show(ui, |ui| {
-            topbar(ui, lang, self.page, &snap);
-        });
+        let update = match self.updater.state() {
+            update::State::Available(v) => Some(update::show_version(v)),
+            _ => None,
+        };
+        let mut page = self.page;
         let mut action = pages::alerts::AlertsAction::default();
         let mut fields_action = pages::fields::FieldsAction::default();
         let mut animals_action = pages::animals::AnimalsAction::default();
@@ -467,7 +581,7 @@ impl eframe::App for App {
         let mut farm_go: Option<(&'static str, String)> = None;
         let mut todo_go: Option<(&'static str, String)> = None;
         let mut source_go: Option<pages::source::Go> = None;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+        let notes = |ui: &mut egui::Ui| {
             if let Some(p) = &hist.problem {
                 ui.add(egui::Label::new(RichText::new(p.text(lang)).size(12.5).strong().color(pal().red)).wrap());
                 ui.add_space(6.0);
@@ -476,7 +590,9 @@ impl eframe::App for App {
                 ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal().orange)).wrap());
                 ui.add_space(6.0);
             }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.page {
+        };
+        shell(ui, lang, &mut page, &snap, hist.unread, update.as_deref(), notes, |ui, page| {
+            match page {
                 page if page != Page::Settings && snap.save.as_ref().is_some_and(|save| save.status() != save::Status::Ready) => {
                     source_go = pages::source::waiting(ui, lang, snap.save.as_ref().unwrap());
                 }
@@ -497,8 +613,9 @@ impl eframe::App for App {
                 _ => {
                     ui.label(muted(tr(lang, "coming")));
                 }
-            });
+            }
         });
+        self.page = page;
 
         // recherche globale (Ctrl+K)
         let search_pages: Vec<(&'static str, &str)> = NAV.iter().map(|(_, key, _)| (*key, tr(lang, key))).chain(std::iter::once(("nav.settings", tr(lang, "nav.settings")))).collect();
@@ -585,6 +702,9 @@ impl eframe::App for App {
         }
         let go = action.go.or(map_action.go).or(todo_go).or(search_go).or(farm_go);
         if let Some((cat, obj)) = go {
+            if matches!(cat, "fields" | "animals" | "contracts" | "machines") {
+                layout::reveal_detail(ui.ctx());
+            }
             match cat {
                 "fields" => {
                     self.fields.selected = Some(obj);

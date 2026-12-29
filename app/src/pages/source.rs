@@ -1,6 +1,7 @@
 //! Source « sauvegarde » : carte de choix dans les Paramètres, carte d'état de la barre latérale, écrans pas encore lus, diagnostic.
 use crate::data::{b, list, s, Snapshot};
 use crate::i18n::{tr, trf};
+use crate::layout;
 use crate::pages::diagnostic::ago;
 use crate::save::{cut_farms_text, farm_label, show_date, Cut, Found, SaveView, Status};
 use crate::settings::{Lang, Settings, Source};
@@ -34,16 +35,21 @@ fn dated(lang: Lang, save: &SaveView, key: &str) -> String {
     }
 }
 
-/// Contenu de la carte d'état (bas de la barre latérale) : on regarde une sauvegarde, et de quand elle date.
-pub fn status(ui: &mut egui::Ui, lang: Lang, save: &SaveView) {
-    let (color, text) = match save.status() {
+/// Couleur et texte court de l'état de la sauvegarde.
+pub fn status_text(lang: Lang, save: &SaveView) -> (egui::Color32, String) {
+    match save.status() {
         // texte court : la date doit tenir sur la ligne
         Status::Ready => (if save.problem.is_some() { pal().orange } else { pal().blue }, dated(lang, save, "status.save_of")),
         Status::NoPath => (pal().orange, tr(lang, "status.save_none").into()),
         Status::Reading => (pal().faint, tr(lang, "status.save_reading").into()),
         Status::Failed => (pal().red, tr(lang, "status.save_failed").into()),
         Status::ChooseFarm => (pal().orange, tr(lang, "status.save_farm").into()),
-    };
+    }
+}
+
+/// Contenu de la carte d'état (bas de la barre latérale) : on regarde une sauvegarde, et de quand elle date.
+pub fn status(ui: &mut egui::Ui, lang: Lang, save: &SaveView) {
+    let (color, text) = status_text(lang, save);
     ui.horizontal(|ui| {
         dot(ui, color);
         ui.add(egui::Label::new(RichText::new(text).size(12.0).strong()).wrap());
@@ -132,6 +138,29 @@ pub fn kept_text(lang: Lang, save: &SaveView) -> Option<String> {
 
 fn found_table(ui: &mut egui::Ui, lang: Lang, found: &[Found], current: &str) -> Option<String> {
     let mut picked = None;
+    if layout::tight(ui) && ui.available_width() < 640.0 {
+        // deux lignes par sauvegarde : numéro et date, puis nom et carte
+        for f in found {
+            let path = f.path.display().to_string();
+            let date = show_date(lang, &f.date);
+            let date_w = layout::widest(ui, [date.clone()]);
+            let w = [ui.available_width() - 2.0 * ROW_PAD - ROW_GAP - date_w, date_w];
+            let resp = table_row(ui, &w, 46.0, path == current, |i, ui| {
+                if i == 1 {
+                    return cell_text(ui, muted(&date));
+                }
+                ui.vertical(|ui| {
+                    ui.add_space(3.0);
+                    cell_text(ui, RichText::new(trf(lang, "source.slot", &[("n", &f.index)])).size(12.5).strong());
+                    cell_text(ui, muted([f.name.as_str(), f.map.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")));
+                });
+            });
+            if resp.on_hover_text(format!("{} · {}", f.name, f.map)).clicked() {
+                picked = Some(path);
+            }
+        }
+        return picked;
+    }
     let w = col_widths(ui.available_width(), &[1.1, 1.6, 1.6, 1.0]);
     for f in found {
         let path = f.path.display().to_string();
@@ -297,6 +326,10 @@ pub fn diagnostic(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, save: &SaveVie
         });
         ui.add_space(6.0);
         for (k, v) in &rows {
+            if layout::tight(ui) {
+                layout::pair(ui, muted(k), RichText::new(v).size(12.0));
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.label(muted(k));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

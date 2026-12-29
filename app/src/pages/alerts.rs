@@ -3,6 +3,7 @@ use crate::alerts::{category_of, title_for, Severity};
 use crate::history::{AlertRow, HistoryView};
 use crate::i18n::{percent, tr, trf, trn};
 use crate::icons;
+use crate::layout;
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -80,7 +81,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
     let lang = settings.lang;
     let mut act = AlertsAction::default();
 
-    split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    layout::panes(ui, &[2.1, 1.0], layout::SIDE_BY_SIDE, |i, ui, stacked| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -101,8 +102,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                 });
                 ui.add_space(8.0);
 
-                ui.horizontal(|ui| {
-                    ui.set_min_height(CTRL_H + 2.0);
+                let mut sort = |ui: &mut egui::Ui| {
                     ui.label(muted(tr(lang, "alerts_page.sort")));
                     segmented(ui, |ui| {
                         if segment(ui, !st.by_severity, tr(lang, "alerts_page.sort_latest")).clicked() {
@@ -112,12 +112,22 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                             st.by_severity = true;
                         }
                     });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if hist.unread > 0 && button(ui, tr(lang, "alerts_page.mark_all")).clicked() {
-                            act.mark_all = true;
-                        }
+                };
+                let mut mark = |ui: &mut egui::Ui| {
+                    if hist.unread > 0 && button(ui, tr(lang, "alerts_page.mark_all")).clicked() {
+                        act.mark_all = true;
+                    }
+                };
+                if layout::tight(ui) && ui.available_width() < 560.0 {
+                    sort(ui);
+                    mark(ui);
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(CTRL_H + 2.0);
+                        sort(ui);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), mark);
                     });
-                });
+                }
                 ui.add_space(6.0);
 
                 let mut rows: Vec<&AlertRow> = hist
@@ -137,7 +147,9 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                     ui.add_space(20.0);
                     ui.label(muted(tr(lang, "alerts_page.empty")));
                 }
-                let h = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 40.0).max(200.0);
+                // empilé, le journal garde une hauteur fixe : les règles sont dessous
+                let screen = ui.ctx().content_rect();
+                let h = if stacked { (screen.height() * 0.6).max(200.0) } else { (screen.bottom() - ui.cursor().top() - 40.0).max(200.0) };
                 egui::ScrollArea::vertical().max_height(h).auto_shrink([false, true]).show(ui, |ui| {
                     let mut last_group = i64::MIN;
                     for r in rows {
@@ -165,7 +177,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                             .inner_margin(egui::Margin::symmetric(10, 7))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
+                                let words = |ui: &mut egui::Ui| {
                                     dot(ui, sev_color(r.severity));
                                     ui.vertical(|ui| {
                                         let t = RichText::new(row_text(lang, r)).size(13.0);
@@ -174,30 +186,45 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                                             ui.label(muted(&r.detail));
                                         }
                                     });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(RichText::new(&r.clock).size(11.0).color(pal().faint));
-                                        if button_small(ui, tr(lang, "alerts_page.open")).clicked() {
-                                            act.go = Some((category_of(&r.kind), r.obj_id.clone()));
-                                            if !r.read {
-                                                act.mark_read.push(r.id);
-                                            }
+                                };
+                                let controls = |ui: &mut egui::Ui| {
+                                    ui.label(RichText::new(&r.clock).size(11.0).color(pal().faint));
+                                    if button_small(ui, tr(lang, "alerts_page.open")).clicked() {
+                                        act.go = Some((category_of(&r.kind), r.obj_id.clone()));
+                                        if !r.read {
+                                            act.mark_read.push(r.id);
                                         }
-                                        // sourdine : l'alerte disparaît pour N jours de jeu, puis revient si le problème dure
-                                        ui.scope(|ui| {
-                                            ui.spacing_mut().interact_size.y = CTRL_H_SM;
-                                            ui.spacing_mut().button_padding = egui::vec2(10.0, 0.0);
-                                            ui.menu_button(medium(tr(lang, "alerts_page.snooze"), 12.0), |ui| {
-                                                for days in [1i64, 3, 10, 30] {
-                                                    let label = trn(lang, "alerts_page.snooze_days", days, &[("n", &days)]);
-                                                    if button(ui, label).clicked() {
-                                                        act.snooze = Some((format!("{}:{}", r.kind, r.obj_id), r.kind.clone(), r.subject.clone(), r.value, days));
-                                                        ui.close();
-                                                    }
+                                    }
+                                    // sourdine : l'alerte disparaît pour N jours de jeu, puis revient si le problème dure
+                                    ui.scope(|ui| {
+                                        ui.spacing_mut().interact_size.y = CTRL_H_SM;
+                                        ui.spacing_mut().button_padding = egui::vec2(10.0, 0.0);
+                                        ui.menu_button(medium(tr(lang, "alerts_page.snooze"), 12.0), |ui| {
+                                            for days in [1i64, 3, 10, 30] {
+                                                let label = trn(lang, "alerts_page.snooze_days", days, &[("n", &days)]);
+                                                if button(ui, label).clicked() {
+                                                    act.snooze = Some((format!("{}:{}", r.kind, r.obj_id), r.kind.clone(), r.subject.clone(), r.value, days));
+                                                    ui.close();
                                                 }
-                                            });
+                                            }
                                         });
                                     });
-                                });
+                                };
+                                if !layout::tight(ui) {
+                                    ui.horizontal(|ui| {
+                                        words(ui);
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
+                                    });
+                                } else if ui.available_width() > 460.0 {
+                                    // les boutons d'abord : le texte passe à la ligne dans la place qui reste
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+                                        layout::centred_right(ui, CTRL_H_SM, controls);
+                                        ui.with_layout(egui::Layout::left_to_right(egui::Align::TOP), words);
+                                    });
+                                } else {
+                                    ui.horizontal_top(words);
+                                    layout::centred_right(ui, CTRL_H_SM, controls);
+                                }
                             })
                             .response;
                         if !r.read && resp.interact(egui::Sense::click()).clicked() {
@@ -254,7 +281,8 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.set_max_width((ui.available_width() - 92.0).max(120.0));
-                                    ui.add(egui::Label::new(RichText::new(title_for(lang, &sn.kind, &sn.subject, sn.value)).size(12.5)).truncate());
+                                    let title = egui::Label::new(RichText::new(title_for(lang, &sn.kind, &sn.subject, sn.value)).size(12.5));
+                                    ui.add(if layout::tight(ui) { title.wrap() } else { title.truncate() });
                                     // 0 jour reste au singulier : la forme est choisie sur au moins 1, la valeur affichée est la vraie
                                     ui.label(muted(trn(lang, "alerts_page.back_in", left, &[("n", &left), ("day", &sn.until_day)])));
                                 });

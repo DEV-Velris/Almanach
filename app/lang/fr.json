@@ -16,6 +16,7 @@
   "nav.contracts": "Contrats",
   "nav.alerts": "Alertes",
   "nav.settings": "Paramètres",
+  "table.sort_by": "Trier aussi par :",
   "status.connected": "Jeu connecté",
   "status.stale": "Jeu fermé ou en pause",
   "status.no_data": "Aucune donnée trouvée",

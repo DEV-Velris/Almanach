@@ -1,6 +1,7 @@
 //! Écran « Marché » : prix par produit (meilleur acheteur, tendance, saison), fiche avec facteurs saisonniers, acheteurs, « attendre ou vendre ? ».
 use crate::data::*;
 use crate::i18n::{fmt_dec, fmt_int, tr, trf};
+use crate::layout::{self, column};
 use crate::pages::storage::{self, Trend};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
@@ -120,7 +121,7 @@ fn demand_banner(ui: &mut egui::Ui, lang: Lang, units: &Units, demands: &[Demand
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            layout::flow(ui, |ui| {
                 tag(ui, tr(lang, "market.great_demand"), pal().accent);
                 ui.label(muted(tr(lang, "market.great_demand_note")));
             });
@@ -150,13 +151,20 @@ fn demand_banner(ui: &mut egui::Ui, lang: Lang, units: &Units, demands: &[Demand
     ui.add_space(12.0);
 }
 
+fn trend_style(lang: Lang, t: Trend) -> Option<(&'static str, Color32)> {
+    Some(match t {
+        Trend::Demand => (tr(lang, "market.great_demand"), pal().accent),
+        Trend::Climbing => (tr(lang, "market.rising_tag"), pal().green),
+        Trend::Falling => (tr(lang, "market.falling_tag"), pal().red),
+        Trend::Stable => (tr(lang, "market.stable_tag"), pal().muted),
+        Trend::None => return None,
+    })
+}
+
 fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
-    match t {
-        Trend::Demand => tag(ui, tr(lang, "market.great_demand"), pal().accent),
-        Trend::Climbing => tag(ui, tr(lang, "market.rising_tag"), pal().green),
-        Trend::Falling => tag(ui, tr(lang, "market.falling_tag"), pal().red),
-        Trend::Stable => tag(ui, tr(lang, "market.stable_tag"), pal().muted),
-        Trend::None => {
+    match trend_style(lang, t) {
+        Some((text, color)) => tag(ui, text, color),
+        None => {
             ui.label(muted("—"));
         }
     }
@@ -231,7 +239,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let difficulty = if mult > 0.0 { trf(lang, "market.summary_difficulty", &[("mult", &fmt_dec(lang, mult, 1))]) } else { String::new() };
     ui.label(muted(trf(lang, "market.summary", &[("stations", &stations.len()), ("products", &all.len()), ("difficulty", &difficulty)])));
     ui.add_space(8.0);
-    split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    layout::kpis(ui, 4, |i, ui| match i {
         0 => kpi(ui, tr(lang, "market.selling_points"), &stations.len().to_string(), "", pal().muted, pal().text),
         1 => kpi(ui, tr(lang, "market.rising_prices"), &up.to_string(), tr(lang, "market.product_by_buyer"), pal().green, pal().text),
         2 => kpi(ui, tr(lang, "market.falling_prices"), &down.to_string(), tr(lang, "market.product_by_buyer"), pal().red, pal().text),
@@ -239,7 +247,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     });
     ui.add_space(16.0);
 
-    split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    let mine = |fill: &str| owned.get(fill).map(|l| units.qty(lang, fill, *l)).unwrap_or("—".into());
+    // la quantité possédée n'est dans la fiche que si le tableau ne la montre pas (prix, acheteur, tendance et saison y sont déjà)
+    let mut owned_hidden = false;
+    layout::master_detail(ui, |i, ui, stacked| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -282,34 +293,47 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     };
                     if st.asc { o } else { o.reverse() }
                 });
-                let fit = rows_that_fit(ui, ROW_H + ui.spacing().item_spacing.y, 96.0);
+                let heads = [(Col::Name, tr(lang, "market.col_product")), (Col::Owned, tr(lang, "market.col_owned")), (Col::Price, tr(lang, "market.col_price")), (Col::Buyer, tr(lang, "market.col_best_buyer")), (Col::Trend, tr(lang, "market.col_trend")), (Col::Name, tr(lang, "market.col_season"))];
+                let cols = layout::columns(ui, &[
+                    column(ui, heads[0].1, 2.2, 0, 110.0),
+                    column(ui, heads[1].1, 1.8, 1, layout::widest(ui, all.iter().map(|r| mine(r.fill)))),
+                    column(ui, heads[2].1, 1.7, 0, layout::widest(ui, all.iter().map(|r| units.price(lang, r.fill, r.best)))),
+                    column(ui, heads[3].1, 2.2, 3, 120.0),
+                    column(ui, heads[4].1, 1.1, 2, layout::widest_tag(ui, all.iter().filter_map(|r| trend_style(lang, r.trend)).map(|t| t.0))),
+                    column(ui, heads[5].1, 1.6, 4, 86.0),
+                ]);
+                owned_hidden = cols.hides(1);
+                let sorted = |col: Col| if st.sort == col { Some(st.asc) } else { None };
+                let mut i = 0;
+                let sorts = heads.map(|(col, name)| {
+                    i += 1;
+                    (name, (i < 6).then(|| sorted(col)))
+                });
+                let mut clicked = layout::hidden_sorts(ui, lang, &cols, &sorts);
+                let fit = layout::page_rows(ui, ROW_H + ui.spacing().item_spacing.y, 96.0, stacked);
                 let per_page = if shown.len() <= fit { shown.len().max(1) } else { fit };
                 let pages = shown.len().div_ceil(per_page).max(1);
                 st.page = st.page.min(pages - 1);
-                let heads = [(Col::Name, tr(lang, "market.col_product")), (Col::Owned, tr(lang, "market.col_owned")), (Col::Price, tr(lang, "market.col_price")), (Col::Buyer, tr(lang, "market.col_best_buyer")), (Col::Trend, tr(lang, "market.col_trend")), (Col::Name, tr(lang, "market.col_season"))];
-                let widths = col_widths(ui.available_width(), &[2.2, 1.8, 1.7, 2.2, 1.1, 1.6]);
-                table_header(ui, &widths, |i, ui| {
-                    let (col, name) = heads[i];
-                    if i == 5 {
+                table_header(ui, &cols.widths, |k, ui| {
+                    let (name, sort) = sorts[cols.show[k]];
+                    let Some(state) = sort else {
                         ui.label(muted(name));
                         return;
-                    }
-                    let state = if st.sort == col { Some(st.asc) } else { None };
+                    };
                     if sort_header(ui, name, state) {
-                        if st.sort == col {
-                            st.asc = !st.asc;
-                        } else {
-                            st.sort = col;
-                            st.asc = matches!(col, Col::Name | Col::Buyer);
-                        }
+                        clicked = Some(cols.show[k]);
                     }
                 });
+                if let Some((col, _)) = clicked.map(|i| heads[i]) {
+                    st.asc = if st.sort == col { !st.asc } else { matches!(col, Col::Name | Col::Buyer) };
+                    st.sort = col;
+                }
                 for r in shown.iter().skip(st.page * per_page).take(per_page) {
                     let sel = st.selected.as_deref() == Some(r.fill);
-                    let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match i {
+                    let resp = table_row(ui, &cols.widths, ROW_H, sel, |k, ui| match cols.show[k] {
                         0 => cell_text(ui, RichText::new(r.title).size(12.5).strong()),
                         1 => match owned.get(r.fill) {
-                            Some(l) => cell_text(ui, RichText::new(units.qty(lang, r.fill, *l)).size(12.0)),
+                            Some(_) => cell_text(ui, RichText::new(mine(r.fill)).size(12.0)),
                             None => cell_text(ui, muted("—")),
                         },
                         2 => cell_text(ui, RichText::new(units.price(lang, r.fill, r.best)).size(12.0).color(pal().accent)),
@@ -319,9 +343,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     });
                     if resp.clicked() {
                         st.selected = Some(r.fill.to_string());
+                        layout::reveal_detail(ui.ctx());
                     }
                 }
-                pin_footer(ui, 36.0);
+                if !stacked {
+                    pin_footer(ui, 36.0);
+                }
                 ui.horizontal(|ui| {
                     ui.label(muted(if pages > 1 { trf(lang, "market.page_range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(shown.len())), ("total", &shown.len())]) } else { trf(lang, "market.products_count", &[("n", &shown.len())]) }));
                     if pages > 1 {
@@ -345,13 +372,13 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.label(muted(tr(lang, "market.no_price")));
                     return;
                 };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(r.title).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| trend_tag(ui, lang, r.trend));
-                });
+                layout::lead(ui, None, RichText::new(r.title).strong(), |ui| trend_tag(ui, lang, r.trend));
                 ui.label(RichText::new(units.price(lang, r.fill, r.best)).size(22.0).strong().color(pal().accent));
                 let cur = season_factor(r.season, period);
                 ui.label(muted(trf(lang, "market.detail_summary", &[("price", &units.price(lang, r.fill, r.base)), ("factor", &fmt_dec(lang, cur, 2)), ("buyer", &r.buyer)])));
+                if owned_hidden {
+                    layout::kv(ui, tr(lang, "market.col_owned"), mine(r.fill), pal().text);
+                }
                 ui.add_space(8.0);
                 // courbe du meilleur prix mesuré (un point par heure de jeu, enregistré localement par sauvegarde), dans l'unité affichée
                 ui.label(RichText::new(tr(lang, "market.price_30_days")).size(10.0).color(pal().faint).strong());
@@ -386,12 +413,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 let mut buyers: Vec<(&str, f64, Trend)> = stations.iter().filter_map(|stn| arr(stn, "fillTypes").iter().find(|ft| s(ft, "fillType") == r.fill).map(|ft| (s(stn, "name"), f(ft, "price"), trend_of(s(ft, "trend"))))).collect();
                 buyers.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                 for (name, price, tr) in buyers.iter().take(12) {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(*name).size(12.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            trend_tag(ui, lang, *tr);
-                            ui.label(RichText::new(units.price(lang, r.fill, *price)).size(12.0).strong());
-                        });
+                    layout::lead(ui, None, RichText::new(*name).size(12.0), |ui| {
+                        trend_tag(ui, lang, *tr);
+                        ui.label(RichText::new(units.price(lang, r.fill, *price)).size(12.0).strong());
                     });
                 }
             });

@@ -268,7 +268,7 @@ mod tests {
             },
             |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(14, 14))).show(ui, |ui| {
-                    crate::brand::header(ui);
+                    crate::brand::header(ui, true);
                 });
             },
         );
@@ -411,15 +411,8 @@ mod tests {
 
     /// Fenêtre entière (barre latérale, barre du haut, écran) comme dans `App::ui`.
     fn window_frame(size: (f32, f32), lang: Lang, page: crate::Page, snap: &Snapshot, mut content: impl FnMut(&mut egui::Ui)) -> Frame {
-        use crate::theme::pal;
         render(size, 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
-            egui::Panel::left("sidebar").exact_size(220.0).frame(egui::Frame::new().fill(pal().panel).inner_margin(egui::Margin::same(12))).show(ui, |ui| {
-                crate::sidebar(ui, lang, &mut page.clone(), snap, 0, None);
-            });
-            egui::Panel::top("topbar").frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 16))).show(ui, |ui| crate::topbar(ui, lang, page, snap));
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| content(ui));
-            });
+            crate::shell(ui, lang, &mut page.clone(), snap, 0, None, |_| {}, |ui, _| content(ui));
         })
     }
 

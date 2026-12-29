@@ -4,6 +4,7 @@ use crate::alerts::silo_pct;
 use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
+use crate::layout::{self, column};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
 use crate::units::Units;
@@ -172,13 +173,20 @@ fn display_name(lang: Lang, r: &Stock) -> String {
     }
 }
 
+fn trend_style(lang: Lang, t: Trend) -> Option<(&'static str, Color32)> {
+    Some(match t {
+        Trend::Demand => (tr(lang, "storage.great_demand"), pal().accent),
+        Trend::Climbing => (tr(lang, "storage.rising_tag"), pal().green),
+        Trend::Falling => (tr(lang, "storage.falling_tag"), pal().red),
+        Trend::Stable => (tr(lang, "storage.stable_tag"), pal().muted),
+        Trend::None => return None,
+    })
+}
+
 fn trend_tag(ui: &mut egui::Ui, lang: Lang, t: Trend) {
-    match t {
-        Trend::Demand => tag(ui, tr(lang, "storage.great_demand"), pal().accent),
-        Trend::Climbing => tag(ui, tr(lang, "storage.rising_tag"), pal().green),
-        Trend::Falling => tag(ui, tr(lang, "storage.falling_tag"), pal().red),
-        Trend::Stable => tag(ui, tr(lang, "storage.stable_tag"), pal().muted),
-        Trend::None => {
+    match trend_style(lang, t) {
+        Some((text, color)) => tag(ui, text, color),
+        None => {
             ui.label(muted("—"));
         }
     }
@@ -250,7 +258,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let n_bunkers = silos.iter().filter(|si| s(si, "kind") == "bunkerSilo").count();
     let n_heaps = silos.iter().filter(|si| s(si, "kind") == "manureHeap").count();
 
-    split(ui, &[1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    layout::kpis(ui, 3, |i, ui| match i {
         0 => kpi(ui, tr(lang, "storage.value_best_price"), &format!("{} €", fmt_int(lang, total_value)), &trf(lang, "storage.sellable_in_stock", &[("n", &rows.iter().filter(|r| r.sellable()).count())]), pal().accent, pal().text),
         1 => kpi(
             ui,
@@ -271,7 +279,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     });
     ui.add_space(16.0);
 
-    split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    let price = |r: &Stock| r.price.map(|p| units.price(lang, &r.fill, p)).unwrap_or("—".into());
+    let value = |r: &Stock| if r.sellable() { format!("{} €", fmt_int(lang, r.value)) } else { "—".into() };
+    let buyer = |r: &Stock| if r.sellable() { r.buyer.clone() } else { tr(lang, "storage.not_sellable").to_string() };
+    // colonnes que le tableau n'a pas la place de montrer : la fiche les donne
+    let mut hidden: Vec<Col> = Vec::new();
+    layout::master_detail(ui, |i, ui, stacked| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -296,11 +309,6 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let o = sort_cmp(a, b, st.sort, &units);
                     if st.asc { o } else { o.reverse() }
                 });
-                let fit = rows_that_fit(ui, ROW_H + ui.spacing().item_spacing.y, 96.0);
-                let per_page = if shown.len() <= fit { shown.len().max(1) } else { fit };
-                let pages = shown.len().div_ceil(per_page).max(1);
-                st.page = st.page.min(pages - 1);
-
                 let heads = [
                     (Col::Name, tr(lang, "storage.col_product")),
                     (Col::Qty, tr(lang, "storage.col_quantity")),
@@ -309,26 +317,38 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     (Col::Value, tr(lang, "storage.col_value")),
                     (Col::Trend, tr(lang, "storage.col_trend")),
                 ];
-                let widths = col_widths(ui.available_width(), &[2.2, 1.2, 1.7, 2.2, 1.2, 1.0]);
-                table_header(ui, &widths, |i, ui| {
-                    let (col, name) = heads[i];
-                    let state = if st.sort == col { Some(st.asc) } else { None };
-                    if sort_header(ui, name, state) {
-                        if st.sort == col {
-                            st.asc = !st.asc;
-                        } else {
-                            st.sort = col;
-                            st.asc = matches!(col, Col::Name | Col::Buyer);
-                        }
+                let cols = layout::columns(ui, &[
+                    column(ui, heads[0].1, 2.2, 0, 110.0),
+                    column(ui, heads[1].1, 1.2, 0, layout::widest(ui, rows.iter().map(|r| units.qty(lang, &r.fill, r.liters)))),
+                    column(ui, heads[2].1, 1.7, 1, layout::widest(ui, rows.iter().map(price))),
+                    column(ui, heads[3].1, 2.2, 3, 120.0),
+                    column(ui, heads[4].1, 1.2, 0, layout::widest(ui, rows.iter().map(value))),
+                    column(ui, heads[5].1, 1.0, 2, layout::widest_tag(ui, rows.iter().filter_map(|r| trend_style(lang, r.trend)).map(|t| t.0))),
+                ]);
+                hidden = heads.iter().enumerate().filter(|(i, _)| cols.hides(*i)).map(|(_, h)| h.0).collect();
+                let sorted = |col: Col| if st.sort == col { Some(st.asc) } else { None };
+                let mut clicked = layout::hidden_sorts(ui, lang, &cols, &heads.map(|(col, name)| (name, Some(sorted(col)))));
+                let fit = layout::page_rows(ui, ROW_H + ui.spacing().item_spacing.y, 96.0, stacked);
+                let per_page = if shown.len() <= fit { shown.len().max(1) } else { fit };
+                let pages = shown.len().div_ceil(per_page).max(1);
+                st.page = st.page.min(pages - 1);
+                table_header(ui, &cols.widths, |k, ui| {
+                    let (col, name) = heads[cols.show[k]];
+                    if sort_header(ui, name, sorted(col)) {
+                        clicked = Some(cols.show[k]);
                     }
                 });
+                if let Some((col, _)) = clicked.map(|i| heads[i]) {
+                    st.asc = if st.sort == col { !st.asc } else { matches!(col, Col::Name | Col::Buyer) };
+                    st.sort = col;
+                }
                 for r in shown.iter().skip(st.page * per_page).take(per_page) {
                     let sel = st.selected.as_deref() == Some(r.key.as_str());
-                    let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match i {
+                    let resp = table_row(ui, &cols.widths, ROW_H, sel, |k, ui| match cols.show[k] {
                         0 => cell_text(ui, RichText::new(display_name(lang, r)).size(12.5).strong()),
                         1 => cell_text(ui, RichText::new(units.qty(lang, &r.fill, r.liters)).size(12.0)),
                         2 => match r.price {
-                            Some(p) => cell_text(ui, RichText::new(units.price(lang, &r.fill, p)).size(12.0)),
+                            Some(_) => cell_text(ui, RichText::new(price(r)).size(12.0)),
                             None => {
                                 ui.label(muted("—"));
                             }
@@ -336,13 +356,15 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         3 => {
                             if r.sellable() {
                                 cell_text(ui, RichText::new(&r.buyer).size(12.0));
+                            } else if layout::tight(ui) {
+                                cell_text(ui, muted(buyer(r)));
                             } else {
-                                ui.label(muted(tr(lang, "storage.not_sellable")));
+                                ui.label(muted(buyer(r)));
                             }
                         }
                         4 => {
                             if r.sellable() {
-                                cell_text(ui, RichText::new(format!("{} €", fmt_int(lang, r.value))).size(12.0).strong().color(pal().accent));
+                                cell_text(ui, RichText::new(value(r)).size(12.0).strong().color(pal().accent));
                             } else {
                                 ui.label(muted("—"));
                             }
@@ -351,9 +373,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     });
                     if resp.clicked() {
                         st.selected = Some(r.key.clone());
+                        layout::reveal_detail(ui.ctx());
                     }
                 }
-                pin_footer(ui, 36.0);
+                if !stacked {
+                    pin_footer(ui, 36.0);
+                }
                 ui.horizontal(|ui| {
                     ui.label(muted(if pages > 1 { trf(lang, "storage.page_range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(shown.len())), ("total", &shown.len())]) } else { trf(lang, "storage.products_count", &[("n", &shown.len())]) }));
                     if pages > 1 {
@@ -373,6 +398,15 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let sel = st.selected.as_deref().and_then(|k| rows.iter().find(|r| r.key == k)).or_else(|| rows.first());
+                if let Some(r) = sel.filter(|_| !hidden.is_empty()) {
+                    ui.add(egui::Label::new(RichText::new(display_name(lang, r)).strong()).wrap());
+                    for (col, key, text) in [(Col::Price, "storage.col_price", price(r)), (Col::Buyer, "storage.col_best_buyer", buyer(r)), (Col::Trend, "storage.col_trend", trend_style(lang, r.trend).map_or("—", |t| t.0).to_string())] {
+                        if hidden.contains(&col) {
+                            layout::kv(ui, tr(lang, key), text, pal().text);
+                        }
+                    }
+                    ui.add_space(10.0);
+                }
                 ui.label(RichText::new(tr(lang, "storage.silos_and_bunkers")).strong());
                 ui.label(muted(trf(lang, "storage.silo_counts", &[("silos", &n_silos), ("bunkers", &n_bunkers), ("heaps", &n_heaps)])));
                 ui.add_space(6.0);
@@ -383,7 +417,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     crate::chart::line_chart(ui, lang, &series, 90.0, pal().green, &|v| units.qty(lang, &fill, v));
                     ui.add_space(6.0);
                 }
-                let h = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 70.0).max(160.0);
+                // empilée, la liste suit le défilement de la page
+                let h = if stacked { f32::INFINITY } else { (ui.ctx().content_rect().bottom() - ui.cursor().top() - 70.0).max(160.0) };
                 egui::ScrollArea::vertical().max_height(h).auto_shrink([false, true]).show(ui, |ui| {
                     for si in silos {
                         let cap = f(si, "capacity");
@@ -393,26 +428,33 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         // un seul produit : sa capacité propre (un bâtiment peut en avoir une par produit) ; sinon la capacité du stockage
                         let single_cap = if contents.len() == 1 && f(&contents[0], "capacity") > 0.0 { f(&contents[0], "capacity") } else { cap };
                         let frac = fill_frac(si);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(s(si, "name")).size(12.5));
-                            if let Some((txt, col)) = silo_state_label(lang, si) {
+                        let txt = if is_obj {
+                            trf(lang, "storage.object_fill", &[("stored", &fmt_int(lang, total)), ("capacity", &fmt_int(lang, cap))])
+                        } else if total <= 0.0 {
+                            tr(lang, "storage.empty").to_string()
+                        } else if contents.len() == 1 && single_cap <= 0.0 {
+                            units.qty(lang, s(&contents[0], "fillType"), total)
+                        } else if contents.len() == 1 {
+                            format!("{} / {}", units.qty(lang, s(&contents[0], "fillType"), total), units.qty(lang, s(&contents[0], "fillType"), single_cap))
+                        } else {
+                            format!("{} / {}", units.liters(lang, total), units.liters(lang, cap))
+                        };
+                        let (name, state) = (RichText::new(s(si, "name")).size(12.5), silo_state_label(lang, si));
+                        if layout::tight(ui) {
+                            // le nom sur toute la largeur s'il le faut, l'état dessous
+                            layout::pair(ui, name, muted(txt));
+                            if let Some((txt, col)) = state {
                                 tag(ui, &txt, col);
                             }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let txt = if is_obj {
-                                    trf(lang, "storage.object_fill", &[("stored", &fmt_int(lang, total)), ("capacity", &fmt_int(lang, cap))])
-                                } else if total <= 0.0 {
-                                    tr(lang, "storage.empty").to_string()
-                                } else if contents.len() == 1 && single_cap <= 0.0 {
-                                    units.qty(lang, s(&contents[0], "fillType"), total)
-                                } else if contents.len() == 1 {
-                                    format!("{} / {}", units.qty(lang, s(&contents[0], "fillType"), total), units.qty(lang, s(&contents[0], "fillType"), single_cap))
-                                } else {
-                                    format!("{} / {}", units.liters(lang, total), units.liters(lang, cap))
-                                };
-                                ui.label(muted(txt));
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(name);
+                                if let Some((txt, col)) = state {
+                                    tag(ui, &txt, col);
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(muted(txt)));
                             });
-                        });
+                        }
                         if let Some(frac) = frac {
                             let col = if frac > 0.9 { pal().orange } else { pal().green };
                             bar(ui, frac, col, ui.available_width());

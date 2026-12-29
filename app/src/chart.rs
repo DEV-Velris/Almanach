@@ -47,7 +47,10 @@ pub fn line_chart_or(ui: &mut egui::Ui, lang: Lang, pts: &[(f64, f64)], height: 
     let line: Vec<egui::Pos2> = pts.iter().map(|p| egui::pos2(sx(p.0), sy(p.1))).collect();
     ui.painter().add(egui::Shape::line(line, Stroke::new(2.0, color)));
     ui.painter().text(egui::pos2(plot.left() + 2.0, plot.top() + 2.0), egui::Align2::LEFT_TOP, value_fmt(hi), egui::FontId::proportional(10.0), pal().faint);
-    for k in 0..5 {
+    // cinq repères de jour, trois quand ils se toucheraient
+    let widest = || crate::layout::width_of(ui, &egui::RichText::new(trf(lang, "chart.day", &[("n", &((x1 / 24.0) as i64))])).size(11.0));
+    let step = if crate::layout::tight(ui) && plot.width() / 4.0 - 20.0 < widest() + 6.0 { 2 } else { 1 };
+    for k in (0..5).step_by(step) {
         let x = x0 + (x1 - x0) * k as f64 / 4.0;
         let day = (x / 24.0).floor() as i64;
         ui.painter().text(egui::pos2(label_x(sx(x), plot.left(), plot.right()), rect.bottom() - 6.0), egui::Align2::CENTER_CENTER, trf(lang, "chart.day", &[("n", &day)]), egui::FontId::proportional(11.0), pal().faint);

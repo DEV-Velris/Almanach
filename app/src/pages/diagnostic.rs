@@ -231,10 +231,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, app_version: &str) {
         });
         ui.add_space(6.0);
         let row = |ui: &mut egui::Ui, k: &str, v: &str, color: egui::Color32| {
-            ui.horizontal(|ui| {
-                ui.label(muted(k));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v).size(12.0).color(color)));
-            });
+            crate::layout::pair(ui, muted(k), RichText::new(v).size(12.0).color(color));
         };
         let age = r.age_secs.map(|a| ago(lang, a)).unwrap_or_else(|| "—".into());
         if r.connected {

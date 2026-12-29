@@ -2,6 +2,7 @@
 use crate::data::*;
 use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
 use crate::history::HistoryView;
+use crate::layout::{self, column, kv};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
 use crate::units::Units;
@@ -218,13 +219,6 @@ fn sort_cmp(a: &Value, b: &Value, col: Col) -> std::cmp::Ordering {
     }
 }
 
-fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>, color: Color32) {
-    ui.horizontal(|ui| {
-        ui.label(muted(k));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v.into()).size(12.0).strong().color(color)));
-    });
-}
-
 fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(12.5), pal().text).size().x
 }
@@ -336,7 +330,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     // depuis une sauvegarde, sans aucune taille de mangeoire, « 0 bâtiment » serait faux
     let food_known = !saved || with_animals.is_empty() || with_animals.iter().any(|h| food_pct(h).is_some());
     ui.add_space(8.0);
-    split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    layout::kpis(ui, 4, |i, ui| match i {
         0 => kpi(ui, tr(lang, "animals.animals"), &fmt_int(lang, total), &counted(lang, "animals.kpi.in_buildings", all.len()), pal().muted, pal().text),
         1 => kpi(ui, tr(lang, "animals.kpi.avg_health"), &health_txt, if health_avg.is_none() { "" } else { tr(lang, if health_ok { "animals.kpi.no_sick" } else { "animals.kpi.watch" }) }, if health_ok { pal().green } else { pal().orange }, pal().text),
         3 if saved => {
@@ -360,7 +354,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     });
     ui.add_space(16.0);
 
-    split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    // colonnes que le tableau n'a pas la place de montrer : la fiche les donne
+    let mut hidden: Vec<Col> = Vec::new();
+    layout::master_detail(ui, |i, ui, _| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -393,24 +389,35 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     (Col::Straw, tr(lang, "animals.straw")),
                     (Col::Water, tr(lang, "animals.col.water")),
                 ];
-                let widths = col_widths(ui.available_width(), if saved { &[2.4, 1.9, 1.25, 1.25, 1.2, 1.1, 1.0] } else { &[3.0, 2.0, 1.0, 1.1, 1.4, 1.0, 1.0] });
-                table_header(ui, &widths, |i, ui| {
-                    let (col, name) = heads[i];
-                    let state = if st.sort == col { Some(st.asc) } else { None };
-                    if sort_header(ui, name, state) {
-                        if st.sort == col {
-                            st.asc = !st.asc;
-                        } else {
-                            st.sort = col;
-                            st.asc = matches!(col, Col::Name);
-                        }
+                let ratios: [f32; 7] = if saved { [2.4, 1.9, 1.25, 1.25, 1.2, 1.1, 1.0] } else { [3.0, 2.0, 1.0, 1.1, 1.4, 1.0, 1.0] };
+                let pct = layout::widest(ui, [format!("100{}", percent(lang))]);
+                let gap = ui.spacing().item_spacing.x;
+                let places = layout::widest(ui, all.iter().map(|h| format!("{} / {}", f(h, "animals") as i64, f(h, "maxAnimals") as i64)));
+                // contenu de chaque colonne : la barre qui précède un nombre peut se réduire
+                let contents = [120.0, places + gap + 16.0, pct, pct, pct + gap + 16.0, pct, pct];
+                let ranks = [0, 0, 4, 5, 0, 2, 3];
+                let spec: Vec<layout::Column> = (0..7).map(|i| column(ui, heads[i].1, ratios[i], ranks[i], contents[i])).collect();
+                let cols = layout::columns(ui, &spec);
+                hidden = heads.iter().enumerate().filter(|(i, _)| cols.hides(*i)).map(|(_, h)| h.0).collect();
+                let sorted = |col: Col| if st.sort == col { Some(st.asc) } else { None };
+                let mut clicked = layout::hidden_sorts(ui, lang, &cols, &heads.map(|(col, name)| (name, Some(sorted(col)))));
+                table_header(ui, &cols.widths, |k, ui| {
+                    let (col, name) = heads[cols.show[k]];
+                    if sort_header(ui, name, sorted(col)) {
+                        clicked = Some(cols.show[k]);
                     }
                 });
+                if let Some((col, _)) = clicked.map(|i| heads[i]) {
+                    st.asc = if st.sort == col { !st.asc } else { matches!(col, Col::Name) };
+                    st.sort = col;
+                }
+                // la barre se réduit quand la colonne est étroite
+                let shrinks = saved || layout::tight(ui);
                 for h in &shown {
                     let id = s(h, "id");
                     let sel = st.selected.as_deref() == Some(id);
                     let (n, max) = (f(h, "animals"), f(h, "maxAnimals"));
-                    let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match i {
+                    let resp = table_row(ui, &cols.widths, ROW_H, sel, |k, ui| match cols.show[k] {
                         0 => {
                             ui.vertical(|ui| {
                                 ui.add(egui::Label::new(RichText::new(s(h, "name")).size(12.5).strong().color(if is_muted(hist, id) { pal().muted } else { pal().text })).truncate());
@@ -418,14 +425,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                     cell_text(ui, muted(building_label(lang, h)));
                                     return;
                                 }
-                                ui.label(muted(format!("{}{}", building_label(lang, h), if is_muted(hist, id) { tr(lang, "animals.not_monitored") } else { "" })));
+                                let kind = muted(format!("{}{}", building_label(lang, h), if is_muted(hist, id) { tr(lang, "animals.not_monitored") } else { "" }));
+                                if layout::tight(ui) {
+                                    cell_text(ui, kind);
+                                } else {
+                                    ui.label(kind);
+                                }
                             });
                         }
                         1 if saved && (known(h, "maxAnimals").is_none() || known(h, "animals").is_none()) => {
                             // places inconnues : l'effectif seul
                             ui.label(muted(known(h, "animals").map(|n| fmt_int(lang, n)).unwrap_or("—".into())));
                         }
-                        1 if saved => {
+                        1 if shrinks => {
                             let spaced = format!("{} / {}", n as i64, max as i64);
                             let text = if text_width(ui, &spaced) > ui.available_width() { spaced.replace(' ', "") } else { spaced };
                             bar_text(ui, (n / max.max(1.0)) as f32, pal().accent, 56.0, muted(text));
@@ -452,7 +464,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         },
                         4 => {
                             let p = food_pct(h);
-                            if let Some(p) = p.filter(|_| saved) {
+                            if let Some(p) = p.filter(|_| shrinks) {
                                 let color = if p < food_min / 2.0 { pal().red } else if p < food_min { pal().orange } else { pal().green };
                                 bar_text(ui, (p / 100.0) as f32, color, 44.0, RichText::new(format!("{p:.0}{}", percent(lang))).size(12.0).color(if p < food_min { pal().orange } else { pal().text }));
                                 return;
@@ -467,6 +479,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     });
                     if resp.clicked() {
                         st.selected = Some(id.to_string());
+                        layout::reveal_detail(ui.ctx());
                     }
                 }
             });
@@ -483,10 +496,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.add(egui::Label::new(RichText::new(s(h, "name")).strong()).wrap());
                     tag(ui, &building_label(lang, h), pal().accent);
                 } else {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(s(h, "name")).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, &building_label(lang, h), pal().accent));
-                    });
+                    layout::lead(ui, None, RichText::new(s(h, "name")).strong(), |ui| tag(ui, &building_label(lang, h), pal().accent));
+                }
+                let whole = |v: Option<f64>| v.filter(|_| f(h, "animals") > 0.0).map(|v| format!("{v:.0}{}", percent(lang))).unwrap_or("—".into());
+                for (col, key, value) in [
+                    (Col::Health, "animals.col.health", whole(health(h))),
+                    (Col::Productivity, "animals.col.productivity", whole(known(h, "productivity"))),
+                ] {
+                    if hidden.contains(&col) {
+                        kv(ui, tr(lang, key), value, pal().text);
+                    }
                 }
                 let muted_now = is_muted(hist, s(h, "id"));
                 // pas d'alertes d'après une sauvegarde : rien à couper
@@ -513,10 +532,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                     }
                                 }
                             } else {
-                                ui.horizontal(|ui| {
-                                    ui.label(title);
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(trf(lang, "animals.group.price", &[("price", &fmt_int(lang, f(c, "sellPrice")))])).size(12.0).strong().color(pal().accent)));
-                                });
+                                layout::pair(ui, title, RichText::new(trf(lang, "animals.group.price", &[("price", &fmt_int(lang, f(c, "sellPrice")))])).size(12.0).strong().color(pal().accent));
                             }
                             let extra = arr(c, "infos").iter().filter(|i| s(i, "title") != "Santé").map(|i| format!("{} {}", s(i, "title").to_lowercase(), s(i, "text"))).collect::<Vec<_>>().join(" · ");
                             let health = if saved && known(c, "health").is_none() { "?".to_string() } else { format!("{:.0}", f(c, "health")) };
@@ -545,9 +561,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     }
                     // durée de chaque aliment au rythme du mélange (le plus court est celui qui manquera en premier)
                     let group_days = crate::autonomy::food_group_days(h);
+                    let shrunk = saved || layout::tight(ui); // la durée passe sous l'aliment
                     for (gi, fd) in food.iter().enumerate() {
                         let (v, cap) = (f(fd, "value"), f(fd, "capacity"));
-                        if saved {
+                        if shrunk {
                             pair(ui, RichText::new(s(fd, "title")).size(12.0), RichText::new(format!("{} L", fmt_int(lang, v))).size(12.0).strong());
                             if let Some(Some(d)) = group_days.as_ref().and_then(|g| g.get(gi)) {
                                 ui.label(RichText::new(crate::autonomy::describe(lang, crate::autonomy::Estimate::Observed(*d))).size(11.0).color(if *d < 3.0 { pal().orange } else { pal().muted }));

@@ -3,6 +3,7 @@ use crate::alerts::{is_pasture, ph_target, weed_level_name, weeds, weeds_apply, 
 use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
+use crate::layout::{self, column, kv};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
 use eframe::egui::{self, Color32, RichText};
@@ -378,13 +379,6 @@ fn weed_bar(ui: &mut egui::Ui, lang: Lang, w: &Weeds, width: f32, height: f32, a
     }
 }
 
-fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>, color: Color32) {
-    ui.horizontal(|ui| {
-        ui.label(muted(k));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v.into()).size(12.0).strong().color(color)));
-    });
-}
-
 /// Mise en forme d'un compteur de Precision Farming.
 #[derive(Clone, Copy)]
 enum StatFmt {
@@ -433,8 +427,19 @@ fn stat_text(lang: Lang, units: &crate::units::Units, fmt: StatFmt, v: f64) -> S
 /// Une ligne à trois colonnes dans la fiche : libellé à gauche, deux valeurs alignées à droite de leur colonne. Texte posé à la main
 /// (pas de mise en page imbriquée, qui laissait les valeurs flotter) ; pas un tableau de page : ni survol ni clic.
 fn stat_cells(ui: &mut egui::Ui, w: [f32; 3], size: f32, label: (&str, Color32), a: (String, Color32), b: (String, Color32)) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
     let font = egui::FontId::proportional(size);
+    if layout::tight(ui) {
+        let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), pal().text).size().x;
+        if width(label.0) + width(&a.0) + 8.0 > w[0] + w[1] || width(&b.0) + 8.0 > w[2] {
+            // pas la place sur une ligne : le libellé au-dessus, les deux valeurs à la suite
+            if !label.0.is_empty() {
+                ui.add(egui::Label::new(RichText::new(label.0).size(size).color(label.1)).wrap());
+            }
+            ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| ui.add(egui::Label::new(RichText::new(format!("{}  |  {}", a.0, b.0)).size(size).color(b.1)).wrap()));
+            return;
+        }
+    }
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), egui::Sense::hover());
     let cy = rect.center().y;
     let mut put = |text: &str, color: Color32, x: f32, right: bool| {
         let g = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
@@ -507,7 +512,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let soiled = || rows.iter().filter(|r| !r.pasture && !r.plantation);
     let lime_avg = if total > 0 { soiled().map(|r| r.lime).sum::<f64>() / soiled().count().max(1) as f64 } else { 0.0 };
 
-    split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    layout::kpis(ui, 4, |i, ui| match i {
         0 => kpi(ui, tr(lang, "fields.kpi.growing"), &format!("{growing} / {total}"), &trf(lang, "fields.kpi.growing_detail", &[("empty", &empty), ("pastures", &pastures)]), pal().muted, pal().text),
         1 => kpi(ui, tr(lang, "fields.kpi.ready"), &ready.to_string(), &trf(lang, "fields.kpi.ready_detail", &[("n", &pastures)]), pal().muted, if ready > 0 { pal().green } else { pal().text }),
         2 => {
@@ -529,7 +534,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     ui.add_space(16.0);
 
     // --- tableau + fiche ---
-    split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    layout::master_detail(ui, |i, ui, stacked| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -561,54 +566,61 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let o = ka.0.cmp(&kb.0).then(ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal));
                     if st.asc { o } else { o.reverse() }
                 });
-                let fit = rows_that_fit(ui, ROW_H + ui.spacing().item_spacing.y, if pf_mode { 122.0 } else { 90.0 });
-                let per_page = if shown.len() <= fit { shown.len().max(1) } else { fit };
-                let pages = shown.len().div_ceil(per_page).max(1);
-                st.page = st.page.min(pages - 1);
-
                 let heads: Vec<(Col, &str)> = if pf_mode {
                     vec![(Col::Id, tr(lang, "fields.col.field")), (Col::Area, tr(lang, "fields.col.area")), (Col::Crop, tr(lang, "fields.col.crop")), (Col::Growth, tr(lang, "fields.col.growth")), (Col::Nitrogen, tr(lang, "fields.col.nitrogen")), (Col::Ph, "pH"), (Col::Soil, tr(lang, "fields.col.soil")), (Col::Weed, tr(lang, "fields.col.weed")), (Col::State, tr(lang, "fields.col.state"))]
                 } else {
                     vec![(Col::Id, tr(lang, "fields.col.field")), (Col::Area, tr(lang, "fields.col.area")), (Col::Crop, tr(lang, "fields.col.crop")), (Col::Growth, tr(lang, "fields.col.growth")), (Col::Lime, tr(lang, "fields.col.lime")), (Col::Spray, tr(lang, "fields.col.spray")), (Col::Weed, tr(lang, "fields.col.weed")), (Col::State, tr(lang, "fields.col.state"))]
                 };
                 let kinds: Vec<Col> = heads.iter().map(|(c, _)| *c).collect();
-                let ratios: Vec<f32> = kinds
+                let area = |r: &Row| format!("{} ha", fmt_dec(lang, r.area, 2));
+                let gap = ui.spacing().item_spacing.x;
+                let spec: Vec<layout::Column> = heads
                     .iter()
-                    .map(|c| match c {
-                        Col::Id => 0.8,
-                        Col::Area => 1.1,
-                        Col::Crop => 1.8,
-                        Col::Growth => 1.4,
-                        Col::Nitrogen => 1.3,
-                        Col::Ph => 0.9,
-                        Col::Soil => 1.4,
-                        Col::Lime | Col::Spray => 1.3,
-                        Col::Weed => 1.9,
-                        Col::State => 1.3,
+                    .map(|(c, name)| {
+                        // (part de la largeur, rang, contenu)
+                        let (ratio, rank, content) = match c {
+                            Col::Id => (0.8, 0, layout::widest(ui, rows.iter().map(|r| r.id.to_string()))),
+                            Col::Area => (1.1, 4, layout::widest(ui, rows.iter().map(area))),
+                            Col::Crop => (1.8, 0, 90.0),
+                            Col::Growth => (1.4, 1, layout::widest(ui, [tr(lang, "fields.cell.harvested").to_string()]).max(54.0 + gap + layout::widest(ui, ["88/88".to_string()]))),
+                            Col::Nitrogen => (1.3, 3, 40.0 + gap + layout::widest(ui, ["888".to_string()])),
+                            Col::Ph => (0.9, 2, layout::widest(ui, ["8,88".to_string()])),
+                            Col::Soil => (1.4, 6, layout::widest(ui, (1..=4).map(|n| soil_name(lang, n).to_string()))),
+                            Col::Lime => (1.3, 2, 18.0 * lime_max.ceil() as f32),
+                            Col::Spray => (1.3, 3, 18.0 * spray_max.ceil() as f32),
+                            Col::Weed => (1.9, 5, 88.0),
+                            Col::State => (1.3, 0, layout::widest_tag(ui, rows.iter().map(|r| state_style(lang, r.state).0))),
+                        };
+                        column(ui, name, ratio, rank, content)
                     })
                     .collect();
-                let widths = col_widths(ui.available_width(), &ratios);
-                table_header(ui, &widths, |i, ui| {
-                    let (col, name) = &heads[i];
-                    let state = if st.sort == *col { Some(st.asc) } else { None };
-                    if sort_header(ui, name, state) {
-                        if st.sort == *col {
-                            st.asc = !st.asc;
-                        } else {
-                            st.sort = *col;
-                            st.asc = !matches!(col, Col::Area | Col::Growth | Col::Lime | Col::Spray | Col::Nitrogen | Col::Ph | Col::Weed);
-                        }
+                let cols = layout::columns(ui, &spec);
+                let sorted = |col: Col| if st.sort == col { Some(st.asc) } else { None };
+                let sorts: Vec<(&str, Option<Option<bool>>)> = heads.iter().map(|(col, name)| (*name, Some(sorted(*col)))).collect();
+                let mut clicked = layout::hidden_sorts(ui, lang, &cols, &sorts);
+                let fit = layout::page_rows(ui, ROW_H + ui.spacing().item_spacing.y, if pf_mode { 122.0 } else { 90.0 }, stacked);
+                let per_page = if shown.len() <= fit { shown.len().max(1) } else { fit };
+                let pages = shown.len().div_ceil(per_page).max(1);
+                st.page = st.page.min(pages - 1);
+                table_header(ui, &cols.widths, |k, ui| {
+                    let (col, name) = heads[cols.show[k]];
+                    if sort_header(ui, name, sorted(col)) {
+                        clicked = Some(cols.show[k]);
                     }
                 });
+                if let Some((col, _)) = clicked.map(|i| heads[i]) {
+                    st.asc = if st.sort == col { !st.asc } else { !matches!(col, Col::Area | Col::Growth | Col::Lime | Col::Spray | Col::Nitrogen | Col::Ph | Col::Weed) };
+                    st.sort = col;
+                }
                 for r in shown.iter().skip(st.page * per_page).take(per_page) {
                     let sel = st.selected.as_deref() == Some(r.id);
                     let pfv = r.pf.as_ref().filter(|p| p.analysed() && (!r.pasture || p.nitrogen > 0.0));
-                    let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match kinds[i] {
+                    let resp = table_row(ui, &cols.widths, ROW_H, sel, |k, ui| match kinds[cols.show[k]] {
                         Col::Nitrogen | Col::Ph | Col::Soil | Col::Lime | Col::Spray if r.plantation => {
                             ui.label(muted("—"));
                         }
                         Col::Id => cell_text(ui, RichText::new(r.id).size(12.5).strong()),
-                        Col::Area => cell_text(ui, RichText::new(format!("{} ha", fmt_dec(lang, r.area, 2))).size(12.0)),
+                        Col::Area => cell_text(ui, RichText::new(area(r)).size(12.0)),
                         Col::Crop => cell_text(ui, RichText::new(if r.empty { tr(lang, "fields.cell.empty") } else { r.crop }).size(12.0).color(if r.empty { pal().muted } else { pal().text })),
                         Col::Growth => {
                             if r.empty {
@@ -659,9 +671,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     });
                     if resp.clicked() {
                         st.selected = Some(r.id.to_string());
+                        layout::reveal_detail(ui.ctx());
                     }
                 }
-                pin_footer(ui, if pf_mode { 70.0 } else { 36.0 });
+                if !stacked {
+                    pin_footer(ui, if pf_mode { 70.0 } else { 36.0 });
+                }
                 ui.horizontal(|ui| {
                     ui.label(muted(if pages > 1 { trf(lang, "fields.pager.range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(shown.len())), ("total", &shown.len())]) } else { trf(lang, "fields.n_fields", &[("n", &shown.len())]) }));
                     if pages > 1 {
@@ -690,19 +705,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.label(muted(tr(lang, "fields.card.hint")));
                     return;
                 };
-                ui.horizontal(|ui| {
-                    let title = if r.plantation { "fields.card.title_plantation" } else { "fields.card.title_field" };
-                    ui.label(RichText::new(format!("{}{}", trf(lang, title, &[("id", &r.id)]), if r.empty { String::new() } else { format!(" · {}", r.crop) })).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, r.state));
-                });
+                let title = if r.plantation { "fields.card.title_plantation" } else { "fields.card.title_field" };
+                let title = format!("{}{}", trf(lang, title, &[("id", &r.id)]), if r.empty { String::new() } else { format!(" · {}", r.crop) });
+                layout::lead(ui, None, RichText::new(title).strong(), |ui| state_tag(ui, lang, r.state));
                 ui.add_space(6.0);
                 if r.cut && !r.empty {
                     kv(ui, tr(lang, "fields.card.growth"), tr(lang, "fields.card.stubble"), pal().muted);
                 } else if !r.empty {
-                    ui.horizontal(|ui| {
-                        ui.label(muted(tr(lang, "fields.card.growth")));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(trf(lang, "fields.card.stage", &[("stage", &(r.gs as i64)), ("max", &(r.gmax as i64))])).size(12.0).strong()));
-                    });
+                    layout::pair(ui, muted(tr(lang, "fields.card.growth")), RichText::new(trf(lang, "fields.card.stage", &[("stage", &(r.gs as i64)), ("max", &(r.gmax as i64))])).size(12.0).strong());
                     bar(ui, (r.gs / r.gmax).min(1.0) as f32, if r.ready { pal().green } else { pal().accent }, ui.available_width());
                     ui.add_space(4.0);
                 }

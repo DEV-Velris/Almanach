@@ -5,6 +5,7 @@ use crate::alerts::weed_level_name;
 use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{fmt_dec, fmt_int, tr, trf, trn};
+use crate::layout::{self, column};
 use crate::pages::fields::{build_rows, n_target, LIME_LOW};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
@@ -366,7 +367,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let count = |ks: &[Kind]| tasks.iter().filter(|t| ks.contains(&t.kind)).count();
     let ha = |ks: &[Kind]| tasks.iter().filter(|t| ks.contains(&t.kind)).fold(0.0, |acc, t| acc + t.area);
     let treat = [Kind::Weeds, Kind::Nitrogen, Kind::Lime];
-    split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    layout::kpis(ui, 4, |i, ui| match i {
         0 => kpi(ui, tr(lang, "todo.kpi.jobs"), &tasks.len().to_string(), &forecast_sentence(lang, &fc), if fc.next_wet == Some(1) || fc.raining_now || !fc.wet_hours.is_empty() { pal().blue } else { pal().muted }, pal().text),
         1 => kpi(ui, tr(lang, "todo.kpi.harvest"), &count(&[Kind::Harvest]).to_string(), &format!("{} ha", fmt_dec(lang, ha(&[Kind::Harvest]), 1)), pal().green, if count(&[Kind::Harvest]) > 0 { pal().green } else { pal().text }),
         2 => kpi(ui, tr(lang, "todo.treatments"), &count(&treat).to_string(), tr(lang, "todo.kpi.treatments_sub"), pal().muted, pal().text),
@@ -374,7 +375,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     });
     ui.add_space(16.0);
 
-    split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    layout::master_detail(ui, |i, ui, stacked| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -409,12 +410,6 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.add_space(20.0);
                     ui.label(muted(tr(lang, if tasks.is_empty() { "todo.empty.all" } else { "todo.empty.filter" })));
                 }
-                let fit = rows_that_fit(ui, ROW_H + ui.spacing().item_spacing.y, 100.0);
-                let per_page = if rows.len() <= fit { rows.len().max(1) } else { fit };
-                let pages = rows.len().div_ceil(per_page).max(1);
-                st.page = st.page.min(pages - 1);
-
-                let widths = col_widths(ui.available_width(), &[1.7, 0.7, 1.5, 3.3, 0.8]);
                 let heads: [(Option<Col>, &str); 5] = [
                     (Some(Col::Priority), tr(lang, "todo.col.job")),
                     (Some(Col::Field), tr(lang, "todo.col.field")),
@@ -422,25 +417,37 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     (None, tr(lang, "todo.col.detail")),
                     (Some(Col::Area), tr(lang, "todo.col.area")),
                 ];
-                table_header(ui, &widths, |i, ui| {
-                    let (col, name) = heads[i];
+                let area = |t: &Task| if t.area > 0.0 { format!("{} ha", fmt_dec(lang, t.area, 1)) } else { "—".into() };
+                let cols = layout::columns(ui, &[
+                    column(ui, heads[0].1, 1.7, 0, layout::widest(ui, rows.iter().map(|t| label(lang, t.kind).to_string())) + 18.0),
+                    column(ui, heads[1].1, 0.7, 0, layout::widest(ui, rows.iter().map(|t| t.field.clone()))),
+                    column(ui, heads[2].1, 1.5, 2, 90.0),
+                    column(ui, heads[3].1, 3.3, 1, 170.0),
+                    column(ui, heads[4].1, 0.8, 3, layout::widest(ui, rows.iter().map(|t| area(t)))),
+                ]);
+                let sorted = |col: Col| if st.sort == col { Some(st.asc) } else { None };
+                let mut clicked = layout::hidden_sorts(ui, lang, &cols, &heads.map(|(col, name)| (name, col.map(sorted))));
+                let fit = layout::page_rows(ui, ROW_H + ui.spacing().item_spacing.y, 100.0, stacked);
+                let per_page = if rows.len() <= fit { rows.len().max(1) } else { fit };
+                let pages = rows.len().div_ceil(per_page).max(1);
+                st.page = st.page.min(pages - 1);
+                table_header(ui, &cols.widths, |k, ui| {
+                    let (col, name) = heads[cols.show[k]];
                     let Some(col) = col else {
                         ui.label(RichText::new(name).size(11.0).color(pal().faint).strong());
                         return;
                     };
-                    let state = if st.sort == col { Some(st.asc) } else { None };
-                    if sort_header(ui, name, state) {
-                        if st.sort == col {
-                            st.asc = !st.asc;
-                        } else {
-                            st.sort = col;
-                            st.asc = !matches!(col, Col::Area);
-                        }
+                    if sort_header(ui, name, sorted(col)) {
+                        clicked = Some(cols.show[k]);
                     }
                 });
+                if let Some(col) = clicked.and_then(|i| heads[i].0) {
+                    st.asc = if st.sort == col { !st.asc } else { !matches!(col, Col::Area) };
+                    st.sort = col;
+                }
                 for t in rows.iter().skip(st.page * per_page).take(per_page) {
                     let sel = st.selected.as_ref().map(|(k, id)| *k == t.kind && *id == t.field).unwrap_or(false);
-                    let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match i {
+                    let resp = table_row(ui, &cols.widths, ROW_H, sel, |k, ui| match cols.show[k] {
                         0 => {
                             dot(ui, dot_color(t));
                             cell_text(ui, RichText::new(label(lang, t.kind)).size(12.5).strong());
@@ -448,13 +455,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         1 => cell_text(ui, RichText::new(&t.field).size(12.0)),
                         2 => cell_text(ui, RichText::new(if t.crop.is_empty() { "—" } else { &t.crop }).size(12.0)),
                         3 => cell_text(ui, RichText::new(match (t.kind, &rain_tag) { (Kind::Harvest, Some(tag)) => format!("{}  ·  {tag}", detail(lang, t)), _ => detail(lang, t) }).size(12.0).color(pal().muted)),
-                        _ => cell_text(ui, RichText::new(if t.area > 0.0 { format!("{} ha", fmt_dec(lang, t.area, 1)) } else { "—".into() }).size(12.0)),
+                        _ => cell_text(ui, RichText::new(area(t)).size(12.0)),
                     });
                     if resp.clicked() {
                         st.selected = Some((t.kind, t.field.clone()));
+                        layout::reveal_detail(ui.ctx());
                     }
                 }
-                pin_footer(ui, 36.0);
+                if !stacked {
+                    pin_footer(ui, 36.0);
+                }
                 ui.horizontal(|ui| {
                     ui.label(muted(if pages > 1 {
                         trf(lang, "todo.footer.range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(rows.len())), ("total", &rows.len())])
@@ -507,7 +517,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.label(muted(tr(lang, "todo.selection.none")));
                     return;
                 };
-                ui.horizontal(|ui| {
+                layout::flow(ui, |ui| {
                     dot(ui, dot_color(t));
                     ui.label(RichText::new(trf(lang, "todo.selection.title", &[("job", &label(lang, t.kind)), ("field", &t.field)])).strong());
                 });

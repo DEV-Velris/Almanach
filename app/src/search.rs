@@ -3,6 +3,7 @@
 
 use crate::data::{b, f, list, s, Snapshot};
 use crate::i18n::{fmt_dec, tr, trf};
+use crate::layout;
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, Align2, CornerRadius, Key, Modifiers};
@@ -136,6 +137,7 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
     }
     let results = hits(snap, lang, pages, &st.query, 10);
     let n = results.len();
+    let before = st.sel;
     if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) && n > 0 {
         st.sel = (st.sel + 1) % n;
     }
@@ -148,14 +150,20 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
         chosen = results.get(st.sel).cloned();
     }
 
-    egui::Area::new(egui::Id::new("global_search")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, [0.0, 90.0]).show(ctx, |ui| {
+    // petite fenêtre : la recherche s'y réduit, et ses résultats défilent
+    let screen = ctx.content_rect();
+    let width = 560.0f32.min(screen.width() - 52.0);
+    let top = if screen.height() < 560.0 { 12.0 } else { 90.0 };
+    let list_h = screen.height() - top - 110.0;
+    let moved = before != st.sel;
+    egui::Area::new(egui::Id::new("global_search")).order(egui::Order::Foreground).anchor(Align2::CENTER_TOP, [0.0, top]).show(ctx, |ui| {
         egui::Frame::new()
             .fill(pal().panel)
             .stroke(egui::Stroke::new(1.0, alpha(pal().text, 26)))
             .corner_radius(CornerRadius::same(14))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
-                ui.set_width(560.0);
+                ui.set_width(width);
                 let resp = text_input(ui, &mut st.query, tr(lang, "search.placeholder"), f32::INFINITY);
                 resp.request_focus();
                 if resp.changed() {
@@ -170,8 +178,11 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
                 } else if results.is_empty() {
                     ui.label(muted(tr(lang, "search.none")));
                 }
-                for (i, h) in results.iter().enumerate() {
+                let mut list = |ui: &mut egui::Ui| for (i, h) in results.iter().enumerate() {
                     let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+                    if i == st.sel && moved {
+                        ui.scroll_to_rect(rect, None);
+                    }
                     if i == st.sel {
                         ui.painter().rect_filled(rect, CornerRadius::same(6), pal().accent.gamma_multiply(0.18));
                     } else if r.hovered() {
@@ -179,9 +190,15 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
                     }
                     let mid = rect.center().y;
                     ui.painter().text(egui::pos2(rect.min.x + 8.0, mid), Align2::LEFT_CENTER, cat_label(lang, h.cat), egui::FontId::proportional(11.0), pal().muted);
-                    ui.painter().text(egui::pos2(rect.min.x + 86.0, mid), Align2::LEFT_CENTER, &h.title, egui::FontId::proportional(13.0), pal().text);
+                    // le détail s'abrège d'abord (au tiers de la ligne au moins), puis le titre
+                    let room = rect.width() - 86.0 - 8.0;
+                    let title_w = layout::elided(ui, &h.title, 13.0, pal().text, f32::INFINITY).size().x;
+                    let sub = layout::elided(ui, &h.sub, 11.5, pal().muted, (room - title_w - 12.0).max(room / 3.0));
+                    let gap = if h.sub.is_empty() { 0.0 } else { 12.0 };
+                    let title = layout::elided(ui, &h.title, 13.0, pal().text, room - sub.size().x - gap);
+                    ui.painter().galley(egui::pos2(rect.min.x + 86.0, mid - title.size().y / 2.0), title, pal().text);
                     if !h.sub.is_empty() {
-                        ui.painter().text(egui::pos2(rect.max.x - 8.0, mid), Align2::RIGHT_CENTER, &h.sub, egui::FontId::proportional(11.5), pal().muted);
+                        ui.painter().galley(egui::pos2(rect.max.x - 8.0 - sub.size().x, mid - sub.size().y / 2.0), sub, pal().muted);
                     }
                     if r.clicked() {
                         chosen = Some(h.clone());
@@ -189,6 +206,11 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
                     if r.hovered() && ui.input(|i| i.pointer.delta().length() > 0.0) {
                         st.sel = i;
                     }
+                };
+                if n as f32 * 31.0 > list_h {
+                    egui::ScrollArea::vertical().max_height(list_h.max(60.0)).show(ui, list);
+                } else {
+                    list(ui);
                 }
             });
     });
