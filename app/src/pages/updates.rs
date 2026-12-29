@@ -31,7 +31,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, current: &str, state: State, auto: &m
             ui.add(egui::Label::new(RichText::new(text).size(12.5).color(color)).wrap());
             ui.add_space(6.0);
         }
-        ui.horizontal(|ui| {
+        crate::layout::flow(ui, |ui| {
             if let State::Available(v) = state {
                 if primary_button(ui, tr(lang, "updates.install")).clicked() {
                     action = Some(Action::Install(v));

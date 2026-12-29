@@ -74,6 +74,46 @@ pub enum PriceMode {
     Per100Kg,
 }
 
+/// D'où viennent les données : le mod pendant la partie, ou une sauvegarde lue directement. Choisi par le joueur, jamais deviné.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum Source {
+    Mod,
+    Save,
+    /// une sauvegarde aussi, mais lue sur un serveur (`remote.rs`)
+    Server,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum Protocol {
+    Sftp,
+    Ftps,
+    /// en clair, mot de passe compris
+    Ftp,
+}
+
+/// Le serveur dont on lit la sauvegarde. Son mot de passe n'est jamais ici : il est dans le gestionnaire d'identifiants (`secret.rs`).
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Server {
+    pub protocol: Protocol,
+    pub host: String,
+    /// 0 = celui du protocole
+    pub port: u16,
+    pub user: String,
+    /// dossier où sont les `savegameN` ; vide = celui où la connexion arrive
+    pub folder: String,
+    /// numéro de la sauvegarde suivie ; 0 = pas encore choisie
+    pub slot: u32,
+    /// case « Retenir le mot de passe »
+    pub remember: bool,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self { protocol: Protocol::Sftp, host: String::new(), port: 0, user: String::new(), folder: String::new(), slot: 0, remember: true }
+    }
+}
+
 /// Règles d'alerte : activées ou non, avec leurs seuils.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 #[serde(default)]
@@ -229,6 +269,18 @@ impl ThemeSettings {
     }
 }
 
+/// Présence Discord (`discord.rs`) : rien n'est affiché tant que le joueur ne l'active pas.
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Discord {
+    pub enabled: bool,
+    /// ne garder que le bouton « Découvrir Almanach »
+    pub hide_second: bool,
+    /// second bouton du joueur : utilisé si le texte et l'adresse sont tous deux valables
+    pub label: String,
+    pub url: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -237,6 +289,16 @@ pub struct Settings {
     pub price: PriceMode,
     /// Dossier des JSON du mod ; vide = dossier par défaut de FS25.
     pub data_dir: String,
+    pub source: Source,
+    /// Sauvegarde à lire (dossier ou zip) quand `source` vaut `Save` ; vide = pas encore choisie.
+    pub save_path: String,
+    /// Ferme du joueur dans les sauvegardes qui en ont plusieurs : identité de la partie (`save::Info::id`) -> numéro de ferme.
+    pub save_farms: BTreeMap<String, i64>,
+    pub server: Server,
+    /// Clés SSH acceptées par le joueur : machine (`Server::key_id`) -> empreinte.
+    pub server_keys: BTreeMap<String, String>,
+    /// Dossier d'installation du jeu, pour les fiches des véhicules (source « sauvegarde ») ; vide = cherché.
+    pub game_dir: String,
     pub rules: Rules,
     /// Notifications Windows pour les nouvelles alertes
     pub notify: bool,
@@ -245,13 +307,14 @@ pub struct Settings {
     pub theme: ThemeSettings,
     /// chercher une nouvelle version à l'ouverture
     pub check_updates: bool,
+    pub discord: Discord,
     /// où et comment la fenêtre était à la fermeture (`window.rs`)
     pub window: Option<crate::window::Place>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default(), check_updates: true, window: None }
+        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), source: Source::Mod, save_path: String::new(), save_farms: BTreeMap::new(), server: Server::default(), server_keys: BTreeMap::new(), game_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default(), check_updates: true, discord: Discord::default(), window: None }
     }
 }
 
@@ -306,8 +369,7 @@ impl Settings {
         if let Some(p) = std::env::var_os("ALMANACH_DATA") {
             return PathBuf::from(p);
         }
-        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
-        data_dir_in(known_documents(), &home)
+        data_dir_in(known_documents(), &home_dir())
     }
 }
 
@@ -327,12 +389,33 @@ fn system_language() -> Option<u16> {
     None
 }
 
-/// Cherche le dossier du mod dans le Documents déclaré par Windows (déplaçable), puis aux emplacements habituels.
-fn data_dir_in(documents: Option<PathBuf>, home: &std::path::Path) -> PathBuf {
+/// Emplacements possibles du dossier de FS25 (réglages, sauvegardes), sans doublon : le Documents déclaré par Windows
+/// (déplaçable) d'abord, puis les habituels.
+fn game_dirs_in(documents: Option<PathBuf>, home: &std::path::Path) -> Vec<PathBuf> {
     let usual = home.join("Documents");
     let preferred = documents.unwrap_or_else(|| usual.clone());
-    let candidates = [preferred.clone(), usual, home.join("OneDrive").join("Documents"), home.join("OneDrive").join("Documenti")];
-    let with = |root: &std::path::Path, name: &str| root.join("My Games").join("FarmingSimulator2025").join("modSettings").join(name);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for root in [preferred, usual, home.join("OneDrive").join("Documents"), home.join("OneDrive").join("Documenti")] {
+        let dir = root.join("My Games").join("FarmingSimulator2025");
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+pub fn game_dirs() -> Vec<PathBuf> {
+    game_dirs_in(known_documents(), &home_dir())
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default()
+}
+
+/// Le premier dossier du mod qui existe ; à défaut, celui où il écrirait.
+fn data_dir_in(documents: Option<PathBuf>, home: &std::path::Path) -> PathBuf {
+    let candidates = game_dirs_in(documents, home);
+    let with = |game: &std::path::Path, name: &str| game.join("modSettings").join(name);
     for name in ["FS25_Almanach", "FS25_FarmExport"] {
         for c in &candidates {
             let p = with(c, name);
@@ -341,7 +424,7 @@ fn data_dir_in(documents: Option<PathBuf>, home: &std::path::Path) -> PathBuf {
             }
         }
     }
-    with(&preferred, "FS25_Almanach")
+    with(&candidates[0], "FS25_Almanach")
 }
 
 /// Le dossier Documents de l'utilisateur, tel que Windows le déclare (le même que celui où le jeu écrit).
@@ -391,6 +474,8 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"lang":"En","notify":false}"#).unwrap();
         assert_eq!(old.theme.palette(), Palette::forest());
         assert_eq!(old.lang, Lang::En);
+        assert_eq!(old.source, Source::Mod, "des réglages d'avant le choix de la source gardent le mod");
+        assert!(!old.discord.enabled, "la présence Discord ne s'active pas toute seule");
     }
 
     #[test]

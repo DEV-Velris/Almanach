@@ -4,7 +4,8 @@ use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
 use crate::icons;
-use crate::settings::Lang;
+use crate::layout;
+use crate::settings::{Lang, Rules};
 use crate::theme::*;
 use eframe::egui::{self, Color32, CornerRadius, RichText};
 use serde_json::Value;
@@ -105,7 +106,8 @@ fn hourly_outlook(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
         let col = if sl.ty == "CLOUDY" { col.gamma_multiply(0.55) } else { col };
         let r = egui::Rect::from_min_size(egui::pos2(bar.min.x + seg * i as f32, bar.min.y), egui::vec2(seg - 1.0, bar.height()));
         ui.painter().rect_filled(r, CornerRadius::same(2), col);
-        if sl.hour % 6 == 0 || i == 0 {
+        // pas de repère trop près du premier : les deux textes se chevaucheraient
+        if i == 0 || (sl.hour % 6 == 0 && seg * i as f32 > 26.0) {
             ui.painter().text(egui::pos2(r.min.x, bar.max.y + 3.0), egui::Align2::LEFT_TOP, clock(lang, sl.hour), egui::FontId::proportional(10.0), pal().muted);
         }
     }
@@ -113,7 +115,12 @@ fn hourly_outlook(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
         let i = (((pos.x - rect.min.x) / seg) as usize).min(slots.len() - 1);
         let sl = &slots[i];
         let (label, _, _) = weather(lang, &sl.ty);
-        resp.on_hover_text(trf(lang, "farm.hour_tooltip", &[("time", &clock(lang, sl.hour)), ("label", &label), ("temp", &fmt_dec(lang, sl.temp, 1)), ("wind", &fmt_dec(lang, sl.wind, 0))]));
+        if snap.save.is_some() {
+            // ni température ni vent dans une sauvegarde
+            resp.on_hover_text(format!("{} · {label}", clock(lang, sl.hour)));
+        } else {
+            resp.on_hover_text(trf(lang, "farm.hour_tooltip",&[("time", &clock(lang, sl.hour)), ("label", &label), ("temp", &fmt_dec(lang, sl.temp, 1)), ("wind", &fmt_dec(lang, sl.wind, 0))]));
+        }
     }
 
     // phases : « Pluie 13 h → 14 h (1 h) »
@@ -178,25 +185,157 @@ pub fn money_text(lang: Lang, farm: &Value) -> String {
 fn loan_kpi(snap: &Snapshot, lang: Lang) -> (String, String) {
     let farm = snap.data("farm");
     let eur = |v: f64| format!("{} €", fmt_int(lang, v));
+    if snap.save.is_some() {
+        return match (super::bank::Bank::read(snap), farm.get("loan").and_then(Value::as_f64)) {
+            (Some(bank), _) => (eur(bank.outstanding), "Bank And Credit".into()),
+            (None, Some(loan)) => (eur(loan), String::new()),
+            // Bank And Credit actif mais ses prêts illisibles : surtout pas 0
+            (None, None) => ("—".into(), tr(lang, "source.loan_unread").into()),
+        };
+    }
     match super::bank::Bank::read(snap) {
         Some(bank) => (eur(bank.outstanding), bank.effective_limit.filter(|v| *v > 0.0).map(|v| trf(lang, "farm.can_borrow", &[("amount", &eur(v))])).unwrap_or_default()),
         None => (eur(f(farm, "loan")), format!("{} {}", tr(lang, "kpi.loan_max"), eur(f(farm, "loanMax")))),
     }
 }
 
-fn money_chart(ui: &mut egui::Ui, lang: Lang, hist: &HistoryView) {
-    crate::chart::line_chart(ui, lang, &hist.money, 190.0, pal().accent, &|v| format!("{} €", fmt_int(lang, v)));
+fn money_chart(ui: &mut egui::Ui, lang: Lang, hist: &HistoryView, saved: bool) {
+    let empty = tr(lang, if saved { "source.chart_empty" } else { "chart.empty" });
+    crate::chart::line_chart_or(ui, lang, &hist.money, 190.0, pal().accent, &|v| format!("{} €", fmt_int(lang, v)), empty);
 }
 
-pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hist: &HistoryView, money_start: Option<f64>) -> Option<String> {
-    let mut open_vehicle: Option<String> = None;
+/// Les quatre chiffres du haut d'après une sauvegarde : (libellé, valeur, ligne du dessous). « — » pour ce qu'elle ne donne pas.
+fn saved_kpis(snap: &Snapshot, lang: Lang) -> [(&'static str, String, String); 4] {
+    let farm = snap.data("farm");
+    let (loan, loan_sub) = loan_kpi(snap, lang);
+    let count = |key: &str, field: &str| farm.get("counts").and_then(|c| c.get(field)).and_then(Value::as_f64).map(|n| counted(lang, key, n as i64));
+    let lands = [count("farm.fields_count", "fieldsOwned"), count("farm.parcels_count", "farmlandsOwned")].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let days = snap.sections.get("farm").map(|sec| f(&sec.game_time, "daysPerPeriod")).unwrap_or(1.0);
+    let last_month = snap.data("finances").get("stats").and_then(|st| arr(st, "history").last());
+    let (upkeep, upkeep_sub) = match last_month.and_then(|m| m.get("propertyMaintenance")).and_then(Value::as_f64).map(f64::abs) {
+        Some(v) if days > 1.0 => (trf(lang, "farm.per_month", &[("amount", &fmt_int(lang, v))]), trf(lang, "source.per_day", &[("amount", &fmt_int(lang, v / days))])),
+        Some(v) => (trf(lang, "farm.per_month", &[("amount", &fmt_int(lang, v))]), tr(lang, "finances.last_month").into()),
+        None => ("—".into(), tr(lang, "source.upkeep_unknown").into()),
+    };
+    [
+        (tr(lang, "kpi.money"), money_text(lang, farm), tr(lang, "source.at_save").into()),
+        (tr(lang, "kpi.loan"), loan, loan_sub),
+        (tr(lang, "kpi.area"), "—".into(), lands),
+        (tr(lang, "kpi.upkeep"), upkeep, upkeep_sub),
+    ]
+}
+
+/// Une chose à surveiller : (raison, nom, écran, identifiant).
+type Watch = (&'static str, String, &'static str, String);
+
+/// Les lignes d'une catégorie, groupées par raison. Rend l'écran et l'objet cliqués.
+fn watch_rows(ui: &mut egui::Ui, lang: Lang, rows: &[Watch]) -> Option<(&'static str, String)> {
+    const SHOWN: usize = 5;
+    let mut clicked = None;
+    let mut heading = "";
+    for (reason, name, page, id) in rows.iter().take(SHOWN) {
+        // la raison en titre de groupe : le nom garde toute la largeur
+        if heading != *reason {
+            heading = reason;
+            ui.label(RichText::new(tr(lang, reason)).size(11.0).strong().color(pal().orange));
+        }
+        let widths = col_widths(ui.available_width(), &[1.0]);
+        let resp = table_row(ui, &widths, 28.0, false, |_, ui| cell_text(ui, RichText::new(name).size(12.5)));
+        if resp.clicked() {
+            clicked = Some((*page, id.clone()));
+        }
+    }
+    if rows.len() > SHOWN {
+        ui.label(muted(trf(lang, "source.watch_more", &[("n", &(rows.len() - SHOWN))])));
+    }
+    clicked
+}
+
+/// Les élevages à surveiller, avec les mêmes seuils que les alertes du mode mod. Le niveau passe devant le nom : il reste lisible
+/// quand la colonne est étroite.
+fn herds_to_watch(snap: &Snapshot, lang: Lang, rules: &Rules) -> Vec<Watch> {
+    let mut found: Vec<Alert> = crate::alerts::compute(snap, rules, &[], &Default::default()).into_iter().filter(|a| a.category() == "animals").collect();
+    let reason = |a: &Alert| match a.kind.as_str() {
+        "food" | "fooddays" => "source.watch_food",
+        "water" | "waterdays" => "source.watch_water",
+        _ => "source.watch_straw",
+    };
+    let order = ["source.watch_food", "source.watch_water", "source.watch_straw"];
+    found.sort_by_key(|a| order.iter().position(|r| *r == reason(a))); // tri stable : le plus urgent reste devant
+    let level = |a: &Alert| match a.kind.as_str() {
+        "fooddays" | "waterdays" => crate::autonomy::describe(lang, crate::autonomy::Estimate::Observed(a.value)),
+        _ => format!("{:.0}{}", a.value, percent(lang)),
+    };
+    found.iter().map(|a| (reason(a), format!("{} · {}", level(a), a.subject), "animals", a.id.clone())).collect()
+}
+
+/// « À surveiller » d'après une sauvegarde : les élevages et les machines. Rend l'écran et l'objet cliqués.
+fn saved_watch(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, save: &crate::save::SaveView) -> Option<(&'static str, String)> {
+    use super::vehicles::{fuel_low, needs_repair, title};
+    let all = list(snap.data("vehicles"));
+    let machine = |v: &Value, reason| (reason, title(lang, v), "machines", s(v, "id").to_string());
+    let repair = all.iter().filter(|v| needs_repair(v)).map(|v| machine(v, "vehicles.filter.repair"));
+    let machines: Vec<Watch> = repair.chain(all.iter().filter(|v| fuel_low(v)).map(|v| machine(v, "vehicles.filter.fuel_low"))).collect();
+    let herds = herds_to_watch(snap, lang, rules);
+    let clicked = watch_rows(ui, lang, &herds);
+    let clicked = watch_rows(ui, lang, &machines).or(clicked);
+    let mut note = |key: &str| {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(muted(tr(lang, key))).wrap());
+    };
+    if save.no_animals {
+        note("source.no_animals");
+    } else if herds.is_empty() {
+        note("source.watch_no_herd");
+    }
+    if save.no_vehicles {
+        note("source.no_vehicles");
+    } else if machines.is_empty() {
+        note("source.watch_none");
+    }
+    note("source.watch_rest");
+    clicked
+}
+
+/// La carte des machines d'après une sauvegarde, qui ne dit pas lesquelles étaient en marche.
+fn saved_machines(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
+    use super::vehicles::{count, has_sheets, Filter};
+    ui.label(RichText::new(trf(lang, "vehicles.footer.count", &[("n", &count(snap, Filter::All))])).size(12.5));
+    for (filter, key) in [(Filter::Repair, "vehicles.filter.repair"), (Filter::FuelLow, "vehicles.filter.fuel_low"), (Filter::Wash, "vehicles.filter.wash"), (Filter::Repaint, "vehicles.filter.repaint")] {
+        // la taille des réservoirs vient des fiches
+        if filter == Filter::FuelLow && !has_sheets(snap) {
+            continue;
+        }
+        ui.horizontal(|ui| {
+            ui.label(muted(tr(lang, key)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(count(snap, filter).to_string()).size(12.0).strong()));
+        });
+    }
+    ui.add_space(4.0);
+    ui.add(egui::Label::new(muted(tr(lang, "source.machines_note"))).wrap());
+}
+
+/// Rend l'écran et l'objet que le joueur veut ouvrir (« machines » ou « animals », identifiant).
+pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alerts: &[Alert], hist: &HistoryView, money_start: Option<f64>) -> Option<(&'static str, String)> {
+    let mut open: Option<(&'static str, String)> = None;
     let farm = snap.data("farm");
     let money = f(farm, "money");
     let counts = farm.get("counts").unwrap_or(&Value::Null);
     let place = snap.data("placeables");
+    let saved = snap.save.is_some();
+    if saved {
+        ui.add(egui::Label::new(muted(tr(lang, "source.note"))).wrap());
+        super::source::cut_notes(ui, lang, snap, &crate::save::Cut::ALL);
+        ui.add_space(8.0);
+    }
 
     // --- KPI ---
-    split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    let from_save = saved.then(|| saved_kpis(snap, lang));
+    layout::kpis(ui, 4, |i, ui| match i {
+        _ if from_save.is_some() => {
+            let (label, value, sub) = &from_save.as_ref().unwrap()[i];
+            kpi_fit(ui, label, value, sub, pal().muted, pal().text);
+        }
         0 => {
             let delta = money_start.map(|m| money - m).unwrap_or(0.0);
             let (txt, col) = if delta >= 0.0 { (format!("+{} € {}", fmt_int(lang, delta), tr(lang, "kpi.since_open")), pal().green) } else { (format!("{} € {}", fmt_int(lang, delta), tr(lang, "kpi.since_open")), pal().red) };
@@ -238,32 +377,41 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
     ui.add_space(16.0);
 
     // --- argent + météo ---
-    split(ui, &[1.7, 1.0], 16.0, |i, ui| {
+    layout::panes(ui, &[1.7, 1.0], layout::SIDE_BY_SIDE, |i, ui, stacked| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 // même hauteur que la carte météo (qui s'allonge avec les prévisions horaires)
-                ui.set_min_height(if crate::weather::slots(snap).is_empty() { 300.0 } else { 412.0 });
+                ui.set_min_height(if stacked { 0.0 } else if crate::weather::slots(snap).is_empty() { 300.0 } else if saved { 384.0 } else { 412.0 });
                 ui.label(RichText::new(tr(lang, "chart.money")).strong());
                 ui.add_space(6.0);
-                money_chart(ui, lang, hist);
+                money_chart(ui, lang, hist, saved);
             });
         } else {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.set_min_height(300.0);
+                if !stacked {
+                    ui.set_min_height(300.0);
+                }
                 let w = farm.get("weather").unwrap_or(&Value::Null);
                 let (label, _glyph, color) = weather(lang, s(w, "type"));
                 ui.label(RichText::new(tr(lang, "weather.title")).strong());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} °C", fmt_dec(lang, f(w, "temperature"), 1))).size(28.0).strong());
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(label).color(color).strong());
-                        ui.label(muted(format!("{} {} km/h · {}", tr(lang, "weather.wind"), fmt_dec(lang, f(w, "windSpeed"), 0), s(w, "windCardinal"))));
+                if saved {
+                    ui.label(RichText::new(label).size(22.0).color(color).strong());
+                    ui.add(egui::Label::new(muted(tr(lang, "source.no_temperature"))).wrap());
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{} °C", fmt_dec(lang, f(w, "temperature"), 1))).size(28.0).strong());
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(label).color(color).strong());
+                            ui.label(muted(format!("{} {} km/h · {}", tr(lang, "weather.wind"), fmt_dec(lang, f(w, "windSpeed"), 0), s(w, "windCardinal"))));
+                        });
                     });
-                });
+                }
                 hourly_outlook(ui, snap, lang);
                 ui.add_space(8.0);
+                // carte étroite : la vitesse seule, le mot « Vent » est déjà au-dessus
+                let short_wind = layout::tight(ui) && ui.available_width() < 370.0;
                 for d in arr(w, "daily").iter().take(7) {
                     let (dl, dg, dc) = weather(lang, s(d, "type"));
                     ui.horizontal(|ui| {
@@ -271,8 +419,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                         let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 20.0), egui::Sense::hover());
                         icons::paint(ui, r.center(), dg, 15.0, dc);
                         ui.add_sized([84.0, 20.0], egui::Label::new(RichText::new(dl).size(12.0)));
+                        if saved {
+                            return;
+                        }
                         ui.add_sized([62.0, 20.0], egui::Label::new(RichText::new(format!("{:.0}° / {:.0}°", f(d, "high"), f(d, "low"))).size(12.0).strong()));
-                        ui.label(muted(format!("{} {:.0} km/h", tr(lang, "weather.wind"), f(d, "windSpeed"))));
+                        let speed = format!("{:.0} km/h", f(d, "windSpeed"));
+                        ui.label(muted(if short_wind { speed } else { format!("{} {speed}", tr(lang, "weather.wind")) }));
                     });
                 }
             });
@@ -283,35 +435,50 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
     // --- à surveiller / contrats en cours / machines ---
     let mine: Vec<&Value> = list(snap.data("contracts")).iter().filter(|c| b(c, "mine") && !b(c, "finished")).collect();
     let machines = machines_in_use(snap);
-    split(ui, &[1.0, 1.0, 1.0], 16.0, |i, ui| {
+    layout::panes(ui, &[1.0, 1.0, 1.0], layout::SIDE_BY_SIDE, |i, ui, stacked| {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(230.0);
+            if saved {
+                ui.label(RichText::new(tr(lang, ["watch.title", "contracts.title", "source.machines"][i])).strong());
+                ui.add_space(6.0);
+                let save = snap.save.as_deref().unwrap();
+                match i {
+                    0 => open = saved_watch(ui, snap, lang, rules, save).or(open.take()),
+                    2 if save.no_vehicles => {
+                        ui.add(egui::Label::new(muted(tr(lang, "source.no_vehicles"))).wrap());
+                    }
+                    2 => saved_machines(ui, snap, lang),
+                    // rien n'est lu ici pour l'instant : le dire, plutôt que « aucun contrat »
+                    _ => {
+                        ui.add(egui::Label::new(muted(tr(lang, "source.not_read"))).wrap());
+                    }
+                }
+                return;
+            }
+            if !stacked {
+                ui.set_min_height(230.0);
+            }
             match i {
                 0 => {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr(lang, "watch.title")).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if !alerts.is_empty() {
-                                tag(ui, &alerts.len().to_string(), pal().accent);
-                            }
-                        });
+                    layout::lead(ui, None, RichText::new(tr(lang, "watch.title")).strong(), |ui| {
+                        if !alerts.is_empty() {
+                            tag(ui, &alerts.len().to_string(), pal().accent);
+                        }
                     });
                     ui.add_space(6.0);
                     if alerts.is_empty() {
                         ui.label(muted(tr(lang, "watch.none")));
                     }
                     for a in alerts.iter().take(6) {
-                        ui.horizontal(|ui| {
-                            dot(ui, match a.severity {
-                                Severity::Critical => pal().red,
-                                Severity::Warn => pal().orange,
-                                Severity::Info => pal().green,
-                            });
-                            ui.label(RichText::new(a.title(lang)).size(12.5));
-                            let (tg, tc) = alert_tag(lang, &a.key());
+                        let color = match a.severity {
+                            Severity::Critical => pal().red,
+                            Severity::Warn => pal().orange,
+                            Severity::Info => pal().green,
+                        };
+                        let (tg, tc) = alert_tag(lang, &a.key());
+                        layout::lead(ui, Some(color), RichText::new(a.title(lang)).size(12.5), |ui| {
                             if !tg.is_empty() {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, tg, tc));
+                                tag(ui, tg, tc);
                             }
                         });
                     }
@@ -320,22 +487,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                     }
                 }
                 1 => {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr(lang, "contracts.title")).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            tag(ui, &format!("{} {}", mine.len(), tr(lang, "contracts.accepted")), pal().blue);
-                        });
+                    layout::lead(ui, None, RichText::new(tr(lang, "contracts.title")).strong(), |ui| {
+                        tag(ui, &format!("{} {}", mine.len(), tr(lang, "contracts.accepted")), pal().blue);
                     });
                     ui.add_space(6.0);
                     if mine.is_empty() {
                         ui.label(muted(tr(lang, "contracts.none")));
                     }
                     for c in mine.iter().take(3) {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("{} · {} {}", s(c, "title"), tr(lang, "field"), f(c, "field") as i64)).size(12.5));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
-                            });
+                        layout::lead(ui, None, RichText::new(format!("{} · {} {}", s(c, "title"), tr(lang, "field"), f(c, "field") as i64)).size(12.5), |ui| {
+                            ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
                         });
                         ui.horizontal(|ui| {
                             let costs = f(c, "vehicleCosts");
@@ -353,13 +514,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                     }
                 }
                 _ => {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr(lang, "machines.title")).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if !machines.is_empty() {
-                                tag(ui, &machines.len().to_string(), pal().green);
-                            }
-                        });
+                    layout::lead(ui, None, RichText::new(tr(lang, "machines.title")).strong(), |ui| {
+                        if !machines.is_empty() {
+                            tag(ui, &machines.len().to_string(), pal().green);
+                        }
                     });
                     ui.add_space(6.0);
                     if machines.is_empty() {
@@ -369,17 +527,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                         // toute la ligne (nom, étiquette, réservoirs) est cliquable et ouvre le véhicule dans l'écran Véhicules
                         let bg = ui.painter().add(egui::Shape::Noop);
                         let block = ui.scope(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(s(v, "name")).size(12.5));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if b(v, "ai") {
-                                    tag(ui, tr(lang, "machines.ai"), pal().blue);
-                                } else if b(v, "entered") {
-                                    tag(ui, tr(lang, "machines.driven"), pal().green);
-                                } else {
-                                    tag(ui, tr(lang, "machines.engine"), pal().muted);
-                                }
-                            });
+                        layout::lead(ui, None, RichText::new(s(v, "name")).size(12.5), |ui| {
+                            if b(v, "ai") {
+                                tag(ui, tr(lang, "machines.ai"), pal().blue);
+                            } else if b(v, "entered") {
+                                tag(ui, tr(lang, "machines.driven"), pal().green);
+                            } else {
+                                tag(ui, tr(lang, "machines.engine"), pal().muted);
+                            }
                         });
                         // carburant + AdBlue (ou batterie) côte à côte : un libellé et une barre par réservoir
                         let tanks: Vec<(&str, f32)> = arr(v, "fuels")
@@ -416,7 +571,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                             ui.painter().set(bg, egui::Shape::rect_filled(rect, 6.0, pal().panel2));
                         }
                         if resp.clicked() {
-                            open_vehicle = Some(s(v, "id").to_string());
+                            open = Some(("machines", s(v, "id").to_string()));
                         }
                         ui.add_space(8.0);
                     }
@@ -425,7 +580,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
         });
     });
     let _ = CornerRadius::same(0);
-    open_vehicle
+    open
 }
 
 fn list_len(v: &Value, key: &str) -> usize {

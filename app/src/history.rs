@@ -78,6 +78,8 @@ pub enum Problem {
     Open(String),
     /// retour en arrière de la partie : la copie de sécurité a échoué, donc rien n'est supprimé ni enregistré
     Backup(String),
+    /// sauvegarde d'un serveur : `MAX_SERVER_BASES` parties différentes y ont déjà leur base
+    TooMany,
 }
 
 impl Problem {
@@ -85,6 +87,7 @@ impl Problem {
         match self {
             Problem::Open(e) => trf(lang, "history.open_failed", &[("error", e)]),
             Problem::Backup(e) => trf(lang, "history.backup_failed", &[("error", &crate::i18n::detail(lang, e))]),
+            Problem::TooMany => trf(lang, "history.too_many", &[("n", &MAX_SERVER_BASES)]),
         }
     }
 }
@@ -101,6 +104,25 @@ pub struct History {
 pub fn base_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).unwrap_or_default();
     base.join("Almanach").join("saves")
+}
+
+/// Bases d'un même emplacement de serveur. C'est le serveur qui dit de quelle partie il s'agit : s'il en changeait à chaque lecture, il
+/// remplirait le disque. Un joueur n'en crée une qu'à chaque nouvelle carrière (ou autre ferme) au même emplacement.
+pub const MAX_SERVER_BASES: usize = 50;
+
+/// La base `key` existe déjà, ou l'emplacement de serveur `base` (`Server::history_base`) peut encore en avoir une de plus.
+pub fn has_room(base: &str, key: &str) -> bool {
+    let dir = base_dir();
+    if dir.join(format!("{key}.sqlite")).exists() {
+        return true;
+    }
+    let prefix = format!("{base}-");
+    let ours = |e: &std::fs::DirEntry| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with(&prefix) && name.ends_with(".sqlite")
+    };
+    std::fs::read_dir(dir).map_or(0, |rd| rd.flatten().filter(ours).count()) < MAX_SERVER_BASES
 }
 
 /// « Le Mechet · 4 » -> « Le_Mechet_4 » (nom de fichier sûr)
@@ -224,6 +246,21 @@ impl History {
             "DELETE FROM money WHERE hour < ?1 AND EXISTS (SELECT 1 FROM money AS m WHERE m.hour > money.hour AND m.hour < (money.hour / 24 + 1) * 24)",
             params![hour_index - 60 * 24],
         )?;
+        Ok(())
+    }
+
+    /// Point d'argent d'une sauvegarde lue directement. Deux sauvegardes de la même heure de jeu : la plus avancée reste, pour que
+    /// rouvrir l'ancienne n'efface rien. (La table n'existe que dans les bases des sauvegardes, pas dans celles du mod.)
+    /// Contrairement à `record_money`, rien n'est élagué : une sauvegarde modifiée peut annoncer n'importe quel jour et ferait
+    /// disparaître le vrai historique. Un point par sauvegarde lue reste peu de chose.
+    pub fn record_saved_money(&self, hour: i64, minute: i64, amount: f64) -> rusqlite::Result<()> {
+        self.conn.execute("CREATE TABLE IF NOT EXISTS money_minute (hour INTEGER PRIMARY KEY, minute INTEGER NOT NULL)", [])?;
+        let later: bool = self.conn.query_row("SELECT EXISTS (SELECT 1 FROM money_minute WHERE hour = ?1 AND minute > ?2)", params![hour, minute], |r| r.get(0))?;
+        if later {
+            return Ok(());
+        }
+        self.conn.execute("INSERT OR REPLACE INTO money(hour, amount) VALUES (?1, ?2)", params![hour, amount])?;
+        self.conn.execute("INSERT OR REPLACE INTO money_minute(hour, minute) VALUES (?1, ?2)", params![hour, minute])?;
         Ok(())
     }
 
@@ -629,6 +666,23 @@ mod tests {
         h.record_stock(far, &one("BARLEY", 1.0)).unwrap();
         assert_eq!(h.money_since(0).unwrap(), vec![(23.0, 23.0), (47.0, 47.0), (far as f64, 1.0)], "un point par jour au-delà de 60 jours");
         assert_eq!(h.stock_since(0).unwrap()["WHEAT"], vec![(far as f64, 0.0)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Une sauvegarde modifiée annonce le jour 1 000 000 : le vrai historique reste entier, même après une deuxième.
+    #[test]
+    fn a_save_from_the_far_future_trims_nothing() {
+        let dir = tmp("far_future");
+        let h = History::open_at(&dir.join("s.sqlite")).unwrap();
+        for hour in 0..48 {
+            h.record_saved_money(hour, 0, hour as f64).unwrap();
+        }
+        for day in [1_000_000, 1_000_001] {
+            h.record_saved_money(day * 24, 0, 1.0).unwrap();
+        }
+        h.record_saved_money(48, 0, 48.0).unwrap();
+        let points = h.money_since(0).unwrap();
+        assert_eq!((points.len(), points[..49].iter().all(|(hour, money)| hour == money)), (51, true));
         let _ = std::fs::remove_dir_all(dir);
     }
 

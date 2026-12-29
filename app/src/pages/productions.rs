@@ -3,6 +3,7 @@ use crate::autonomy;
 use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
+use crate::layout;
 use crate::settings::{Lang, Rules, Settings};
 use crate::theme::*;
 use crate::units::Units;
@@ -195,6 +196,28 @@ fn mode_tag(ui: &mut egui::Ui, lang: Lang, mode: &str) {
 fn level_row(ui: &mut egui::Ui, units: &Units, lang: Lang, item: &Value, color: Color32, mode: Option<&str>, remaining: Option<(String, Color32)>) {
     let (lvl, cap) = (f(item, "level"), f(item, "capacity"));
     let fill = s(item, "fillType");
+    let amount = RichText::new(format!("{} / {}", units.qty(lang, fill, lvl), units.qty(lang, fill, cap))).size(12.0).strong();
+    if layout::tight(ui) {
+        // la quantité face au nom ; étiquette et durée sur une seconde ligne si tout ne tient pas sur la première
+        let name = RichText::new(s(item, "title")).size(12.0);
+        let extra = mode.filter(|m| !m.is_empty()).map_or(0.0, |_| 90.0) + remaining.as_ref().map_or(0.0, |(t, _)| layout::width_of(ui, &RichText::new(t).size(11.0)) + 8.0);
+        if layout::width_of(ui, &name) + layout::width_of(ui, &amount) + extra + 16.0 > ui.available_width() {
+            layout::pair(ui, name, amount);
+            if extra > 0.0 {
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(m) = mode {
+                        mode_tag(ui, lang, m);
+                    }
+                    if let Some((text, col)) = remaining {
+                        ui.label(RichText::new(text).size(11.0).color(col));
+                    }
+                });
+            }
+            bar(ui, (lvl / cap.max(1.0)) as f32, color, ui.available_width());
+            ui.add_space(4.0);
+            return;
+        }
+    }
     ui.horizontal(|ui| {
         ui.label(RichText::new(s(item, "title")).size(12.0));
         if let Some(m) = mode {
@@ -204,7 +227,7 @@ fn level_row(ui: &mut egui::Ui, units: &Units, lang: Lang, item: &Value, color: 
             ui.label(RichText::new(text).size(11.0).color(col));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("{} / {}", units.qty(lang, fill, lvl), units.qty(lang, fill, cap))).size(12.0).strong());
+            ui.label(amount);
         });
     });
     bar(ui, (lvl / cap.max(1.0)) as f32, color, ui.available_width());
@@ -282,12 +305,20 @@ pub struct ProductionsAction {
 fn thr_row(ui: &mut egui::Ui, lang: Lang, indent: bool, label: &str, value: f64, source: Source, own: Source, off: bool) -> Option<Option<f64>> {
     let mut out = None;
     let custom = source == own;
+    let text = RichText::new(label).size(12.0).color(if off { pal().faint } else { pal().text });
+    // 270 : champ, bouton et provenance ; un libellé qui ne tient pas à côté passe au-dessus
+    let above = layout::tight(ui) && layout::width_of(ui, &text) + 270.0 > ui.available_width();
+    if above {
+        ui.add(egui::Label::new(text.clone()).wrap());
+    }
     ui.horizontal(|ui| {
         ui.set_min_height(CTRL_H);
         if indent {
             ui.add_space(12.0);
         }
-        ui.add(egui::Label::new(RichText::new(label).size(12.0).color(if off { pal().faint } else { pal().text })).truncate());
+        if !above {
+            ui.add(egui::Label::new(text).truncate());
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // emplacement de largeur fixe, vide quand la valeur est héritée : les champs restent alignés d'une ligne à l'autre
             ui.allocate_ui_with_layout(egui::vec2(92.0, CTRL_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -354,23 +385,29 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
     let n_enabled = chains.iter().filter(|c| is_enabled(c)).count().max(1);
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            // le nom prend la place qui reste à gauche des étiquettes et se tronque (sinon il passe sous « En marche »)
-            let reserve = if muted_now { 190.0 } else { 90.0 };
-            ui.allocate_ui_with_layout(egui::vec2((ui.available_width() - reserve).max(60.0), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(s(site, "name").replace('\u{a0}', " ")).strong().color(if muted_now { pal().muted } else { pal().text })).truncate());
+        let name = RichText::new(s(site, "name").replace('\u{a0}', " ")).strong().color(if muted_now { pal().muted } else { pal().text });
+        let tags = |ui: &mut egui::Ui| {
+            match st {
+                Site::Running => tag_dot(ui, tr(lang, "productions.site_running"), pal().green),
+                Site::Blocked => tag_dot(ui, tr(lang, "productions.site_blocked"), pal().red),
+                Site::Idle => tag_dot(ui, tr(lang, "productions.site_idle"), pal().muted),
+            }
+            if muted_now {
+                tag(ui, tr(lang, "productions.not_monitored"), pal().muted);
+            }
+        };
+        if layout::tight(ui) {
+            layout::lead(ui, None, name, tags);
+        } else {
+            ui.horizontal(|ui| {
+                // le nom prend la place qui reste à gauche des étiquettes et se tronque (sinon il passe sous « En marche »)
+                let reserve = if muted_now { 190.0 } else { 90.0 };
+                ui.allocate_ui_with_layout(egui::vec2((ui.available_width() - reserve).max(60.0), 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(name).truncate());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), tags);
             });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                match st {
-                    Site::Running => tag_dot(ui, tr(lang, "productions.site_running"), pal().green),
-                    Site::Blocked => tag_dot(ui, tr(lang, "productions.site_blocked"), pal().red),
-                    Site::Idle => tag_dot(ui, tr(lang, "productions.site_idle"), pal().muted),
-                }
-                if muted_now {
-                    tag(ui, tr(lang, "productions.not_monitored"), pal().muted);
-                }
-            });
-        });
+        }
         let label = tr(lang, if muted_now { "productions.unmute" } else { "productions.mute" });
         if button_small(ui, label).clicked() {
             toggle = Some(!muted_now);
@@ -404,34 +441,31 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
                 continue;
             }
             shown += 1;
-            ui.horizontal(|ui| {
-                dot(ui, match cs {
-                    Chain::Running => pal().green,
-                    Chain::Blocked(_) => pal().orange,
-                    Chain::Off => pal().faint,
-                });
-                ui.label(RichText::new(s(c, "name")).size(12.5));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match cs {
-                    Chain::Blocked(why) => {
-                        let key = match why {
-                            Why::MissingInput => "productions.why_missing_input",
-                            Why::OutputFull => "productions.why_output_full",
-                            Why::Unknown => "productions.why_unknown",
-                        };
-                        ui.label(RichText::new(tr(lang, key)).size(11.0).color(pal().orange));
-                    }
-                    _ => {
-                        let cph = f(c, "cyclesPerHour");
-                        let eff = if shared { cph / n_enabled as f64 } else { cph };
-                        ui.label(muted(format!("{}/h · {} €/h", fmt_dec(lang, eff, 1), fmt_dec(lang, f(c, "costsPerActiveHour"), 0))));
-                        let m = chain_margin(c, prices, eff);
-                        let (txt, col) = margin_label(lang, &m);
-                        ui.label(RichText::new(txt).size(11.5).strong().color(col)).on_hover_ui(|ui| {
-                            ui.set_max_width(340.0);
-                            ui.label(margin_tip(lang, &m));
-                        });
-                    }
-                });
+            let color = match cs {
+                Chain::Running => pal().green,
+                Chain::Blocked(_) => pal().orange,
+                Chain::Off => pal().faint,
+            };
+            layout::lead(ui, Some(color), RichText::new(s(c, "name")).size(12.5), |ui| match cs {
+                Chain::Blocked(why) => {
+                    let key = match why {
+                        Why::MissingInput => "productions.why_missing_input",
+                        Why::OutputFull => "productions.why_output_full",
+                        Why::Unknown => "productions.why_unknown",
+                    };
+                    ui.label(RichText::new(tr(lang, key)).size(11.0).color(pal().orange));
+                }
+                _ => {
+                    let cph = f(c, "cyclesPerHour");
+                    let eff = if shared { cph / n_enabled as f64 } else { cph };
+                    ui.label(muted(format!("{}/h · {} €/h", fmt_dec(lang, eff, 1), fmt_dec(lang, f(c, "costsPerActiveHour"), 0))));
+                    let m = chain_margin(c, prices, eff);
+                    let (txt, col) = margin_label(lang, &m);
+                    ui.label(RichText::new(txt).size(11.5).strong().color(col)).on_hover_ui(|ui| {
+                        ui.set_max_width(340.0);
+                        ui.label(margin_tip(lang, &m));
+                    });
+                }
             });
         }
         if shown == 0 {
@@ -441,18 +475,14 @@ fn site_card(ui: &mut egui::Ui, lang: Lang, units: &Units, site: &Value, muted_n
         if !off.is_empty() {
             collapsing(ui, ("off", s(site, "id")), RichText::new(trf(lang, "productions.disabled_chains", &[("n", &off.len())])).size(11.0).color(pal().muted), |ui| {
                 for c in off {
-                    ui.horizontal(|ui| {
-                        dot(ui, pal().faint);
-                        ui.label(muted(s(c, "name")));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(muted(format!("{}/h", fmt_dec(lang, f(c, "cyclesPerHour"), 1))));
-                            // marge si cette chaîne tournait seule : aide à choisir laquelle activer
-                            let m = chain_margin(c, prices, f(c, "cyclesPerHour"));
-                            let (txt, col) = margin_label(lang, &m);
-                            ui.label(RichText::new(txt).size(11.0).color(col)).on_hover_ui(|ui| {
-                                ui.set_max_width(340.0);
-                                ui.label(margin_tip(lang, &m));
-                            });
+                    layout::lead(ui, Some(pal().faint), muted(s(c, "name")), |ui| {
+                        ui.label(muted(format!("{}/h", fmt_dec(lang, f(c, "cyclesPerHour"), 1))));
+                        // marge si cette chaîne tournait seule : aide à choisir laquelle activer
+                        let m = chain_margin(c, prices, f(c, "cyclesPerHour"));
+                        let (txt, col) = margin_label(lang, &m);
+                        ui.label(RichText::new(txt).size(11.0).color(col)).on_hover_ui(|ui| {
+                            ui.set_max_width(340.0);
+                            ui.label(margin_tip(lang, &m));
                         });
                     });
                 }
@@ -526,7 +556,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
         }
     }
 
-    split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    layout::kpis(ui, 4, |i, ui| match i {
         0 => kpi(ui, tr(lang, "productions.kpi_sites"), &sites.len().to_string(), &trf(lang, "productions.kpi_sites_sub", &[("n", &active_sites)]), pal().muted, pal().text),
         1 => kpi(ui, tr(lang, "productions.kpi_chains"), &format!("{running} / {total_chains}"), &trf(lang, "productions.kpi_chains_sub", &[("n", &active_sites)]), pal().green, pal().text),
         2 => kpi(ui, tr(lang, "productions.kpi_cost"), &format!("{} €/h", fmt_int(lang, cost)), &format!("{} {}{} €/h{}", tr(lang, "productions.kpi_margin"), if margin_sum > 0.0 { "+" } else { "" }, fmt_int(lang, margin_sum), if margin_unknown > 0 { trf(lang, "productions.kpi_unpriced", &[("n", &margin_unknown)]) } else { String::new() }), if margin_sum >= 0.0 { pal().green } else { pal().red }, pal().text),

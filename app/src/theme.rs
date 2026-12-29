@@ -326,10 +326,24 @@ pub fn muted(text: impl Into<String>) -> RichText {
 
 /// Carte KPI : libellé, grande valeur, sous-texte.
 pub fn kpi(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, sub_color: Color32, value_color: Color32) {
+    if crate::layout::tight(ui) {
+        return kpi_fit(ui, label, value, sub, sub_color, value_color);
+    }
+    kpi_sized(ui, label, value, 26.0, sub, sub_color, value_color);
+}
+
+/// Comme `kpi`, avec une valeur réduite pour tenir sur une ligne : un grand nombre n'est jamais coupé en deux.
+pub fn kpi_fit(ui: &mut egui::Ui, label: &str, value: &str, sub: &str, sub_color: Color32, value_color: Color32) {
+    let room = ui.available_width() - 34.0; // marges et filet de la carte
+    let width = ui.painter().layout_no_wrap(value.to_string(), egui::FontId::proportional(26.0), value_color).size().x;
+    kpi_sized(ui, label, value, (26.0 * room / width.max(1.0)).floor().clamp(14.0, 26.0), sub, sub_color, value_color);
+}
+
+fn kpi_sized(ui: &mut egui::Ui, label: &str, value: &str, size: f32, sub: &str, sub_color: Color32, value_color: Color32) {
     card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(muted(label));
-        ui.label(RichText::new(value).size(26.0).strong().color(value_color));
+        ui.label(RichText::new(value).size(size).strong().color(value_color));
         ui.label(RichText::new(sub).size(12.0).color(sub_color));
     });
 }
@@ -439,7 +453,10 @@ pub fn paint_check_box(painter: &egui::Painter, rect: egui::Rect, on: bool, hove
 pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, label: impl Into<String>) -> egui::Response {
     const BOX: f32 = 18.0;
     let enabled = ui.is_enabled();
-    let galley = ui.painter().layout_no_wrap(label.into(), egui::FontId::proportional(13.0), if enabled { pal().text } else { pal().faint });
+    let (font, color) = (egui::FontId::proportional(13.0), if enabled { pal().text } else { pal().faint });
+    // en fenêtre étroite, un libellé plus large que toute la carte passe à la ligne
+    let wrap = if crate::layout::tight(ui) { (ui.max_rect().width() - BOX - 9.0).max(60.0) } else { f32::INFINITY };
+    let galley = ui.painter().layout(label.into(), font, color, wrap);
     let size = egui::vec2(BOX + 9.0 + galley.size().x, BOX.max(galley.size().y) + 6.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
     if resp.clicked() {
@@ -478,19 +495,37 @@ pub fn chip(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
 /// les longues listes de filtres restent des puces.
 pub fn segmented<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     Frame::new().fill(pal().bg).stroke(Stroke::new(1.0, alpha(pal().text, 14))).corner_radius(CornerRadius::same(RADIUS + 3)).inner_margin(Margin::same(3)).show(ui, |ui| {
-        ui.horizontal(|ui| {
+        // les segments déclarent leur largeur (voir `segment`) : s'ils ne tiennent pas sur une ligne, le rail en prend plusieurs
+        // `unique_id` et non `scope_id`, que les cartes voisines partagent : chaque rail prendrait la largeur du dernier dessiné
+        let id = ui.unique_id().with("rail");
+        let natural = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+        let wrap = crate::layout::tight(ui) && natural > ui.available_width();
+        ui.data_mut(|d| d.insert_temp(rail_id(), 0.0f32));
+        let row = |ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             add(ui)
-        })
-        .inner
+        };
+        let inner = if wrap { ui.horizontal_wrapped(row).inner } else { ui.horizontal(row).inner };
+        let measured = ui.data(|d| d.get_temp::<f32>(rail_id())).unwrap_or(0.0);
+        if (measured - natural).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(id, measured));
+            ui.ctx().request_repaint();
+        }
+        inner
     })
     .inner
+}
+
+/// Largeur cumulée des segments du rail en cours de dessin.
+fn rail_id() -> egui::Id {
+    egui::Id::NULL.with("segmented_rail")
 }
 
 /// Un choix dans un `segmented` : fond animé au survol, segment actif en remplissage plein.
 pub fn segment(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
     let font = egui::FontId::new(12.5, crate::fonts::medium());
     let size = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal().text).size();
+    ui.data_mut(|d| *d.get_temp_mut_or_default::<f32>(rail_id()) += size.x + 28.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(size.x + 26.0, CTRL_H - 6.0), egui::Sense::click());
     let rect = snap(ui, rect);
     let t = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.12);
@@ -602,6 +637,11 @@ pub fn primary_button(ui: &mut egui::Ui, label: impl Into<String>) -> egui::Resp
     paint_button(ui, &label.into(), false, BtnKind::Primary, CTRL_H)
 }
 
+/// `primary_button` réduit à une icône (barre latérale réduite) : ajouter le texte au survol.
+pub fn primary_icon_button(ui: &mut egui::Ui, glyph: &str) -> egui::Response {
+    paint_button(ui, glyph, true, BtnKind::Primary, CTRL_H)
+}
+
 /// Bouton carré à icône Lucide (précédent / suivant, zoom…). Grisé quand `enabled` est faux.
 pub fn icon_button(ui: &mut egui::Ui, glyph: &str, enabled: bool) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| paint_button(ui, glyph, true, BtnKind::Normal, CTRL_H)).inner
@@ -635,9 +675,18 @@ fn bare_child(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {
 
 /// Champ texte sur une ligne : fond creusé, anneau de focus jaune. `width` = `f32::INFINITY` pour remplir la ligne.
 pub fn text_input(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
+    line_input(ui, egui::TextEdit::singleline(text), hint, width)
+}
+
+/// Le même champ pour un mot de passe : des points à la place des lettres, `max` caractères au plus.
+pub fn password_input(ui: &mut egui::Ui, text: &mut String, hint: &str, max: usize) -> egui::Response {
+    line_input(ui, egui::TextEdit::singleline(text).password(true).char_limit(max), hint, f32::INFINITY)
+}
+
+fn line_input(ui: &mut egui::Ui, edit: egui::TextEdit<'_>, hint: &str, width: f32) -> egui::Response {
     let (rect, _) = field_frame(ui, width);
     let mut c = bare_child(ui, rect.shrink2(egui::vec2(10.0, 0.0)));
-    let edit = egui::TextEdit::singleline(text).frame(Frame::NONE).hint_text(RichText::new(hint).color(pal().faint)).desired_width(f32::INFINITY).align(egui::Align2::LEFT_CENTER).min_size(egui::vec2(0.0, CTRL_H));
+    let edit = edit.frame(Frame::NONE).hint_text(RichText::new(hint).color(pal().faint)).desired_width(f32::INFINITY).align(egui::Align2::LEFT_CENTER).min_size(egui::vec2(0.0, CTRL_H));
     let resp = c.add(edit);
     if resp.has_focus() {
         focus_ring(ui.painter(), rect, RADIUS);
@@ -738,8 +787,34 @@ fn lay_cells(ui: &mut egui::Ui, rect: egui::Rect, widths: &[f32], mut cell: impl
     }
 }
 
+/// Le texte abrégé après un mot entier, jamais au milieu d'un nombre : « 12 3… » se lirait comme un autre montant. Un mot plus long que
+/// la cellule reste coupé par `truncate`, s'il ne contient pas de chiffre.
+fn cut_at_word(ui: &egui::Ui, text: RichText) -> egui::WidgetText {
+    let full = text.text().to_string();
+    let whole = egui::WidgetText::from(text);
+    if !full.contains(|c: char| c.is_ascii_digit()) {
+        return whole;
+    }
+    // la mise en forme du texte entier, appliquée à son début
+    let job = whole.clone().into_layout_job(ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    let format = job.sections[0].format.clone();
+    let mut end = full.len();
+    while let Some(at) = full[..end].rfind(' ') {
+        end = at;
+        let short = egui::text::LayoutJob::single_section(format!("{}…", full[..end].trim_end_matches([' ', '·', ':', ',', '—'])), format.clone());
+        if ui.painter().layout_job(short.clone()).size().x <= ui.available_width() {
+            return short.into();
+        }
+    }
+    whole
+}
+
 /// Texte d'une cellule : tronqué avec « … » plutôt que renvoyé à la ligne.
 pub fn cell_text(ui: &mut egui::Ui, text: RichText) {
+    if crate::layout::tight(ui) && crate::layout::width_of(ui, &text) > ui.available_width() {
+        ui.add(egui::Label::new(cut_at_word(ui, text)).truncate());
+        return;
+    }
     ui.add(egui::Label::new(text).truncate());
 }
 

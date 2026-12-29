@@ -1,6 +1,7 @@
 //! Écran « Contrats » : ce qui rapporte vraiment (gain moins location du matériel), tri par colonne, filtre par type, détail.
 use crate::data::*;
 use crate::i18n::{percent, fmt_int, tr, trf};
+use crate::layout::{self, column};
 use crate::settings::Lang;
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -65,11 +66,33 @@ fn sort_key(c: &Value, col: Col) -> (String, f64) {
 }
 
 fn state_tag(ui: &mut egui::Ui, lang: Lang, st: State) {
+    let color = match st {
+        State::Available => pal().green,
+        State::InProgress => pal().accent,
+        State::Done => pal().muted,
+    };
+    tag(ui, state_name(lang, st), color);
+}
+
+fn state_name(lang: Lang, st: State) -> &'static str {
     match st {
-        State::Available => tag(ui, tr(lang, "contracts.state_available"), pal().green),
-        State::InProgress => tag(ui, tr(lang, "contracts.in_progress"), pal().accent),
-        State::Done => tag(ui, tr(lang, "contracts.state_done"), pal().muted),
+        State::Available => tr(lang, "contracts.state_available"),
+        State::InProgress => tr(lang, "contracts.in_progress"),
+        State::Done => tr(lang, "contracts.state_done"),
     }
+}
+
+fn eur(lang: Lang, v: f64) -> String {
+    format!("{} €", fmt_int(lang, v))
+}
+
+fn rent_text(lang: Lang, c: &Value) -> String {
+    let rent = f(c, "vehicleCosts");
+    if rent > 0.0 { format!("−{}", eur(lang, rent)) } else { "—".into() }
+}
+
+fn net_text(lang: Lang, c: &Value) -> String {
+    format!("{}{}", if net(c) >= 0.0 { "+" } else { "" }, eur(lang, net(c)))
 }
 
 fn hours(min: f64) -> String {
@@ -84,7 +107,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
     let best = open.iter().copied().max_by(|a, b2| net(a).partial_cmp(&net(b2)).unwrap_or(std::cmp::Ordering::Equal));
     let soon = open.iter().filter(|c| f(c, "minutesLeft") > 0.0 && f(c, "minutesLeft") < 720.0).count();
 
-    split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
+    layout::kpis(ui, 4, |i, ui| match i {
         0 => kpi(ui, tr(lang, "contracts.available"), &open.len().to_string(), &trf(lang, "contracts.total_value", &[("amount", &fmt_int(lang, open_total))]), pal().muted, pal().text),
         1 => kpi(ui, tr(lang, "contracts.in_progress"), &mine.len().to_string(), &format!("{} €", fmt_int(lang, mine.iter().map(|c| f(c, "reward")).sum())), pal().accent, pal().text),
         2 => kpi(
@@ -106,12 +129,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
             ui.label(RichText::new(tr(lang, "contracts.in_progress")).strong());
             ui.add_space(4.0);
             for c in &mine {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(trf(lang, "contracts.title_field", &[("title", &s(c, "title")), ("field", &(f(c, "field") as i64))])).size(13.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
-                        ui.label(muted(format!("{:.0}{pc} · {}", f(c, "completion"), hours(f(c, "minutesLeft")), pc = percent(lang))));
-                    });
+                layout::lead(ui, None, RichText::new(trf(lang, "contracts.title_field", &[("title", &s(c, "title")), ("field", &(f(c, "field") as i64))])).size(13.0).strong(), |ui| {
+                    ui.label(RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).color(pal().accent).strong());
+                    ui.label(muted(format!("{:.0}{pc} · {}", f(c, "completion"), hours(f(c, "minutesLeft")), pc = percent(lang))));
                 });
                 bar(ui, (f(c, "completion") / 100.0) as f32, pal().accent, ui.available_width());
                 ui.add_space(6.0);
@@ -125,7 +145,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
     types.sort();
     types.dedup();
 
-    split(ui, &[2.1, 1.0], 16.0, |i, ui| {
+    layout::master_detail(ui, |i, ui, stacked| {
         if i == 0 {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -150,60 +170,68 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                     let o = ka.0.cmp(&kb.0).then(ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal));
                     if st.asc { o } else { o.reverse() }
                 });
+                let heads: [(Option<Col>, &str); 7] = [
+                    (Some(Col::Type), tr(lang, "contracts.col_type")),
+                    (Some(Col::Field), tr(lang, "contracts.col_field")),
+                    (Some(Col::Reward), tr(lang, "contracts.reward")),
+                    (Some(Col::Rental), tr(lang, "contracts.col_rental")),
+                    (Some(Col::Net), tr(lang, "contracts.col_net")),
+                    (Some(Col::Left), tr(lang, "contracts.col_left")),
+                    (None, tr(lang, "contracts.col_state")),
+                ];
+                let cols = {
+                    let widest = |text: &dyn Fn(&Value) -> String| layout::widest(ui, all.iter().map(|c| text(c)));
+                    layout::columns(ui, &[
+                        column(ui, heads[0].1, 2.2, 0, 110.0),
+                        column(ui, heads[1].1, 0.9, 0, 0.0),
+                        column(ui, heads[2].1, 1.3, 3, widest(&|c| eur(lang, f(c, "reward")))),
+                        column(ui, heads[3].1, 1.3, 4, widest(&|c| rent_text(lang, c))),
+                        column(ui, heads[4].1, 1.3, 0, widest(&|c| net_text(lang, c))),
+                        column(ui, heads[5].1, 1.0, 1, widest(&|c| hours(f(c, "minutesLeft")))),
+                        column(ui, heads[6].1, 1.4, 2, layout::widest_tag(ui, all.iter().map(|c| state_name(lang, state(c))))),
+                    ])
+                };
+                let sorted = |col: Col| if st.sort == col { Some(st.asc) } else { None };
+                let mut clicked = layout::hidden_sorts(ui, lang, &cols, &heads.map(|(col, name)| (name, col.map(sorted))));
                 // nombre de lignes adapté à la hauteur de la fenêtre ; la pagination n'apparaît que si tout ne tient pas
-                let fit = rows_that_fit(ui, ROW_H + ui.spacing().item_spacing.y, 100.0);
+                let fit = layout::page_rows(ui, ROW_H + ui.spacing().item_spacing.y, 100.0, stacked);
                 let per_page = if rows.len() <= fit { rows.len().max(1) } else { fit };
                 let pages = rows.len().div_ceil(per_page).max(1);
                 st.page = st.page.min(pages - 1);
-
-                let widths = col_widths(ui.available_width(), &[2.2, 0.9, 1.3, 1.3, 1.3, 1.0, 1.4]);
-                let heads: [(Col, &str); 6] = [
-                    (Col::Type, tr(lang, "contracts.col_type")),
-                    (Col::Field, tr(lang, "contracts.col_field")),
-                    (Col::Reward, tr(lang, "contracts.reward")),
-                    (Col::Rental, tr(lang, "contracts.col_rental")),
-                    (Col::Net, tr(lang, "contracts.col_net")),
-                    (Col::Left, tr(lang, "contracts.col_left")),
-                ];
-                table_header(ui, &widths, |i, ui| {
-                    if i == 6 {
-                        ui.label(RichText::new(tr(lang, "contracts.col_state")).size(11.0).color(pal().faint).strong());
+                table_header(ui, &cols.widths, |k, ui| {
+                    let (col, name) = heads[cols.show[k]];
+                    let Some(col) = col else {
+                        ui.label(RichText::new(name).size(11.0).color(pal().faint).strong());
                         return;
-                    }
-                    let (col, name) = heads[i];
-                    let state = if st.sort == col { Some(st.asc) } else { None };
-                    if sort_header(ui, name, state) {
-                        if st.sort == col {
-                            st.asc = !st.asc;
-                        } else {
-                            st.sort = col;
-                            st.asc = matches!(col, Col::Type | Col::Field | Col::Rental | Col::Left);
-                        }
+                    };
+                    if sort_header(ui, name, sorted(col)) {
+                        clicked = Some(cols.show[k]);
                     }
                 });
+                if let Some(col) = clicked.and_then(|i| heads[i].0) {
+                    st.asc = if st.sort == col { !st.asc } else { matches!(col, Col::Type | Col::Field | Col::Rental | Col::Left) };
+                    st.sort = col;
+                }
                 for c in rows.iter().skip(st.page * per_page).take(per_page) {
                     let id = s(c, "id").to_string();
                     let sel = st.selected.as_deref() == Some(id.as_str());
-                    let resp = table_row(ui, &widths, ROW_H, sel, |i, ui| match i {
+                    let resp = table_row(ui, &cols.widths, ROW_H, sel, |k, ui| match cols.show[k] {
                         0 => cell_text(ui, RichText::new(s(c, "title")).size(12.5).strong()),
                         1 => cell_text(ui, RichText::new((f(c, "field") as i64).to_string()).size(12.0)),
-                        2 => cell_text(ui, RichText::new(format!("{} €", fmt_int(lang, f(c, "reward")))).size(12.0)),
-                        3 => {
-                            let rent = f(c, "vehicleCosts");
-                            cell_text(ui, RichText::new(if rent > 0.0 { format!("−{} €", fmt_int(lang, rent)) } else { "—".into() }).size(12.0).color(if rent > 0.0 { pal().red } else { pal().muted }));
-                        }
-                        4 => {
-                            let n = net(c);
-                            cell_text(ui, RichText::new(format!("{}{} €", if n >= 0.0 { "+" } else { "" }, fmt_int(lang, n))).size(12.0).strong().color(if n >= 0.0 { pal().green } else { pal().red }));
-                        }
+                        2 => cell_text(ui, RichText::new(eur(lang, f(c, "reward"))).size(12.0)),
+                        3 => cell_text(ui, RichText::new(rent_text(lang, c)).size(12.0).color(if f(c, "vehicleCosts") > 0.0 { pal().red } else { pal().muted })),
+                        4 => cell_text(ui, RichText::new(net_text(lang, c)).size(12.0).strong().color(if net(c) >= 0.0 { pal().green } else { pal().red })),
                         5 => cell_text(ui, RichText::new(hours(f(c, "minutesLeft"))).size(12.0).color(if f(c, "minutesLeft") < 720.0 { pal().orange } else { pal().text })),
                         _ => state_tag(ui, lang, state(c)),
                     });
                     if resp.clicked() {
                         st.selected = Some(id);
+                        layout::reveal_detail(ui.ctx());
                     }
                 }
-                pin_footer(ui, 36.0);
+                if !stacked {
+                    pin_footer(ui, 36.0);
+                }
                 ui.horizontal(|ui| {
                     ui.label(muted(if pages > 1 {
                         trf(lang, "contracts.page_range", &[("from", &(st.page * per_page + 1)), ("to", &((st.page + 1) * per_page).min(rows.len())), ("total", &rows.len())])
@@ -232,10 +260,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                     ui.label(muted(tr(lang, "contracts.empty")));
                     return;
                 };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(trf(lang, "contracts.title_field", &[("title", &s(c, "title")), ("field", &(f(c, "field") as i64))])).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| state_tag(ui, lang, state(c)));
-                });
+                layout::lead(ui, None, RichText::new(trf(lang, "contracts.title_field", &[("title", &s(c, "title")), ("field", &(f(c, "field") as i64))])).strong(), |ui| state_tag(ui, lang, state(c)));
                 ui.add_space(6.0);
                 let n = net(c);
                 ui.label(RichText::new(format!("{}{} €", if n >= 0.0 { "+" } else { "" }, fmt_int(lang, n))).size(28.0).strong().color(if n >= 0.0 { pal().green } else { pal().red }));
@@ -248,10 +273,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, st: &mut ContractsSt
                     (tr(lang, "contracts.time_left"), trf(lang, "contracts.game_time_left", &[("time", &hours(f(c, "minutesLeft")))]), pal().text),
                     (tr(lang, "contracts.progress"), format!("{:.0}{pc}", f(c, "completion"), pc = percent(lang)), pal().text),
                 ] {
-                    ui.horizontal(|ui| {
-                        ui.label(muted(k));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v).size(12.0).strong().color(col)));
-                    });
+                    layout::kv(ui, k, v, col);
                 }
                 ui.add_space(8.0);
                 ui.label(muted(tr(lang, "contracts.alert_note")));

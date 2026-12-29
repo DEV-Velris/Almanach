@@ -117,6 +117,17 @@ mod tests {
         cli(args.into_iter())
     }
 
+    /// `cmd.exe` cherche d'abord dans le dossier courant : l'installeur ne lance rien par son seul nom.
+    #[test]
+    fn the_installer_calls_windows_tools_by_full_path() {
+        let script = include_str!("../../installer/almanach.nsi");
+        let code: Vec<&str> = script.lines().filter(|l| !l.trim_start().starts_with(';')).collect();
+        for tool in ["tasklist", "find", "cmd"] {
+            let calls = code.iter().flat_map(|l| l.match_indices(tool).filter(|(i, _)| !l[i + tool.len()..].starts_with(|c: char| c.is_alphanumeric())).map(|(i, _)| &l[..i])).collect::<Vec<_>>();
+            assert!(!calls.is_empty() && calls.iter().all(|before| before.ends_with("$SYSDIR\\")), "{tool} : {calls:?}");
+        }
+    }
+
     #[test]
     fn installs_in_the_default_folder_and_in_map_folders_that_already_have_the_mod() {
         let (root, game, zip) = documents("default");

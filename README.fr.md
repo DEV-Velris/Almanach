@@ -2,9 +2,11 @@
 
 [English](README.md) · **Français**
 
+**[Télécharger](https://github.com/DEV-Velris/Almanach/releases/latest)** (dernière version, Windows)
+
 Un tableau de bord local pour ta ferme **Farming Simulator 25**. Un petit mod en lecture seule écrit les données de la ferme dans des fichiers JSON ; une application Windows native les lit et affiche toute la ferme sur un second écran, avec un historique que le jeu ne conserve pas.
 
-- **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas de navigateur intégré. Le seul accès réseau est la recherche de mise à jour (github.com, rien de ta partie n'est envoyé), et tu peux la désactiver. L'application est un seul exécutable d'environ 18 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
+- **Tout reste sur ton PC.** Pas de service en ligne, pas de compte Almanach, pas de navigateur intégré. L'application n'accède au réseau que pour chercher une mise à jour (github.com, rien de ta partie n'est envoyé ; désactivable) et, **seulement si tu le demandes**, pour lire la sauvegarde de ton propre serveur de jeu (voir *Sauvegarde d'un serveur* plus bas). Une option, **désactivée par défaut**, partage quelque chose : si tu actives l'affichage Discord, Almanach transmet quelques lignes sur ta partie au Discord de ton PC, et Discord les publie sur ton profil (voir *Discord* plus bas). L'application est un seul exécutable d'environ 23 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
 - **Lecture seule.** Le mod ne modifie jamais ta partie. Il observe.
 - Interface en **français, anglais et polonais**, avec une page Paramètres (unités, langue, seuils, notifications).
 - Développé et testé sur la carte **Le Mechet** en solo, avec Precision Farming, Advanced Damage System, Bank And Credit et un mod litres → tonnes, et essayé aussi sur **Catuaí** (la carte du DLC Beans & Alpacas) et **Kinlaig** (la carte du DLC Highlands Fishing). Toutes les cartes se chargent ; l'écran Carte affiche un fond pour la plupart d'entre elles (voir *Fonds de carte* plus bas).
@@ -93,6 +95,18 @@ Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourritur
 
 ![Alertes](docs/screenshots/12-alerts.png)
 
+### Discord
+En option, désactivé par défaut (Paramètres → Discord) : ton profil Discord montre la machine que tu conduis ou « À pied », la carte et les heures passées sur la partie, en alternance avec la date et la météo du jeu, et la durée de la session. Deux boutons mènent à Almanach et à son serveur d'aide ; le second peut être masqué ou remplacé par ton propre lien. Jamais d'argent, de prêt, de nom de joueur ni de fichier. Il faut l'application Discord de bureau ; tout disparaît quand le jeu est fermé. Sans le mod, quand Almanach lit une sauvegarde, l'affichage est réduit : la carte et les heures passées de la sauvegarde choisie, en alternance avec sa date dans le jeu, et le temps depuis que le jeu a été détecté, seulement quand FS25 tourne sur ce PC.
+
+### Sauvegarde d'un serveur (SFTP / FTP)
+Sans le mod, Almanach peut lire la sauvegarde de ton serveur de jeu (Paramètres → Source des données → Serveur) : ferme, véhicules, animaux et finances pour l'instant. Il regarde sa date toutes les minutes et ne la télécharge que si elle a changé. Il ne fait que lire, et seulement les quelques fichiers XML dont il a besoin ; un compte en lecture seule suffit.
+
+- **SFTP** (conseillé) : à la première connexion, tu vérifies l'empreinte de la clé du serveur avant que ton mot de passe soit envoyé. Si la clé change ensuite, la connexion est bloquée.
+- **FTPS** : chiffrement explicite, avec un certificat reconnu ; un certificat auto-signé est refusé.
+- **FTP** : possible, mais ton mot de passe circule en clair. Almanach n'y passe jamais de lui-même.
+
+Le mot de passe est gardé par le gestionnaire d'identifiants de Windows, ou redemandé à chaque ouverture si tu préfères. L'hôte et le compte sont dans `settings.json`, jamais dans le texte du Diagnostic. Un mot de passe refusé n'est pas réessayé. L'identification par clé SSH et le FTPS implicite (port 990) ne sont pas gérés.
+
 ### Et aussi
 - **Recherche avec `Ctrl+K`** depuis n'importe où : un numéro de champ, un nom de véhicule, un bâtiment, un contrat, un écran.
 - **Apparence** dans Paramètres : quatre préréglages de couleurs (forêt, nuit, charbon, clair), un sélecteur pour chaque couleur avec son code hexadécimal, et un avertissement quand une combinaison est peu lisible.
@@ -122,7 +136,7 @@ Les fichiers sont sur la page [Releases](https://github.com/DEV-Velris/Almanach/
 
 - Réglages de l'app et historique : `%APPDATA%\Almanach\` (`settings.json`, `saves\<carte>_<n>.sqlite` : un historique par sauvegarde, séparés).
 - Sortie du mod : `Documents\My Games\FarmingSimulator2025\modSettings\FS25_Almanach\`.
-- La seule chose que l'app écrit hors de son dossier : l'enregistrement d'une identité de notification Windows « Almanach » (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, utilisateur courant, sans droits administrateur) quand les notifications sont utilisées, envoyées via PowerShell ; et, pendant une mise à jour, l'installeur téléchargé dans `%TEMP%\Almanach-update`.
+- La seule chose que l'app écrit hors de son dossier : l'enregistrement d'une identité de notification Windows « Almanach » (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, utilisateur courant, sans droits administrateur) quand les notifications sont utilisées, envoyées via PowerShell ; le mot de passe de ton serveur de jeu dans le gestionnaire d'identifiants de Windows, si tu le fais retenir ; et, pendant une mise à jour, l'installeur téléchargé dans `%TEMP%\Almanach-update`.
 
 ## Performances
 

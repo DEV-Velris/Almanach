@@ -3,6 +3,9 @@ app/target/
 dist/
 *.zip
 
+# cle de signature (tools/signing/creer-cle.cmd la cree a cote de lui)
+*.key
+
 # fichiers systeme et editeurs
 Thumbs.db
 desktop.ini

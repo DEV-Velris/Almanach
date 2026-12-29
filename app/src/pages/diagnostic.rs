@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Version du mod que cette version de l'application attend (à relever à chaque nouvelle version du mod utile à l'application).
-pub const EXPECTED_MOD: &str = "1.3.8.0";
+pub const EXPECTED_MOD: &str = "1.4.0.0";
 
 /// Fonctions de l'application qui demandent une version minimale du mod : (version, clé du texte).
 const FEATURES: &[(&str, &str)] = &[
@@ -145,7 +145,7 @@ fn s_of(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
-fn ago(lang: Lang, secs: u64) -> String {
+pub fn ago(lang: Lang, secs: u64) -> String {
     let (key, n) = match secs {
         0..=59 => ("diagnostic.ago_seconds", secs),
         60..=3599 => ("diagnostic.ago_minutes", secs / 60),
@@ -155,11 +155,37 @@ fn ago(lang: Lang, secs: u64) -> String {
     trf(lang, key, &[("n", &n)])
 }
 
+/// Remplace « C:/Users/<nom> » par « ~ » : une erreur Lua peut citer un chemin complet. Sans séparateur après le nom, le reste du
+/// mot part avec lui : mieux vaut en cacher trop.
+fn hide_home(text: &str) -> String {
+    let lower = text.to_ascii_lowercase(); // mêmes positions que `text`
+    let separator = ['/', '\\'];
+    let (mut out, mut at) = (String::new(), 0);
+    while let Some(found) = lower[at..].find("users").map(|i| at + i) {
+        let after = &text[found + "users".len()..];
+        let name = after.trim_start_matches(separator);
+        if name.len() == after.len() {
+            out.push_str(&text[at..found + "users".len()]);
+            at = found + "users".len();
+            continue;
+        }
+        let before = &text[at..found];
+        // la lettre du disque part aussi
+        let disk = before.trim_end_matches(separator).strip_suffix(':').and_then(|d| d.strip_suffix(|c: char| c.is_ascii_alphabetic()));
+        out.push_str(disk.unwrap_or(before));
+        out.push('~');
+        let end = name.find(separator).or_else(|| name.find([' ', '"', '\'', '\n'])).unwrap_or(name.len());
+        at = text.len() - name.len() + end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 /// Le diagnostic en texte brut, à coller dans une conversation.
 pub fn text(r: &Report, lang: Lang, app_version: &str) -> String {
     let mut o = String::new();
     let mut line = |l: &str| {
-        o.push_str(l);
+        o.push_str(&hide_home(l));
         o.push('\n');
     };
     line(&trf(lang, "diagnostic.report_header", &[("app", &app_version), ("mod", &EXPECTED_MOD)]));
@@ -205,10 +231,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, app_version: &str) {
         });
         ui.add_space(6.0);
         let row = |ui: &mut egui::Ui, k: &str, v: &str, color: egui::Color32| {
-            ui.horizontal(|ui| {
-                ui.label(muted(k));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(v).size(12.0).color(color)));
-            });
+            crate::layout::pair(ui, muted(k), RichText::new(v).size(12.0).color(color));
         };
         let age = r.age_secs.map(|a| ago(lang, a)).unwrap_or_else(|| "—".into());
         if r.connected {
@@ -308,9 +331,26 @@ mod tests {
     }
 
     #[test]
+    fn copied_errors_do_not_name_the_player() {
+        for (error, shown) in [
+            ("C:/Users/Jean Dupont/Documents/My Games/x.lua:12: attempt", "~/Documents/My Games/x.lua:12: attempt"),
+            ("open 'c:\\users\\jean\\mods\\a.zip' and D:/Users/Jean/b", "open '~\\mods\\a.zip' and ~/b"),
+            ("...Users/Jean/a.lua", "...~/a.lua"),
+            ("no file C:/Users/Jean", "no file ~"),
+            ("table 'users' is nil, é", "table 'users' is nil, é"),
+        ] {
+            assert_eq!(hide_home(error), shown);
+        }
+        let mut snap = Snapshot::default();
+        put(&mut snap, "status", serde_json::json!({"mod": EXPECTED_MOD, "errors": {"fields": "C:/Users/Jean/a.lua:1: boom"}, "timingMs": {}}));
+        let t = text(&report(&snap, Lang::Fr), Lang::Fr, "x");
+        assert!(t.contains("~/a.lua:1: boom") && !t.contains("Jean"), "{t}");
+    }
+
+    #[test]
     fn up_to_date_mod_has_nothing_missing() {
         let mut snap = Snapshot::default();
-        put(&mut snap, "status", serde_json::json!({"mod": "1.3.8.0", "errors": {}, "timingMs": {}}));
+        put(&mut snap, "status", serde_json::json!({"mod": "1.4.0.0", "errors": {}, "timingMs": {}}));
         let r = report(&snap, Lang::En);
         assert!(r.missing.is_empty() && r.errors.is_empty());
         assert!(text(&r, Lang::En, "x").contains("Mod errors: none"));

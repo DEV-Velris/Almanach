@@ -1,8 +1,12 @@
 //! Carte « Apparence » de l'écran Paramètres : thème de départ et couleurs que le joueur règle lui-même.
 use crate::i18n::{fmt_dec, tr, trf};
+use crate::layout;
 use crate::settings::{Lang, ThemeSettings};
 use crate::theme::*;
 use eframe::egui::{self, color_picker::Alpha, Color32, CornerRadius, PopupCloseBehavior, RichText, Stroke};
+
+/// Largeur sous laquelle les trois colonnes de couleurs s'empilent : leurs libellés ne tiennent plus.
+const COLORS_MIN: f32 = 680.0;
 
 /// Nom d'un préréglage.
 fn preset_name(lang: Lang, id: &str) -> &'static str {
@@ -106,7 +110,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, th: &mut ThemeSettings) -> bool {
         ui.add_space(8.0);
 
         // thème de départ : un clic repart du préréglage et efface les couleurs choisies
-        ui.horizontal(|ui| {
+        layout::flow(ui, |ui| {
             ui.set_min_height(CTRL_H + 2.0);
             segmented(ui, |ui| {
                 for id in PRESETS {
@@ -130,7 +134,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, th: &mut ThemeSettings) -> bool {
         // les neuf couleurs réglables, en trois colonnes
         let current = th.palette();
         let mut edit: Option<(&'static str, Color32)> = None;
-        split(ui, &[1.0, 1.0, 1.0], 16.0, |col, ui| {
+        layout::panes(ui, &[1.0, 1.0, 1.0], COLORS_MIN, |col, ui, _| {
             for key in BASE_KEYS.iter().skip(col * 3).take(3) {
                 if let Some(c) = color_row(ui, lang, key, current.get(key).unwrap_or(Color32::BLACK)) {
                     edit = Some((key, c));
@@ -143,7 +147,7 @@ pub fn show(ui: &mut egui::Ui, lang: Lang, th: &mut ThemeSettings) -> bool {
         collapsing(ui, "theme_advanced", RichText::new(tr(lang, "appearance.advanced")).size(12.0).color(pal().muted), |ui| {
             ui.label(muted(tr(lang, "appearance.advanced_hint")));
             ui.add_space(4.0);
-            split(ui, &[1.0, 1.0, 1.0], 16.0, |col, ui| {
+            layout::panes(ui, &[1.0, 1.0, 1.0], COLORS_MIN, |col, ui, _| {
                 for key in DERIVED_KEYS.iter().skip(col * 2).take(2) {
                     if let Some(c) = color_row(ui, lang, key, current.get(key).unwrap_or(Color32::BLACK)) {
                         edit = Some((key, c));
