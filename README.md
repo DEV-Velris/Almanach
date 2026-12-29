@@ -6,7 +6,7 @@
 
 A local dashboard for your **Farming Simulator 25** farm. A small read-only mod writes your farm's data to JSON files; a native Windows app reads them and shows the whole farm on a second screen, with a history that the game itself does not keep.
 
-- **Everything stays on your PC.** No server, no account, no web view. The only network access of the app is the update check (github.com, nothing from your game is sent), and you can turn it off. One option, **off by default**, shares something: if you turn on the Discord display, Almanach hands a few lines about your game to the Discord app on your PC, and Discord publishes them on your profile (see *Discord* below). The app is a single ~18 MB executable (egui, Rust) and uses about 90 MB of RAM.
+- **Everything stays on your PC.** No online service, no Almanach account, no web view. The app only uses the network to check for updates (github.com, nothing from your game is sent; can be turned off) and, **only if you ask for it**, to read the savegame on your own game server (see *Savegame on a server* below). One option, **off by default**, shares something: if you turn on the Discord display, Almanach hands a few lines about your game to the Discord app on your PC, and Discord publishes them on your profile (see *Discord* below). The app is a single ~23 MB executable (egui, Rust) and uses about 90 MB of RAM.
 - **Read-only.** The mod never changes your game. It observes.
 - **English, French and Polish** interface, with a settings page (units, language, thresholds, notifications).
 - Developed and tested on the **Le Mechet** map in single player, with Precision Farming, Advanced Damage System, Bank And Credit and a litres-to-tonnes mod, and also tried on **Catuaí** (the Beans & Alpacas DLC map) and **Kinlaig** (the Highlands Fishing DLC map). Every map loads; the map screen shows a background for most of them (see *Map backgrounds* below).
@@ -98,6 +98,15 @@ A journal of the alerts that are still true (harvest ready, weeds, low pH, low f
 ### Discord
 Optional and off by default (Settings → Discord): your Discord profile shows the machine you are driving or "On foot", the map and the hours played on the savegame, in turn with the in-game date and weather, and the length of the session. Two buttons lead to Almanach and to its help server; the second one can be hidden or replaced with your own link. Money, loans, player names and files are never included. It needs the Discord desktop app, and disappears when the game is closed. Without the mod, when Almanach reads a savegame, the display is reduced: the map and the hours played of the chosen savegame, in turn with its in-game date, and the time since the game was detected, only while FS25 runs on this PC.
 
+### Savegame on a server (SFTP / FTP)
+Without the mod, Almanach can read the savegame on your game server (Settings → Data source → Server): farm, vehicles, animals and finances for now. It looks at its date every minute and only downloads it when it has changed. It only ever reads, and only the few XML files it needs; a read-only account is enough.
+
+- **SFTP** (recommended): on the first connection, you check the fingerprint of the server's key before your password is sent. If the key changes later, the connection is blocked.
+- **FTPS**: explicit encryption, with a trusted certificate; a self-signed certificate is refused.
+- **FTP**: possible, but your password travels in clear text. Almanach never switches to it by itself.
+
+The password is kept by the Windows Credential Manager, or asked for each time the app opens if you prefer. The host and account are in `settings.json`, never in the Diagnostic text. A refused password is not tried again. SSH key login and implicit FTPS (port 990) are not supported.
+
 ### And also
 - **Search with `Ctrl+K`** from anywhere: a field number, a vehicle name, a building, a contract, a screen.
 - **Appearance** in Settings: four colour presets (forest, night, charcoal, light), a picker for each colour with its hex code, and a warning when a combination is hard to read.
@@ -127,7 +136,7 @@ The files are on the [Releases page](https://github.com/DEV-Velris/Almanach/rele
 
 - App settings and history: `%APPDATA%\Almanach\` (`settings.json`, `saves\<map>_<n>.sqlite`: one history per savegame, kept apart).
 - Mod output: `Documents\My Games\FarmingSimulator2025\modSettings\FS25_Almanach\`.
-- The only things the app writes outside its own folder: a Windows notification registration for "Almanach" (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, current user, no administrator rights) when notifications are used, sent through PowerShell; and, during an update, the downloaded setup in `%TEMP%\Almanach-update`.
+- The only things the app writes outside its own folder: a Windows notification registration for "Almanach" (`HKCU\Software\Classes\AppUserModelId\Almanach.Desktop`, current user, no administrator rights) when notifications are used, sent through PowerShell; the password of your game server in the Windows Credential Manager, if you let it be remembered; and, during an update, the downloaded setup in `%TEMP%\Almanach-update`.
 
 ## Performance
 

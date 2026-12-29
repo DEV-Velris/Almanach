@@ -47,6 +47,14 @@ fn base(mods: &str) -> Vec<(&'static str, String)> {
     vec![(CAREER, career("Essai", mods)), (FARMS, format!("<farms>{}</farms>", farm(1, "Les Essarts", 5000.25, 700.0))), (ENVIRONMENT, environment(600.0)), (FARMLAND, LANDS.into()), (FIELDS, FIELD_LIST.into())]
 }
 
+/// Les fichiers d'une sauvegarde inventée, pour un faux serveur.
+pub fn on_a_server(name: &str, money: f64) -> Vec<(&'static str, Vec<u8>)> {
+    let mut list = base("");
+    list[0].1 = career(name, "");
+    list[1].1 = format!("<farms>{}</farms>", farm(1, "Les Essarts", money, 0.0));
+    list.into_iter().map(|(n, t)| (n, t.into_bytes())).collect()
+}
+
 fn section<'a>(built: &'a Built, name: &str) -> Option<&'a Value> {
     built.sections.iter().find(|(n, _)| *n == name).map(|(_, v)| v)
 }
@@ -363,7 +371,7 @@ struct Bench {
 impl Bench {
     fn new(path: &Path) -> Self {
         let cfg = Settings { save_path: path.display().to_string(), ..Default::default() };
-        Bench { follower: Follower::new(Duration::ZERO), cfg, snap: Arc::new(RwLock::new(Snapshot::default())), hist: SharedView::default() }
+        Bench { follower: Follower::new(Duration::ZERO, Default::default()), cfg, snap: Arc::new(RwLock::new(Snapshot::default())), hist: SharedView::default() }
     }
     fn step(&mut self) -> bool {
         self.follower.step(&self.cfg, &self.snap, &self.hist)
@@ -489,7 +497,7 @@ fn switching_the_source_changes_everything() {
     std::fs::write(export.join("farm.json"), from_mod.to_string()).unwrap();
     let cfg = Settings { notify: false, save_path: dir.join("s").display().to_string(), ..Default::default() };
     let (settings, snap, hist) = (Arc::new(RwLock::new(cfg)), Shared::default(), SharedView::default());
-    crate::data::spawn_loader(Arc::new(RwLock::new(export)), snap.clone(), hist.clone(), settings.clone(), eframe::egui::Context::default());
+    crate::data::spawn_loader(Arc::new(RwLock::new(export)), snap.clone(), hist.clone(), settings.clone(), Default::default(), eframe::egui::Context::default());
     let wait = |what: &str, done: &dyn Fn() -> bool| {
         let start = Instant::now();
         while !done() {

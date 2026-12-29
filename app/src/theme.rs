@@ -496,7 +496,8 @@ pub fn chip(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
 pub fn segmented<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     Frame::new().fill(pal().bg).stroke(Stroke::new(1.0, alpha(pal().text, 14))).corner_radius(CornerRadius::same(RADIUS + 3)).inner_margin(Margin::same(3)).show(ui, |ui| {
         // les segments déclarent leur largeur (voir `segment`) : s'ils ne tiennent pas sur une ligne, le rail en prend plusieurs
-        let id = ui.scope_id().with("rail");
+        // `unique_id` et non `scope_id`, que les cartes voisines partagent : chaque rail prendrait la largeur du dernier dessiné
+        let id = ui.unique_id().with("rail");
         let natural = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
         let wrap = crate::layout::tight(ui) && natural > ui.available_width();
         ui.data_mut(|d| d.insert_temp(rail_id(), 0.0f32));
@@ -674,9 +675,18 @@ fn bare_child(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {
 
 /// Champ texte sur une ligne : fond creusé, anneau de focus jaune. `width` = `f32::INFINITY` pour remplir la ligne.
 pub fn text_input(ui: &mut egui::Ui, text: &mut String, hint: &str, width: f32) -> egui::Response {
+    line_input(ui, egui::TextEdit::singleline(text), hint, width)
+}
+
+/// Le même champ pour un mot de passe : des points à la place des lettres, `max` caractères au plus.
+pub fn password_input(ui: &mut egui::Ui, text: &mut String, hint: &str, max: usize) -> egui::Response {
+    line_input(ui, egui::TextEdit::singleline(text).password(true).char_limit(max), hint, f32::INFINITY)
+}
+
+fn line_input(ui: &mut egui::Ui, edit: egui::TextEdit<'_>, hint: &str, width: f32) -> egui::Response {
     let (rect, _) = field_frame(ui, width);
     let mut c = bare_child(ui, rect.shrink2(egui::vec2(10.0, 0.0)));
-    let edit = egui::TextEdit::singleline(text).frame(Frame::NONE).hint_text(RichText::new(hint).color(pal().faint)).desired_width(f32::INFINITY).align(egui::Align2::LEFT_CENTER).min_size(egui::vec2(0.0, CTRL_H));
+    let edit = edit.frame(Frame::NONE).hint_text(RichText::new(hint).color(pal().faint)).desired_width(f32::INFINITY).align(egui::Align2::LEFT_CENTER).min_size(egui::vec2(0.0, CTRL_H));
     let resp = c.add(edit);
     if resp.has_focus() {
         focus_ring(ui.painter(), rect, RADIUS);

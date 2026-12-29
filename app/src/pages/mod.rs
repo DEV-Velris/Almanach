@@ -12,6 +12,7 @@ pub mod map;
 pub mod map_layers;
 pub mod market;
 pub mod productions;
+pub mod server;
 pub mod source;
 pub mod storage;
 pub mod todo;

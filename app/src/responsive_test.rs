@@ -102,7 +102,7 @@ impl States {
                 let state = crate::update::State::Available([1, 3, 9]);
                 let _ = updates::show(ui, lang, "1.3.8", state, &mut true);
                 ui.add_space(16.0);
-                source::settings_card(ui, lang, &mut self.settings, &mut "C:/jeu/savegame1".into(), &mut String::new(), snap.save.as_deref());
+                source::settings_card(ui, lang, &mut self.settings, &mut "C:/jeu/savegame1".into(), &mut String::new(), &mut Default::default(), snap.save.as_deref());
                 ui.add_space(16.0);
                 let dir = "C:/Users/x/Documents/My Games/FarmingSimulator2025/modSettings/FS25_Almanach";
                 crate::general_card(ui, lang, &mut self.settings, &mut dir.to_string(), dir.into());
@@ -374,6 +374,37 @@ fn check(lang: Lang) {
                 let _ = crate::search::show(ui.ctx(), &mut search, snap, lang, &[]);
             });
             note(format!("{set} recherche {w}"), &seen);
+        }
+        // la source « serveur », avec ses états les plus longs, dans les Paramètres et à la place d'un écran
+        if *set == "sauvegarde" {
+            use crate::remote::{link::Step, tests::view, tests::PRINT, Trouble};
+            use crate::settings::{Protocol, Server};
+            let states = [
+                (Protocol::Sftp, view(Step::AskKey, Some(Trouble::NewKey(PRINT.into())), false)),
+                (Protocol::Ftps, view(Step::Stopped, Some(Trouble::ChangedKey(PRINT.into())), true)),
+                (Protocol::Ftp, crate::remote::link::ServerView { not_kept: true, ..view(Step::Retrying, Some(Trouble::Lost), true) }),
+                (Protocol::Sftp, view(Step::NeedPassword, Some(Trouble::Refused), false)),
+            ];
+            for (i, (protocol, server)) in states.into_iter().enumerate() {
+                let save = crate::save::SaveView { server: Some(server), ..Default::default() };
+                let snap = Snapshot { save: Some(Arc::new(save.clone())), ..Default::default() };
+                let chosen = Server { protocol, host: "jeu.exemple".into(), user: "joueur".into(), slot: 3, ..Default::default() };
+                for w in WIDTHS {
+                    let mut settings = Settings { lang, source: Source::Server, server: chosen.clone(), ..Default::default() };
+                    let mut edit = server::Edit::of(&chosen);
+                    edit.mistake = Some("server.bad_folder");
+                    let seen = look((w, 2600.0), |ui| {
+                        crate::shell(ui, lang, &mut Page::Settings.clone(), &snap, 0, None, |_| {}, |ui, _| {
+                            source::settings_card(ui, lang, &mut settings, &mut String::new(), &mut String::new(), &mut edit, Some(&save));
+                            ui.add_space(16.0);
+                            source::diagnostic(ui, &snap, lang, &save, "1.0.0");
+                        });
+                    });
+                    note(format!("serveur {i} {w}"), &seen);
+                    let seen = look((w, (w * 0.64).max(300.0)), |ui| crate::shell(ui, lang, &mut Page::Farm.clone(), &snap, 0, None, |_| {}, |ui, _| drop(source::waiting(ui, lang, &save))));
+                    note(format!("serveur {i} ferme {w}"), &seen);
+                }
+            }
         }
         // les seuils d'alerte d'une usine sont repliés : ouverts ici
         for w in [366.0, 400.0, 480.0] {

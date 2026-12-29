@@ -606,7 +606,7 @@ mod tests {
                 let mut edit = settings.save_path.clone();
                 let mut game_edit = String::new();
                 window_frame((900.0, 1060.0), lang, crate::Page::Settings, snap, |ui| {
-                    assert!(!source::settings_card(ui, lang, &mut settings, &mut edit, &mut game_edit, Some(&save)));
+                    assert!(!source::settings_card(ui, lang, &mut settings, &mut edit, &mut game_edit, &mut Default::default(), Some(&save)));
                     ui.add_space(16.0);
                     source::diagnostic(ui, snap, lang, &save, "1.0.0");
                 })
@@ -629,9 +629,64 @@ mod tests {
         }
         let mut settings = Settings::default();
         window_frame((900.0, 600.0), Lang::Fr, crate::Page::Settings,&Snapshot::default(), |ui| {
-            source::settings_card(ui, Lang::Fr, &mut settings, &mut String::new(), &mut String::new(), None);
+            source::settings_card(ui, Lang::Fr, &mut settings, &mut String::new(), &mut String::new(), &mut Default::default(), None);
         })
         .save(&dir.join("save_settings_mod.png"));
+    }
+
+    /// La source « serveur » dans ses états principaux : la carte des Paramètres, et ce qui remplace un écran.
+    #[test]
+    fn render_server_states() {
+        use crate::pages::{server::Edit, source};
+        use crate::remote::link::{ServerView, Step};
+        use crate::remote::{tests::view, tests::PRINT, Trouble};
+        use crate::save::{SaveView, Status};
+        use crate::settings::{Protocol, Server, Source};
+        let dir = out_dir();
+        let ready = crate::save::tests::invented_snapshot(Some(true));
+        let states: [(&str, Protocol, ServerView); 9] = [
+            ("vide", Protocol::Sftp, ServerView::default()),
+            ("mot_de_passe", Protocol::Ftp, view(Step::NeedPassword, None, false)),
+            ("connexion", Protocol::Ftps, view(Step::Connecting, None, false)),
+            ("cle", Protocol::Sftp, view(Step::AskKey, Some(Trouble::NewKey(PRINT.into())), false)),
+            ("cle_changee", Protocol::Sftp, view(Step::Stopped, Some(Trouble::ChangedKey(PRINT.into())), true)),
+            ("refuse", Protocol::Sftp, view(Step::NeedPassword, Some(Trouble::Refused), false)),
+            ("choix", Protocol::Sftp, view(Step::ChooseSave, None, true)),
+            ("suivie", Protocol::Sftp, view(Step::Following, None, true)),
+            ("coupee", Protocol::Sftp, view(Step::Retrying, Some(Trouble::Lost), true)),
+        ];
+        for (name, protocol, server) in states {
+            // une ferme est affichée quand une sauvegarde a déjà été lue
+            let shown = matches!(name, "suivie" | "coupee" | "cle_changee");
+            let mut save = if shown { SaveView::clone(ready.save.as_ref().unwrap()) } else { SaveView::default() };
+            save.server = Some(server);
+            let snap = Snapshot { sections: if shown { ready.sections.clone() } else { Default::default() }, epoch: 1, save: Some(Arc::new(save.clone())) };
+            assert_eq!(save.status() == Status::Ready, shown);
+            for lang in Lang::ALL {
+                let chosen = if name == "vide" { Server::default() } else { Server { protocol, host: "jeu.exemple".into(), user: "joueur".into(), slot: if shown { 3 } else { 0 }, ..Default::default() } };
+                let mut settings = Settings { source: Source::Server, server: chosen.clone(), lang, ..Default::default() };
+                let mut edit = Edit::of(&chosen);
+                window_frame((900.0, 1300.0), lang, crate::Page::Settings, &snap, |ui| {
+                    assert!(!source::settings_card(ui, lang, &mut settings, &mut String::new(), &mut String::new(), &mut edit, Some(&save)));
+                    ui.add_space(16.0);
+                    source::diagnostic(ui, &snap, lang, &save, "1.0.0");
+                })
+                .save(&dir.join(format!("server_{name}_{lang:?}.png")));
+                assert!(edit.orders.is_empty());
+                if !shown {
+                    window_frame((900.0, 600.0), lang, crate::Page::Farm, &snap, |ui| drop(source::waiting(ui, lang, &save))).save(&dir.join(format!("server_{name}_ferme_{lang:?}.png")));
+                }
+                // la carte d'état tient dans la barre latérale, sur une ligne de titre
+                let mut width = 0.0f32;
+                render((220.0, 130.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+                    egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin::same(12))).show(ui, |ui| {
+                        crate::status_card(ui, lang, &snap);
+                        width = ui.min_rect().width();
+                    });
+                });
+                assert!(width <= 196.5, "{name} {lang:?} : {width}");
+            }
+        }
     }
 
     /// Carte « Mises à jour » dans ses états visibles.

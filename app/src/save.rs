@@ -4,11 +4,13 @@
 //! Une valeur absente de la sauvegarde est ABSENTE de la section, jamais mise à 0.
 //!
 //! Un zip vient d'un serveur, donc non fiable : lu en mémoire, chaque entrée est bornée, et rien n'est écrit sur le disque.
+//! Une sauvegarde lue directement sur un serveur (`remote.rs`) arrive ici par `Content::received`, avec les mêmes bornes.
 use crate::catalog::Catalog;
 use crate::data::{Section, Shared};
 use crate::history::{self, History, HistoryView, SharedView};
 use crate::i18n::{tr, trf};
-use crate::settings::{Lang, Settings};
+use crate::remote::link::{Link, Remote, ServerView};
+use crate::settings::{Lang, Settings, Source};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -17,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-const CAREER: &str = "careerSavegame.xml";
+pub const CAREER: &str = "careerSavegame.xml";
 const FARMS: &str = "farms.xml";
 const ENVIRONMENT: &str = "environment.xml";
 const FARMLAND: &str = "farmland.xml";
@@ -28,13 +30,13 @@ pub const PLACEABLES: &str = "placeables.xml";
 /// Réglages du mod Animal Food Calculator, qui peut changer la consommation des animaux.
 const FOOD_SCALING: &str = "afcConsumptionScaling.xml";
 /// Les fichiers lus. Les trois premiers sont indispensables.
-const WANTED: [&str; 9] = [CAREER, FARMS, ENVIRONMENT, FARMLAND, FIELDS, BANK, VEHICLES, PLACEABLES, FOOD_SCALING];
+pub const WANTED: [&str; 9] = [CAREER, FARMS, ENVIRONMENT, FARMLAND, FIELDS, BANK, VEHICLES, PLACEABLES, FOOD_SCALING];
 const REQUIRED: usize = 3;
 /// Un de ces fichiers illisible n'empêche pas de lire le reste.
 const SPARE: [&str; 3] = [VEHICLES, PLACEABLES, FOOD_SCALING];
 
 /// Taille maximale d'un fichier lu (les vrais font moins de 1 Mo).
-const MAX_FILE: u64 = 16 * 1024 * 1024;
+pub const MAX_FILE: u64 = 16 * 1024 * 1024;
 /// Longueur maximale d'une balise : ses attributs sont comparés deux à deux pour trouver les doublons.
 const MAX_TAG: usize = 16 * 1024;
 /// Balises imbriquées et déclarations `xmlns` : la bibliothèque recopie à chaque niveau celles du parent, ce qui épuiserait la mémoire.
@@ -186,10 +188,15 @@ pub struct SaveView {
     pub game: Option<PathBuf>,
     /// le jeu n'est pas dans le dossier saisi par le joueur
     pub wrong_game: bool,
+    /// l'état de la connexion, quand la sauvegarde est lue sur un serveur
+    pub server: Option<ServerView>,
 }
 
 impl SaveView {
     pub fn status(&self) -> Status {
+        if let (Some(server), None, None, None) = (&self.server, self.farm, &self.info, &self.problem) {
+            return server.status();
+        }
         match (self.chosen, self.farm, &self.info, &self.problem) {
             (false, ..) => Status::NoPath,
             (_, Some(_), ..) => Status::Ready,
@@ -279,7 +286,10 @@ pub fn read_bounded(source: impl Read, name: &'static str) -> Result<String, Pro
 }
 
 fn read_files(place: &Place) -> Result<Files, Problem> {
-    let files = if place.zip { read_zip(&place.path)? } else { read_dir(&place.path)? };
+    complete(if place.zip { read_zip(&place.path)? } else { read_dir(&place.path)? })
+}
+
+fn complete(files: Files) -> Result<Files, Problem> {
     match WANTED[..REQUIRED].iter().find(|w| !files.contains_key(**w)) {
         Some(missing) => Err(Problem::Missing(missing)),
         None => Ok(files),
@@ -425,7 +435,7 @@ fn child_text(node: Node, name: &str) -> String {
 }
 
 /// FNV-1a sur 64 bits : la même valeur d'une version de l'application à l'autre (elle nomme la base d'historique).
-fn fingerprint(parts: &[&str]) -> String {
+pub fn fingerprint(parts: &[&str]) -> String {
     let bytes = parts.iter().flat_map(|p| p.bytes().chain(std::iter::once(0x1f)));
     format!("{:016x}", bytes.fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)))
 }
@@ -759,10 +769,25 @@ fn husbandries(files: &Files, farm: i64, catalog: &mut Catalog, cut: &mut Cuts) 
 
 // --- suivi --------------------------------------------------------------------------------------------------------------
 
-struct Content {
+pub struct Content {
     files: Files,
     info: Info,
     modified: Option<SystemTime>,
+}
+
+impl Content {
+    /// Les fichiers reçus d'un serveur, dans l'ordre de `WANTED`. Refusés tant que les trois indispensables ne se lisent pas : le jeu
+    /// était peut-être en train d'écrire.
+    pub fn received(received: Vec<(&'static str, Vec<u8>)>, modified: Option<SystemTime>) -> Result<Self, Problem> {
+        let mut files = Files::new();
+        for (name, bytes) in received {
+            files.insert(name, read_wanted(&bytes[..], name)?);
+        }
+        let files = complete(files)?;
+        let info = info(&files)?;
+        Clock::read(parse(&files, ENVIRONMENT, "environment")?.root_element()).ok_or(Problem::Unreadable(ENVIRONMENT))?;
+        Ok(Content { files, info, modified })
+    }
 }
 
 struct Point {
@@ -783,8 +808,13 @@ pub struct Follower {
     failures: u32,
     current: Option<Content>,
     view: SaveView,
+    remote: Remote,
+    /// connexion au serveur, quand c'est la source
+    link: Option<Link>,
     /// base d'historique de la partie et de la ferme affichées
     key: String,
+    /// début du nom de cette base si elle vient d'un serveur : leur nombre est limité
+    served: Option<String>,
     db: Option<History>,
     db_tried: Option<Instant>,
     point: Option<Point>,
@@ -794,20 +824,25 @@ pub struct Follower {
 }
 
 impl Follower {
-    pub fn new(quiet: Duration) -> Self {
-        Self { catalog: Catalog::default(), quiet, path: None, seen: None, read: None, tried: None, failures: 0, current: None, view: SaveView::default(), key: String::new(), db: None, db_tried: None, point: None, scanned: None, known: HashMap::new() }
+    pub fn new(quiet: Duration, remote: Remote) -> Self {
+        Self { catalog: Catalog::default(), quiet, remote, link: None, path: None, seen: None, read: None, tried: None, failures: 0, current: None, view: SaveView::default(), key: String::new(), served: None, db: None, db_tried: None, point: None, scanned: None, known: HashMap::new() }
     }
 
     /// Un tour. Renvoie true si l'affichage doit changer.
     pub fn step(&mut self, cfg: &Settings, snap: &Shared, hist: &SharedView) -> bool {
-        // « Copier en tant que chemin » de Windows met des guillemets
-        let path = cfg.save_path.trim().trim_matches('"').to_string();
+        let served = cfg.source == Source::Server;
+        // « Copier en tant que chemin » de Windows met des guillemets. Un vrai chemin ne contient pas de caractère nul : celui d'un
+        // serveur ne peut pas être pris pour un dossier
+        let path = if served { format!("\0{}\n{}", cfg.server.identity(), cfg.server.slot) } else { cfg.save_path.trim().trim_matches('"').to_string() };
         let before = self.view.clone();
         let restarted = self.path.as_ref() != Some(&path);
         if restarted {
             let (scanned, known, catalog) = (self.scanned, std::mem::take(&mut self.known), std::mem::take(&mut self.catalog));
-            let view = SaveView { chosen: !path.is_empty(), found: before.found.clone(), ..Default::default() };
-            *self = Follower { path: Some(path.clone()), view, scanned, known, catalog, ..Follower::new(self.quiet) };
+            let chosen = if served { cfg.server.ready() && cfg.server.slot != 0 } else { !path.is_empty() };
+            let view = SaveView { chosen, found: before.found.clone(), ..Default::default() };
+            // une autre sauvegarde du même serveur garde la connexion
+            let link = self.link.take().filter(|l| served && l.serves(&cfg.server));
+            *self = Follower { path: Some(path.clone()), view, scanned, known, catalog, link, ..Follower::new(self.quiet, self.remote.clone()) };
             let mut g = snap.write().unwrap();
             g.sections.clear();
             g.epoch += 1;
@@ -818,7 +853,13 @@ impl Follower {
         let sheets_changed = self.catalog.refresh(cfg.lang, &cfg.game_dir, crate::settings::game_dirs);
         self.view.game = self.catalog.game().map(Path::to_path_buf);
         self.view.wrong_game = self.catalog.wrong_folder();
-        let next = if path.is_empty() { None } else { self.watch(Path::new(&path)) };
+        let next = if served {
+            self.receive(cfg)
+        } else if path.is_empty() {
+            None
+        } else {
+            self.watch(Path::new(&path))
+        };
         let shown = self.show(next, sheets_changed, cfg, snap, hist);
         let recorded = self.record(hist);
         let changed = restarted || shown || self.view != before;
@@ -826,6 +867,20 @@ impl Follower {
             snap.write().unwrap().save = Some(Arc::new(self.view.clone()));
         }
         changed || recorded
+    }
+
+    /// Ce que le serveur vient d'envoyer. N'attend jamais : la connexion a son propre fil.
+    fn receive(&mut self, cfg: &Settings) -> Option<Content> {
+        if !cfg.server.ready() {
+            self.link = None;
+            self.view.server = Some(ServerView::default());
+            return None;
+        }
+        let trusted = cfg.server_keys.get(&cfg.server.key_id());
+        let link = self.link.get_or_insert_with(|| Link::start(&cfg.server, trusted, &self.remote));
+        link.sync(&cfg.server, trusted, &self.remote);
+        self.view.server = Some(link.view());
+        link.take()
     }
 
     /// Une version stable et complète de la sauvegarde, si elle vient d'apparaître.
@@ -892,7 +947,8 @@ impl Follower {
             b.sections.extend(herds.map(|v| ("husbandries", v)));
             self.view.cut = cut;
         }
-        let key = farm.map(|id| format!("sauvegarde-{}-f{id}", content.info.id)).unwrap_or_default();
+        let served = (cfg.source == Source::Server).then(|| cfg.server.history_base());
+        let key = farm.map(|id| format!("{}-{}-f{id}", served.as_deref().unwrap_or("sauvegarde"), content.info.id)).unwrap_or_default();
         let modified = content.modified;
         let mut g = snap.write().unwrap();
         g.sections.clear();
@@ -909,7 +965,7 @@ impl Follower {
             g.epoch += 1;
             self.db = None;
             self.db_tried = None;
-            self.key = key;
+            (self.key, self.served) = (key, served);
             history::edit(hist, |h| *h = HistoryView::default());
         }
         self.view.info = Some(content.info.clone());
@@ -933,6 +989,11 @@ impl Follower {
         let Some(p) = &self.point else { return false };
         if self.db_tried.is_some_and(|t| t.elapsed() < RETRY) {
             return false;
+        }
+        if self.db.is_none() && self.served.as_ref().is_some_and(|base| !history::has_room(base, &self.key)) {
+            self.db_tried = Some(Instant::now());
+            history::edit(hist, |h| h.problem = Some(history::Problem::TooMany));
+            return true;
         }
         let written = (|| {
             if self.db.is_none() {
@@ -988,11 +1049,16 @@ fn scan_dirs(dirs: &[PathBuf], known: &mut HashMap<PathBuf, (Option<SystemTime>,
 }
 
 fn describe(index: u32, path: &Path) -> Option<Found> {
-    let text = read_bounded(std::fs::File::open(path.join(CAREER)).ok()?, CAREER).ok()?;
-    let files = Files::from([(CAREER, text)]);
+    let (name, map, date) = career_summary(std::fs::File::open(path.join(CAREER)).ok()?)?;
+    Some(Found { index, path: path.to_path_buf(), name, map, date })
+}
+
+/// (nom, carte, date) d'après `careerSavegame.xml`.
+pub fn career_summary(source: impl Read) -> Option<(String, String, String)> {
+    let files = Files::from([(CAREER, read_bounded(source, CAREER).ok()?)]);
     let career = parse(&files, CAREER, "careerSavegame").ok()?;
     let settings = career_settings(&career).ok()?;
-    Some(Found { index, path: path.to_path_buf(), name: child_text(settings, "savegameName"), map: child_text(settings, "mapTitle"), date: child_text(settings, "saveDate") })
+    Some((child_text(settings, "savegameName"), child_text(settings, "mapTitle"), child_text(settings, "saveDate")))
 }
 
 #[cfg(test)]

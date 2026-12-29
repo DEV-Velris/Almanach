@@ -1,9 +1,11 @@
-//! Source « sauvegarde » : carte de choix dans les Paramètres, carte d'état de la barre latérale, écrans pas encore lus, diagnostic.
+//! Sources « sauvegarde » et « serveur » (détail dans `server.rs`) : carte de choix dans les Paramètres, carte d'état de la barre latérale, écrans pas encore lus, diagnostic.
 use crate::data::{b, list, s, Snapshot};
 use crate::i18n::{tr, trf};
 use crate::layout;
 use crate::pages::diagnostic::ago;
-use crate::save::{cut_farms_text, farm_label, show_date, Cut, Found, SaveView, Status};
+use crate::pages::server;
+use crate::save::{cut_farms_text, farm_label, show_date, Cut, SaveView, Status};
+use crate::remote::link::Step;
 use crate::settings::{Lang, Settings, Source};
 use crate::theme::*;
 use eframe::egui::{self, RichText};
@@ -39,7 +41,10 @@ fn dated(lang: Lang, save: &SaveView, key: &str) -> String {
 pub fn status_text(lang: Lang, save: &SaveView) -> (egui::Color32, String) {
     match save.status() {
         // texte court : la date doit tenir sur la ligne
-        Status::Ready => (if save.problem.is_some() { pal().orange } else { pal().blue }, dated(lang, save, "status.save_of")),
+        Status::Ready => (if kept_problem(lang, save).is_some() { pal().orange } else { pal().blue }, dated(lang, save, "status.save_of")),
+        Status::NoPath if save.server.is_some() => (pal().orange, tr(lang, "status.server_none").into()),
+        Status::Reading if save.server.is_some() => (pal().faint, tr(lang, "status.server_reading").into()),
+        Status::Failed if save.server.is_some() => (pal().red, tr(lang, "status.server_failed").into()),
         Status::NoPath => (pal().orange, tr(lang, "status.save_none").into()),
         Status::Reading => (pal().faint, tr(lang, "status.save_reading").into()),
         Status::Failed => (pal().red, tr(lang, "status.save_failed").into()),
@@ -93,6 +98,14 @@ pub fn waiting(ui: &mut egui::Ui, lang: Lang, save: &SaveView) -> Option<Go> {
         ui.set_width(ui.available_width());
         let status = save.status();
         let (title, text) = match status {
+            Status::NoPath | Status::Reading | Status::Failed if save.server.is_some() && save.problem.is_none() => {
+                let title = match status {
+                    Status::NoPath => "server.todo_title",
+                    Status::Reading => "server.reading_title",
+                    _ => "server.failed_title",
+                };
+                (tr(lang, title), save.server.as_ref().map(|v| server::headline(lang, v)).unwrap_or_default())
+            }
             Status::NoPath => (tr(lang, "source.none_title"), tr(lang, "source.none_text").to_string()),
             Status::ChooseFarm => (tr(lang, "source.which_farm"), tr(lang, "source.several_farms").to_string()),
             Status::Failed => (tr(lang, "source.failed_title"), save.problem.as_ref().map(|p| p.text(lang)).unwrap_or_default()),
@@ -130,90 +143,93 @@ pub fn not_read(ui: &mut egui::Ui, lang: Lang, page: &str) {
     });
 }
 
-/// La dernière relecture a échoué : on le dit, l'état d'avant reste affiché.
-pub fn kept_text(lang: Lang, save: &SaveView) -> Option<String> {
-    let problem = save.problem.as_ref().filter(|_| save.status() == Status::Ready)?;
-    Some(trf(lang, "source.kept", &[("problem", &problem.text(lang))]))
+/// Ce qui empêche de relire la sauvegarde affichée : elle-même, ou le serveur d'où elle vient.
+fn kept_problem(lang: Lang, save: &SaveView) -> Option<String> {
+    let server = || save.server.as_ref().filter(|v| v.trouble.is_some() || v.step == Step::NeedPassword).map(|v| server::headline(lang, v));
+    save.problem.as_ref().map(|p| p.text(lang)).or_else(server)
 }
 
-fn found_table(ui: &mut egui::Ui, lang: Lang, found: &[Found], current: &str) -> Option<String> {
+/// La dernière relecture a échoué : on le dit, l'état d'avant reste affiché.
+pub fn kept_text(lang: Lang, save: &SaveView) -> Option<String> {
+    let problem = kept_problem(lang, save).filter(|_| save.status() == Status::Ready)?;
+    Some(trf(lang, "source.kept", &[("problem", &problem)]))
+}
+
+/// Une sauvegarde à choisir.
+pub struct Row<'a> {
+    pub key: String,
+    pub index: u32,
+    pub name: &'a str,
+    pub map: &'a str,
+    pub date: String,
+}
+
+/// Renvoie la clé de la ligne cliquée ; `current` est celle de la sauvegarde choisie.
+pub fn save_table(ui: &mut egui::Ui, lang: Lang, rows: &[Row], current: &str) -> Option<String> {
     let mut picked = None;
     if layout::tight(ui) && ui.available_width() < 640.0 {
         // deux lignes par sauvegarde : numéro et date, puis nom et carte
-        for f in found {
-            let path = f.path.display().to_string();
-            let date = show_date(lang, &f.date);
-            let date_w = layout::widest(ui, [date.clone()]);
+        for f in rows {
+            let date_w = layout::widest(ui, [f.date.clone()]);
             let w = [ui.available_width() - 2.0 * ROW_PAD - ROW_GAP - date_w, date_w];
-            let resp = table_row(ui, &w, 46.0, path == current, |i, ui| {
+            let resp = table_row(ui, &w, 46.0, f.key == current, |i, ui| {
                 if i == 1 {
-                    return cell_text(ui, muted(&date));
+                    return cell_text(ui, muted(&f.date));
                 }
                 ui.vertical(|ui| {
                     ui.add_space(3.0);
                     cell_text(ui, RichText::new(trf(lang, "source.slot", &[("n", &f.index)])).size(12.5).strong());
-                    cell_text(ui, muted([f.name.as_str(), f.map.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")));
+                    cell_text(ui, muted([f.name, f.map].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")));
                 });
             });
             if resp.on_hover_text(format!("{} · {}", f.name, f.map)).clicked() {
-                picked = Some(path);
+                picked = Some(f.key.clone());
             }
         }
         return picked;
     }
     let w = col_widths(ui.available_width(), &[1.1, 1.6, 1.6, 1.0]);
-    for f in found {
-        let path = f.path.display().to_string();
-        let resp = table_row(ui, &w, 30.0, path == current, |i, ui| match i {
+    for f in rows {
+        let resp = table_row(ui, &w, 30.0, f.key == current, |i, ui| match i {
             0 => cell_text(ui, RichText::new(trf(lang, "source.slot", &[("n", &f.index)])).size(12.5).strong()),
-            1 => cell_text(ui, RichText::new(&f.name).size(12.5)),
-            2 => cell_text(ui, muted(&f.map)),
-            _ => cell_text(ui, muted(show_date(lang, &f.date))),
+            1 => cell_text(ui, RichText::new(f.name).size(12.5)),
+            2 => cell_text(ui, muted(f.map)),
+            _ => cell_text(ui, muted(&f.date)),
         });
         if resp.clicked() {
-            picked = Some(path);
+            picked = Some(f.key.clone());
         }
     }
     picked
 }
 
 /// Carte « Source des données » des Paramètres. `edit` est le texte du champ en cours de saisie. Renvoie true si un réglage change.
-/// `game_edit` est celui du dossier du jeu.
-pub fn settings_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edit: &mut String, game_edit: &mut String, save: Option<&SaveView>) -> bool {
+/// `game_edit` est celui du dossier du jeu, `server_edit` la saisie de l'adresse d'un serveur (et les demandes à lui transmettre).
+pub fn settings_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edit: &mut String, game_edit: &mut String, server_edit: &mut server::Edit, save: Option<&SaveView>) -> bool {
     let mut changed = false;
+    // au changement de source, l'état affiché est encore celui de l'autre pendant une seconde
+    let save = save.filter(|v| v.server.is_some() == (settings.source == Source::Server));
     card().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.label(RichText::new(tr(lang, "source.title")).strong());
         segmented(ui, |ui| {
             changed |= choice(ui, &mut settings.source, Source::Mod, tr(lang, "source.mod")).changed();
             changed |= choice(ui, &mut settings.source, Source::Save, tr(lang, "source.save")).changed();
+            changed |= choice(ui, &mut settings.source, Source::Server, tr(lang, "source.server")).changed();
         });
-        if settings.source == Source::Mod {
-            wrapped(ui, muted(tr(lang, "source.mod_hint")));
-            return;
+        match settings.source {
+            Source::Mod => {
+                wrapped(ui, muted(tr(lang, "source.mod_hint")));
+                return;
+            }
+            Source::Save => changed |= local_save(ui, lang, settings, edit, save),
+            Source::Server => changed |= server::show(ui, lang, settings, server_edit, save.and_then(|v| v.server.as_ref())),
         }
-        wrapped(ui, muted(tr(lang, "source.save_hint")));
-        ui.add_space(10.0);
-        ui.label(RichText::new(tr(lang, "source.on_this_pc")).strong());
-        let found = save.map(|v| v.found.as_slice()).unwrap_or(&[]);
-        if found.is_empty() {
-            ui.label(muted(tr(lang, "source.none_here")));
-        } else if let Some(path) = found_table(ui, lang, found, &settings.save_path) {
-            changed |= path != settings.save_path;
-            *edit = path.clone();
-            settings.save_path = path;
-        }
-        ui.add_space(10.0);
-        ui.label(RichText::new(tr(lang, "source.other")).strong());
-        let resp = text_input(ui, edit, tr(lang, "source.path_hint"), f32::INFINITY);
-        if resp.lost_focus() && *edit != settings.save_path {
-            settings.save_path = edit.clone();
-            changed = true;
-        }
-        wrapped(ui, muted(tr(lang, "source.drop_hint")));
         let Some(save) = save else { return };
         ui.add_space(10.0);
         match save.status() {
+            // la partie « serveur » vient de le dire
+            Status::NoPath | Status::Reading | Status::Failed if save.server.is_some() && save.problem.is_none() => {}
             Status::NoPath => {}
             Status::Reading => {
                 ui.label(muted(tr(lang, "source.reading")));
@@ -222,7 +238,8 @@ pub fn settings_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edi
             Status::ChooseFarm | Status::Ready => {
                 let name = save.info.as_ref().map(|i| i.name.clone()).unwrap_or_default();
                 wrapped(ui, RichText::new([name, save_title(lang, save)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")).size(12.5).color(pal().green));
-                if let Some(text) = kept_text(lang, save) {
+                // un problème du serveur est déjà écrit au-dessus
+                if let Some(text) = kept_text(lang, save).filter(|_| save.server.is_none() || save.problem.is_some()) {
                     wrapped(ui, RichText::new(text).size(12.5).color(pal().orange));
                 }
                 if let Some(info) = save.info.as_ref().filter(|i| i.farms.len() > 1) {
@@ -238,6 +255,32 @@ pub fn settings_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edi
         ui.add_space(10.0);
         changed |= game_folder(ui, lang, settings, game_edit, save);
     });
+    changed
+}
+
+/// Une sauvegarde de ce PC : dans le dossier du jeu, ou à un autre endroit.
+fn local_save(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edit: &mut String, save: Option<&SaveView>) -> bool {
+    let mut changed = false;
+    wrapped(ui, muted(tr(lang, "source.save_hint")));
+    ui.add_space(10.0);
+    ui.label(RichText::new(tr(lang, "source.on_this_pc")).strong());
+    let found = save.map(|v| v.found.as_slice()).unwrap_or(&[]);
+    let rows: Vec<Row> = found.iter().map(|f| Row { key: f.path.display().to_string(), index: f.index, name: &f.name, map: &f.map, date: show_date(lang, &f.date) }).collect();
+    if rows.is_empty() {
+        ui.label(muted(tr(lang, "source.none_here")));
+    } else if let Some(path) = save_table(ui, lang, &rows, &settings.save_path) {
+        changed |= path != settings.save_path;
+        *edit = path.clone();
+        settings.save_path = path;
+    }
+    ui.add_space(10.0);
+    ui.label(RichText::new(tr(lang, "source.other")).strong());
+    let resp = text_input(ui, edit, tr(lang, "source.path_hint"), f32::INFINITY);
+    if resp.lost_focus() && *edit != settings.save_path {
+        settings.save_path = edit.clone();
+        changed = true;
+    }
+    wrapped(ui, muted(tr(lang, "source.drop_hint")));
     changed
 }
 
@@ -265,6 +308,7 @@ fn report(snap: &Snapshot, lang: Lang, save: &SaveView) -> Vec<(String, String)>
     let mut rows = vec![(
         tr(lang, "diagnostic.savegame").to_string(),
         match save.status() {
+            Status::NoPath | Status::Reading | Status::Failed if save.server.is_some() => status_text(lang, save).1,
             Status::Ready | Status::ChooseFarm => save_title(lang, save),
             Status::NoPath => tr(lang, "status.save_none").into(),
             Status::Reading => tr(lang, "status.save_reading").into(),
@@ -272,6 +316,10 @@ fn report(snap: &Snapshot, lang: Lang, save: &SaveView) -> Vec<(String, String)>
         },
     )];
     let mut add = |key: &'static str, value: String| rows.push((tr(lang, key).to_string(), value));
+    // l'état de la connexion, jamais l'hôte ni le compte
+    if let Some(view) = &save.server {
+        add("source.server", server::headline(lang, view));
+    }
     if let Some(p) = &save.problem {
         add("source.diag_problem", p.text(lang));
     }

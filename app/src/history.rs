@@ -78,6 +78,8 @@ pub enum Problem {
     Open(String),
     /// retour en arrière de la partie : la copie de sécurité a échoué, donc rien n'est supprimé ni enregistré
     Backup(String),
+    /// sauvegarde d'un serveur : `MAX_SERVER_BASES` parties différentes y ont déjà leur base
+    TooMany,
 }
 
 impl Problem {
@@ -85,6 +87,7 @@ impl Problem {
         match self {
             Problem::Open(e) => trf(lang, "history.open_failed", &[("error", e)]),
             Problem::Backup(e) => trf(lang, "history.backup_failed", &[("error", &crate::i18n::detail(lang, e))]),
+            Problem::TooMany => trf(lang, "history.too_many", &[("n", &MAX_SERVER_BASES)]),
         }
     }
 }
@@ -101,6 +104,25 @@ pub struct History {
 pub fn base_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"))).unwrap_or_default();
     base.join("Almanach").join("saves")
+}
+
+/// Bases d'un même emplacement de serveur. C'est le serveur qui dit de quelle partie il s'agit : s'il en changeait à chaque lecture, il
+/// remplirait le disque. Un joueur n'en crée une qu'à chaque nouvelle carrière (ou autre ferme) au même emplacement.
+pub const MAX_SERVER_BASES: usize = 50;
+
+/// La base `key` existe déjà, ou l'emplacement de serveur `base` (`Server::history_base`) peut encore en avoir une de plus.
+pub fn has_room(base: &str, key: &str) -> bool {
+    let dir = base_dir();
+    if dir.join(format!("{key}.sqlite")).exists() {
+        return true;
+    }
+    let prefix = format!("{base}-");
+    let ours = |e: &std::fs::DirEntry| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with(&prefix) && name.ends_with(".sqlite")
+    };
+    std::fs::read_dir(dir).map_or(0, |rd| rd.flatten().filter(ours).count()) < MAX_SERVER_BASES
 }
 
 /// « Le Mechet · 4 » -> « Le_Mechet_4 » (nom de fichier sûr)

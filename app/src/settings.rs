@@ -79,6 +79,39 @@ pub enum PriceMode {
 pub enum Source {
     Mod,
     Save,
+    /// une sauvegarde aussi, mais lue sur un serveur (`remote.rs`)
+    Server,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum Protocol {
+    Sftp,
+    Ftps,
+    /// en clair, mot de passe compris
+    Ftp,
+}
+
+/// Le serveur dont on lit la sauvegarde. Son mot de passe n'est jamais ici : il est dans le gestionnaire d'identifiants (`secret.rs`).
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Server {
+    pub protocol: Protocol,
+    pub host: String,
+    /// 0 = celui du protocole
+    pub port: u16,
+    pub user: String,
+    /// dossier où sont les `savegameN` ; vide = celui où la connexion arrive
+    pub folder: String,
+    /// numéro de la sauvegarde suivie ; 0 = pas encore choisie
+    pub slot: u32,
+    /// case « Retenir le mot de passe »
+    pub remember: bool,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self { protocol: Protocol::Sftp, host: String::new(), port: 0, user: String::new(), folder: String::new(), slot: 0, remember: true }
+    }
 }
 
 /// Règles d'alerte : activées ou non, avec leurs seuils.
@@ -261,6 +294,9 @@ pub struct Settings {
     pub save_path: String,
     /// Ferme du joueur dans les sauvegardes qui en ont plusieurs : identité de la partie (`save::Info::id`) -> numéro de ferme.
     pub save_farms: BTreeMap<String, i64>,
+    pub server: Server,
+    /// Clés SSH acceptées par le joueur : machine (`Server::key_id`) -> empreinte.
+    pub server_keys: BTreeMap<String, String>,
     /// Dossier d'installation du jeu, pour les fiches des véhicules (source « sauvegarde ») ; vide = cherché.
     pub game_dir: String,
     pub rules: Rules,
@@ -278,7 +314,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), source: Source::Mod, save_path: String::new(), save_farms: BTreeMap::new(), game_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default(), check_updates: true, discord: Discord::default(), window: None }
+        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), source: Source::Mod, save_path: String::new(), save_farms: BTreeMap::new(), server: Server::default(), server_keys: BTreeMap::new(), game_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default(), check_updates: true, discord: Discord::default(), window: None }
     }
 }
 

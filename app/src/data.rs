@@ -385,6 +385,7 @@ pub fn spawn_loader(
     snap: Shared,
     hist: crate::history::SharedView,
     settings: Arc<RwLock<crate::settings::Settings>>,
+    remote: crate::remote::link::Remote,
     ctx: eframe::egui::Context,
 ) {
     use crate::history::{edit, HistoryView, Problem};
@@ -409,8 +410,8 @@ pub fn spawn_loader(
         let mut force = true;
         let mut follower: Option<crate::save::Follower> = None;
         loop {
-            // source « sauvegarde » : un autre lecteur, une autre base d'historique, ni alertes ni notifications
-            if settings.read().unwrap().source == crate::settings::Source::Save {
+            // source « sauvegarde » ou « serveur » : un autre lecteur, une autre base d'historique, ni alertes ni notifications
+            if settings.read().unwrap().source != crate::settings::Source::Mod {
                 if follower.is_none() {
                     if let Some(old) = db.take() {
                         if !fuel_acc.is_empty() {
@@ -422,7 +423,7 @@ pub fn spawn_loader(
                     active.clear();
                 }
                 let cfg = settings.read().unwrap().clone();
-                if follower.get_or_insert_with(|| crate::save::Follower::new(crate::save::QUIET)).step(&cfg, &snap, &hist) {
+                if follower.get_or_insert_with(|| crate::save::Follower::new(crate::save::QUIET, remote.clone())).step(&cfg, &snap, &hist) {
                     ctx.request_repaint();
                 } else {
                     ctx.request_repaint_after(Duration::from_secs(2));
@@ -807,7 +808,7 @@ mod tests {
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
         let hist = crate::history::SharedView::default();
         let settings = Arc::new(RwLock::new(crate::settings::Settings { notify: false, ..Default::default() }));
-        spawn_loader(Arc::new(RwLock::new(dir.clone())), snap.clone(), hist.clone(), settings, eframe::egui::Context::default());
+        spawn_loader(Arc::new(RwLock::new(dir.clone())), snap.clone(), hist.clone(), settings, Default::default(), eframe::egui::Context::default());
         std::thread::sleep(Duration::from_millis(2500));
         {
             let h = hist.read().unwrap();
@@ -980,7 +981,7 @@ mod tests {
         put(&dir, "farm", Some("S1"), farm(4, 7.0, 60_000.0), 2);
         let hist = crate::history::SharedView::default();
         let settings = Arc::new(RwLock::new(crate::settings::Settings { notify: false, ..Default::default() }));
-        spawn_loader(Arc::new(RwLock::new(dir.clone())), Arc::new(RwLock::new(Snapshot::default())), hist.clone(), settings, eframe::egui::Context::default());
+        spawn_loader(Arc::new(RwLock::new(dir.clone())), Arc::new(RwLock::new(Snapshot::default())), hist.clone(), settings, Default::default(), eframe::egui::Context::default());
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(hist.read().unwrap().money, vec![(247.0, 5.0), (248.0, 6.0)], "le futur n'est pas affiché");
         assert_eq!(old.money_since(0).unwrap(), vec![(247.0, 5.0), (248.0, 6.0), (400.0, 9.0)], "une seule lecture : rien n'est écrit ni supprimé");
@@ -1009,7 +1010,7 @@ mod tests {
         put(&dir, "farm", Some("S1"), data, 0);
         let hist = crate::history::SharedView::default();
         let settings = Arc::new(RwLock::new(crate::settings::Settings { notify: false, ..Default::default() }));
-        spawn_loader(Arc::new(RwLock::new(dir.clone())), Arc::new(RwLock::new(Snapshot::default())), hist.clone(), settings, eframe::egui::Context::default());
+        spawn_loader(Arc::new(RwLock::new(dir.clone())), Arc::new(RwLock::new(Snapshot::default())), hist.clone(), settings, Default::default(), eframe::egui::Context::default());
         std::thread::sleep(Duration::from_millis(1500));
         {
             let h = hist.read().unwrap();
@@ -1067,7 +1068,7 @@ mod tests {
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
         let hist = crate::history::SharedView::default();
         let settings = Arc::new(RwLock::new(crate::settings::Settings { notify: false, ..Default::default() }));
-        spawn_loader(dir, snap, hist.clone(), settings, eframe::egui::Context::default());
+        spawn_loader(dir, snap, hist.clone(), settings, Default::default(), eframe::egui::Context::default());
         std::thread::sleep(Duration::from_millis(2500));
         let h = hist.read().unwrap();
         println!("save {} | actives {} | journal {} | non lues {}", h.save_key, h.current.len(), h.journal.len(), h.unread);

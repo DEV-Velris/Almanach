@@ -20,8 +20,10 @@ mod i18n;
 mod mapimg;
 mod modinstall;
 mod pages;
+mod remote;
 mod save;
 mod search;
+mod secret;
 #[cfg(test)]
 mod render_test;
 #[cfg(test)]
@@ -83,6 +85,9 @@ struct App {
     save_edit: String,
     /// dossier du jeu en cours de saisie
     game_edit: String,
+    /// serveur en cours de saisie, et ce qu'il faut demander à celui des réglages
+    server_edit: pages::server::Edit,
+    remote: remote::link::Remote,
     /// second bouton Discord en cours de saisie
     discord_edit: pages::discord::Edit,
     hist: history::SharedView,
@@ -338,17 +343,19 @@ impl App {
         let snap: Shared = Arc::new(RwLock::new(Snapshot::default()));
         let hist = history::SharedView::default();
         let shared_settings = Arc::new(RwLock::new(settings.clone()));
-        data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), cc.egui_ctx.clone());
+        let remote = remote::link::Remote::default();
+        data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), remote.clone(), cc.egui_ctx.clone());
         discord::spawn(snap.clone(), shared_settings.clone());
         let dir_edit = settings.data_dir.clone();
         let save_edit = settings.save_path.clone();
         let game_edit = settings.game_dir.clone();
+        let server_edit = pages::server::Edit::of(&settings.server);
         let discord_edit = pages::discord::Edit::of(&settings.discord);
         let updater = update::Updater::default();
         if settings.check_updates {
             updater.check(&cc.egui_ctx);
         }
-        Self { settings, page: Page::Farm, snap, dir, dir_edit, save_edit, game_edit, discord_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
+        Self { settings, page: Page::Farm, snap, dir, dir_edit, save_edit, game_edit, server_edit, remote, discord_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
     }
 
     /// Sauvegarde lâchée sur la fenêtre. Seulement quand la source est « sauvegarde » : elle se choisit dans les Paramètres.
@@ -393,7 +400,7 @@ impl App {
             }
             ui.add_space(16.0);
         }
-        changed |= pages::source::settings_card(ui, lang, &mut self.settings, &mut self.save_edit, &mut self.game_edit, snap.save.as_deref());
+        changed |= pages::source::settings_card(ui, lang, &mut self.settings, &mut self.save_edit, &mut self.game_edit, &mut self.server_edit, snap.save.as_deref());
         ui.add_space(16.0);
         let shown_dir = self.dir.read().unwrap().display().to_string();
         let (general, new_dir) = general_card(ui, lang, &mut self.settings, &mut self.dir_edit, shown_dir);
@@ -412,6 +419,10 @@ impl App {
         }
         if changed {
             self.commit_settings(ui.ctx());
+        }
+        // après les réglages : une demande vise le serveur qu'ils désignent
+        for order in self.server_edit.orders.drain(..) {
+            self.remote.send(order);
         }
     }
 }
@@ -447,7 +458,7 @@ fn general_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, dir_edit
             changed |= choice(ui, &mut settings.price, PriceMode::PerTonne, tr(lang, "price.tonne")).changed();
             changed |= choice(ui, &mut settings.price, PriceMode::Per100Kg, tr(lang, "price.100kg")).changed();
         });
-        if settings.source == Source::Save {
+        if settings.source != Source::Mod {
             return; // le dossier du mod ne sert pas
         }
         ui.add_space(10.0);
