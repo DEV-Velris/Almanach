@@ -99,7 +99,8 @@ pub fn hits(snap: &Snapshot, lang: Lang, pages: &[(&'static str, &str)], query: 
         push("machines", s(v, "id").to_string(), name, crate::pages::vehicles::category_label(lang, s(v, "category")), 3);
     }
     for v in list(snap.data("husbandries")) {
-        push("animals", s(v, "id").to_string(), s(v, "name").to_string(), s(v, "animalType").to_string(), 3);
+        let kind = if snap.save.is_some() { crate::pages::animals::building_label(lang, v) } else { s(v, "animalType").to_string() };
+        push("animals", s(v, "id").to_string(), s(v, "name").to_string(), kind, 3);
     }
     for v in list(snap.data("contracts")) {
         if !b(v, "finished") {
@@ -162,7 +163,7 @@ pub fn show(ctx: &egui::Context, st: &mut SearchState, snap: &Snapshot, lang: La
                 }
                 ui.add_space(6.0);
                 if snap.save.is_some() {
-                    // seuls les machines et les écrans se trouvent : ne pas laisser croire que le champ n'existe pas
+                    // seuls les machines, les élevages et les écrans se trouvent : ne pas laisser croire que le champ n'existe pas
                     ui.label(muted(tr(lang, "source.search_note")));
                 } else if st.query.trim().is_empty() {
                     ui.label(muted(tr(lang, "search.help")));

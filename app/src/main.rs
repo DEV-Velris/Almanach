@@ -10,6 +10,7 @@ mod data;
 mod fleet;
 mod geom;
 mod fonts;
+mod herd;
 mod history;
 mod icons;
 mod notify;
@@ -463,7 +464,7 @@ impl eframe::App for App {
         let mut animals_action = pages::animals::AnimalsAction::default();
         let mut productions_action = pages::productions::ProductionsAction::default();
         let mut map_action = pages::map::MapAction::default();
-        let mut farm_go: Option<String> = None;
+        let mut farm_go: Option<(&'static str, String)> = None;
         let mut todo_go: Option<(&'static str, String)> = None;
         let mut source_go: Option<pages::source::Go> = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
@@ -479,8 +480,8 @@ impl eframe::App for App {
                 page if page != Page::Settings && snap.save.as_ref().is_some_and(|save| save.status() != save::Status::Ready) => {
                     source_go = pages::source::waiting(ui, lang, snap.save.as_ref().unwrap());
                 }
-                page if snap.save.is_some() && !matches!(page, Page::Farm | Page::Finances | Page::Vehicles | Page::Settings) => pages::source::not_read(ui, lang, page_name(lang, page)),
-                Page::Farm => farm_go = pages::farm::show(ui, &snap, lang, &hist.current, &hist, self.money_start),
+                page if snap.save.is_some() && !matches!(page, Page::Farm | Page::Finances | Page::Vehicles | Page::Animals | Page::Settings) => pages::source::not_read(ui, lang, page_name(lang, page)),
+                Page::Farm => farm_go = pages::farm::show(ui, &snap, lang, &self.settings.rules, &hist.current, &hist, self.money_start),
                 Page::Todo => todo_go = pages::todo::show(ui, &snap, lang, &self.settings, &hist, &mut self.todo),
                 Page::Contracts => pages::contracts::show(ui, &snap, lang, &mut self.contracts),
                 Page::Fields => fields_action = pages::fields::show(ui, &snap, lang, &self.settings, &hist, &mut self.fields),
@@ -582,7 +583,7 @@ impl eframe::App for App {
             }
             history::edit(&self.hist, |h| h.dirty = true);
         }
-        let go = action.go.or(map_action.go).or(todo_go).or(search_go).or(farm_go.map(|id| ("machines", id)));
+        let go = action.go.or(map_action.go).or(todo_go).or(search_go).or(farm_go);
         if let Some((cat, obj)) = go {
             match cat {
                 "fields" => {

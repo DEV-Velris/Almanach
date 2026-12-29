@@ -1,7 +1,7 @@
 //! Tests de la lecture d'une sauvegarde : petits XML inventés, plus une comparaison avec un export du mod si `ALMANACH_SAVE_TEST`
 //! désigne un dossier contenant `save/` (la sauvegarde) et `mod/` (l'export de la même partie au même instant).
 use super::*;
-use crate::data::{f, s, Snapshot};
+use crate::data::{arr, f, s, Snapshot};
 use std::io::Write;
 use std::sync::RwLock;
 
@@ -442,13 +442,16 @@ fn snapshot_of(files: &Files, catalog: &mut Catalog) -> Snapshot {
     let fleet = vehicles(files, farm, catalog);
     let (no_vehicles, game) = (fleet.is_none(), catalog.game().map(Path::to_path_buf));
     built.sections.extend(fleet.map(|v| ("vehicles", v)));
+    let herds = husbandries(files, farm, catalog);
+    let no_animals = herds.is_none();
+    built.sections.extend(herds.map(|v| ("husbandries", v)));
     let now = SystemTime::now() - Duration::from_secs(3 * 3600);
     let mut snap = Snapshot::default();
     for (name, data) in built.sections {
         snap.sections.insert(name.into(), Arc::new(Section { seq: 1, wall: String::new(), modified: now, game_time: built.game_time.clone(), data, mod_version: String::new(), role: String::new(), session: String::new() }));
     }
     let present = WANTED.into_iter().filter(|w| files.contains_key(w)).collect();
-    snap.save = Some(Arc::new(SaveView { chosen: true, info: Some(info), farm: Some(farm), modified: Some(now), files: present, no_vehicles, game, ..Default::default() }));
+    snap.save = Some(Arc::new(SaveView { chosen: true, info: Some(info), farm: Some(farm), modified: Some(now), files: present, no_vehicles, no_animals, game, ..Default::default() }));
     snap
 }
 
@@ -473,6 +476,148 @@ pub fn invented_fleet(tag: &str, lang: Lang, game: bool, ads: &str) -> Snapshot 
     let snap = snapshot_of(&files(&list), &mut catalog);
     let _ = std::fs::remove_dir_all(docs.parent().unwrap());
     snap
+}
+
+/// La même partie avec de petits élevages inventés. `map_id` : la carte, donc l'origine des règles. `game` : le jeu et les mods sont là.
+pub fn invented_herds(tag: &str, lang: Lang, game: bool, map_id: &str) -> Snapshot {
+    let (docs, game_dir) = crate::herd::tests::world(tag);
+    let mut list = base("<mod modName=\"pdlc_grosPack\" title=\"Gros Pack\" version=\"1\"/>");
+    list[0].1 = list[0].1.replace("MapTest", map_id);
+    list.push((PLACEABLES, format!("<placeables>{}</placeables>", crate::herd::tests::invented_placeables())));
+    let mut catalog = Catalog::default();
+    let typed = if game { game_dir.display().to_string() } else { String::new() };
+    catalog.refresh(lang, &typed, || if game { vec![docs.clone()] } else { Vec::new() });
+    let snap = snapshot_of(&files(&list), &mut catalog);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+    snap
+}
+
+/// Les élevages suivent la sauvegarde et le dossier du jeu ; illisibles, ils ne cachent pas la ferme.
+#[test]
+fn animals_follow_the_save_and_never_hide_the_farm() {
+    let _env = crate::data::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tmp("follow_animals");
+    std::env::set_var("APPDATA", dir.join("appdata"));
+    let (_docs, game) = crate::herd::tests::world("follow_herds");
+    let herds = |body: &str| format!("<placeables>{body}</placeables>");
+    let mut list = base("");
+    list[0].1 = list[0].1.replace("MapTest", "MapEU");
+    list.push((PLACEABLES, herds(&crate::herd::tests::invented_placeables())));
+    write_dir(&dir.join("s"), &list);
+    let mut b = Bench::new(&dir.join("s"));
+    let first = |b: &Bench| b.snap.read().unwrap().data("husbandries")[0].clone();
+    b.step();
+    assert_eq!((s(&first(&b), "rules"), f(&first(&b), "animals"), b.view().no_animals), ("no_game", 10.0, false));
+    b.cfg.game_dir = game.display().to_string();
+    assert!(b.step());
+    assert_eq!(s(&first(&b), "rules"), "locked");
+    std::fs::write(dir.join("s").join(PLACEABLES), herds("")).unwrap();
+    b.step();
+    assert!(b.snap.read().unwrap().data("husbandries").as_array().unwrap().is_empty() && !b.view().no_animals, "aucun élevage, et on le sait");
+    std::fs::write(dir.join("s").join(PLACEABLES), "<placeables><placeable").unwrap();
+    assert!(b.step());
+    assert_eq!((b.money(), b.view().no_animals, b.view().problem.clone()), (Some(5000.25), true, None));
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(game.parent().unwrap());
+}
+
+/// Chaque champ des élevages contre l'export du mod : combien concordent, combien manquent, et la liste exacte des écarts.
+#[test]
+fn real_herds_match_the_mod_export() {
+    let Some(root) = std::env::var_os("ALMANACH_SAVE_TEST").map(PathBuf::from) else { return };
+    let files = read_at(&root.join("save")).unwrap();
+    let farm = info(&files).unwrap().farms[0].0;
+    let start = Instant::now();
+    let ours = husbandries(&files, farm, &mut real_catalog(&root, Lang::Fr, true, true)).unwrap();
+    let ours = ours.as_array().unwrap();
+    println!("{} élevages lus en {:?}", ours.len(), start.elapsed());
+    let export: Value = serde_json::from_str(&std::fs::read_to_string(root.join("mod/husbandries.json")).unwrap()).unwrap();
+    let theirs = export["data"].as_array().unwrap();
+    let ids = |l: &[Value]| l.iter().map(|v| s(v, "id").to_string()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids(ours), ids(theirs));
+
+    let mut tally: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    let mut wrong = Vec::new();
+    let none = Vec::new();
+    for t in theirs {
+        let o = ours.iter().find(|o| o["id"] == t["id"]).unwrap();
+        let rows = |v: &'static str, of: &Value| of.get(v).and_then(Value::as_array).unwrap_or(&none).clone();
+        let mut field = |name: String, a: Option<&Value>, b: Option<&Value>| {
+            let Some(b) = b else {
+                // absent de l'export : on ne doit rien donner non plus
+                if a.is_some() {
+                    wrong.push(format!("{} · {name} : {} en trop", s(t, "name"), a.unwrap()));
+                }
+                return;
+            };
+            let n = tally.entry(name.clone()).or_default();
+            let Some(a) = a else {
+                n.2 += 1;
+                return;
+            };
+            n.1 += 1;
+            // les deux arrondissent au litre ou à l'euro
+            let near = a.as_f64().zip(b.as_f64()).is_some_and(|(x, y)| (x - y).abs() <= if name.ends_with("ratio") { 0.0011 } else { 1.0 });
+            if if name == "productivity" || name == "x" || name == "z" { close(&name, a, b) } else { near || close(&name, a, b) } {
+                n.0 += 1;
+            } else {
+                wrong.push(format!("{} · {name} : {a} contre {b}", s(t, "name")));
+            }
+        };
+        for key in ["name", "x", "z", "animalType", "animals", "maxAnimals", "health", "productivity", "foodTotal", "foodCapacity", "foodPerDay", "waterPerDay", "strawPerDay", "manurePerDay", "slurryPerDay"] {
+            field(key.into(), o.get(key), t.get(key));
+        }
+        // comparées nombre par nombre : l'export écrit « 1 », nous « 1.0 »
+        let mut different = Vec::new();
+        compare("foodRules", &o["foodRules"], &t["foodRules"], &mut different);
+        field("foodRules".into(), Some(&different.into()), Some(&json!([])));
+        let extra = |o: &&Value| !arr(t, "outputs").iter().any(|b| b["fillType"] == o["fillType"]);
+        println!("{} · stocks que l'export n'a pas : {:?}", s(t, "name"), arr(o, "outputs").iter().filter(extra).collect::<Vec<_>>());
+        for stock in ["water", "straw"] {
+            for key in ["level", "capacity"] {
+                field(format!("{stock}.{key}"), o.get(stock).and_then(|x| x.get(key)), t.get(stock).and_then(|x| x.get(key)));
+            }
+        }
+        for b in rows("outputs", t) {
+            let a = rows("outputs", o).into_iter().find(|a| a["fillType"] == b["fillType"]);
+            let group = if s(&b, "fillType") == "MANURE" { "fumier" } else if ["SEPARATED_MANURE", "STRAW_PELLETS"].contains(&s(&b, "fillType")) { "produits de DLC" } else { "lait, lisier" };
+            for key in ["title", "level", "capacity"] {
+                field(format!("{group}.{key}"), a.as_ref().and_then(|a| a.get(key)), b.get(key));
+            }
+        }
+        let (a, b) = (rows("food", o), rows("food", t));
+        for (i, b) in b.iter().enumerate() {
+            let a = a.iter().find(|a| s(a, "title") == s(b, "title")).or(a.get(i));
+            for key in ["title", "value", "capacity"] {
+                field(format!("food.{key}"), a.and_then(|a| a.get(key)), b.get(key));
+            }
+        }
+        let (a, b) = (rows("clusters", o), rows("clusters", t));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            for key in ["subType", "animals", "age", "health", "sellPrice"] {
+                field(format!("lot.{key}"), a.get(key), b.get(key));
+            }
+            // le mod garde la ligne « Santé », que l'écran masque
+            let (a, b): (Vec<Value>, Vec<Value>) = (rows("infos", a), rows("infos", b).into_iter().filter(|i| s(i, "title") != "Santé").collect());
+            assert_eq!(a.len(), b.len());
+            for (a, b) in a.iter().zip(&b) {
+                for key in ["title", "text", "ratio"] {
+                    field(format!("lot.info.{key}"), a.get(key), b.get(key));
+                }
+            }
+        }
+    }
+    for (name, (same, compared, absent)) in &tally {
+        println!("{name:<22} {same}/{compared} concordants, {absent} non fournis");
+    }
+    println!("écarts :\n{}", wrong.join("\n"));
+    println!("fumier : {:?}", ours.iter().map(|o| arr(o, "outputs").iter().find(|x| s(x, "fillType") == "MANURE").cloned()).collect::<Vec<_>>());
+    assert_eq!(tally["lot.sellPrice"], (35, 35, 0));
+    assert_eq!((tally["foodPerDay"], tally["slurryPerDay"], tally["maxAnimals"]), ((7, 7, 0), (4, 4, 0), (7, 7, 0)));
+    assert_eq!(tally["fumier.level"], (0, 0, 4), "les tas ne sont pas dans la sauvegarde");
+    // le seul aliment qu'aucun groupe de la carte ne cite a sa propre ligne chez nous
+    assert!(wrong.iter().all(|w| w.contains("· food.")) && wrong.len() <= 3, "{} écarts", wrong.len());
 }
 
 /// Le jeu, un mod ou la langue changent pendant qu'on regarde la même sauvegarde ; des véhicules illisibles ne cachent pas la ferme.

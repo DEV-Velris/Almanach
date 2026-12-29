@@ -59,6 +59,8 @@ pub fn type_label(lang: Lang, ty: &str, plural: bool) -> &'static str {
         ("ALPACA", _) => "animals.type.alpaca",
         ("GOAT", _) => "animals.type.goat",
         ("WATERBUFFALO", _) | ("WATER_BUFFALO", _) => "animals.type.buffalo",
+        // depuis une sauvegarde : ni fiche, ni animal pour le dire
+        ("UNKNOWN", _) => "animals.type.unknown",
         _ => return "?",
     };
     tr(lang, key)
@@ -223,8 +225,87 @@ fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<String>, color: Color32) {
     });
 }
 
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(12.5), pal().text).size().x
+}
+
+/// Libellé à gauche et valeur à droite, l'un sous l'autre quand la colonne est trop étroite pour les deux.
+fn pair(ui: &mut egui::Ui, k: RichText, v: RichText) {
+    if text_width(ui, k.text()) + text_width(ui, v.text()) + 12.0 <= ui.available_width() {
+        ui.horizontal(|ui| {
+            ui.label(k);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(v));
+        });
+    } else {
+        ui.add(egui::Label::new(k).wrap());
+        ui.add(egui::Label::new(v).wrap());
+    }
+}
+
+fn kv_wrapping(ui: &mut egui::Ui, k: &str, v: String, color: Color32) {
+    pair(ui, muted(k), RichText::new(v).size(12.0).strong().color(color));
+}
+
+/// Barre suivie d'un texte qui doit rester lisible : la barre se réduit, puis disparaît quand la cellule est étroite.
+fn bar_text(ui: &mut egui::Ui, frac: f32, bar_color: Color32, widest: f32, text: RichText) {
+    let room = (ui.available_width() - text_width(ui, text.text()) - ui.spacing().item_spacing.x).min(widest);
+    if room >= 14.0 {
+        bar(ui, frac, bar_color, room);
+    }
+    ui.label(text);
+}
+
+fn known(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(Value::as_f64)
+}
+
+/// Ce que la sauvegarde ne permet pas de savoir, et pourquoi : (texte, le joueur peut y remédier).
+fn missing(lang: Lang, all: &[&Value]) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for (code, key, fixable) in [("no_game", "source.barns_no_game", true), ("no_mod", "source.barns_no_mod", true), ("unreadable", "source.barns_unreadable", false), ("dlc", "source.barns_dlc", false)] {
+        let these: Vec<&&Value> = all.iter().filter(|h| s(h, "sheet") == code).collect();
+        if !these.is_empty() {
+            let names: std::collections::BTreeSet<&str> = these.iter().map(|h| s(h, "source")).filter(|n| !n.is_empty()).collect();
+            let more = if names.len() > 3 { format!(" +{}", names.len() - 3) } else { String::new() };
+            let mods = names.into_iter().take(3).collect::<Vec<_>>().join(", ") + &more;
+            out.push((trn(lang, key, these.len() as i64, &[("n", &these.len()), ("mods", &mods)]), fixable));
+        }
+    }
+    let rules = all.iter().map(|h| s(h, "rules")).find(|r| !r.is_empty()).unwrap_or("");
+    let fixable = matches!(rules, "no_game" | "no_mod");
+    out.extend(match rules {
+        "" => None,
+        "no_game" => Some("source.rules_no_game"),
+        "no_mod" => Some("source.rules_no_mod"),
+        "unreadable" => Some("source.rules_unreadable"),
+        _ => Some("source.rules_locked"),
+    }.map(|key| (tr(lang, key).to_string(), fixable)));
+    if all.iter().any(|h| b(h, "scaled")) {
+        out.push((tr(lang, "source.rules_scaled").into(), false));
+    }
+    out
+}
+
+/// Un stock d'après une sauvegarde : quantité, contenance si elle est connue, ou « quantité inconnue ».
+fn saved_stock(lang: Lang, o: &Value, qty: &dyn Fn(f64) -> String) -> String {
+    match (known(o, "level"), known(o, "capacity"), known(o, "atLeast")) {
+        (Some(level), Some(room), _) => format!("{} / {}", qty(level), qty(room)),
+        (Some(level), None, _) => qty(level),
+        (None, _, Some(least)) => trf(lang, "source.at_least", &[("qty", &qty(least))]),
+        (None, _, None) => tr(lang, "source.unknown_qty").into(),
+    }
+}
+
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut AnimalsState) -> AnimalsAction {
     let mut act = AnimalsAction::default();
+    let saved = snap.save.is_some();
+    if snap.save.as_ref().is_some_and(|save| save.no_animals) {
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(muted(tr(lang, "source.no_animals"))).wrap());
+        });
+        return act;
+    }
     let units = Units::new(snap, settings);
     let all: Vec<&Value> = list(snap.data("husbandries")).iter().collect();
     let with_animals: Vec<&Value> = all.iter().copied().filter(|h| f(h, "animals") > 0.0 && !is_muted(hist, s(h, "id"))).collect();
@@ -236,10 +317,26 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let critical: Vec<(&str, f64)> = with_animals.iter().filter_map(|h| food_pct(h).filter(|p| *p < food_min).map(|p| (s(h, "name"), p))).collect();
 
     ui.label(muted(trf(lang, "animals.summary", &[("animals", &fmt_int(lang, total)), ("buildings", &all.len())])));
+    if saved {
+        for (text, fixable) in missing(lang, &all) {
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(if fixable { pal().orange } else { pal().muted })).wrap());
+        }
+    }
+    // depuis une sauvegarde, sans aucune taille de mangeoire, « 0 bâtiment » serait faux
+    let food_known = !saved || with_animals.is_empty() || with_animals.iter().any(|h| food_pct(h).is_some());
     ui.add_space(8.0);
     split(ui, &[1.0, 1.0, 1.0, 1.0], 16.0, |i, ui| match i {
         0 => kpi(ui, tr(lang, "animals.animals"), &fmt_int(lang, total), &trf(lang, "animals.kpi.in_buildings", &[("n", &all.len())]), pal().muted, pal().text),
         1 => kpi(ui, tr(lang, "animals.kpi.avg_health"), &health_txt, if health_avg.is_none() { "" } else { tr(lang, if health_ok { "animals.kpi.no_sick" } else { "animals.kpi.watch" }) }, if health_ok { pal().green } else { pal().orange }, pal().text),
+        3 if saved => {
+            let value = if food_known { trf(lang, "animals.kpi.n_buildings", &[("n", &critical.len())]) } else { "—".into() };
+            // les noms sont dans le tableau, en couleur : ici les trois premiers
+            let mut names = critical.iter().take(3).map(|(n, p)| format!("{} {:.0}{pc}", n, p, pc = percent(lang))).collect::<Vec<_>>().join(" · ");
+            if critical.len() > 3 {
+                names += &format!(" · +{}", critical.len() - 3);
+            }
+            kpi_fit(ui, tr(lang, "animals.kpi.critical_food"), &value, &names, pal().red, if critical.is_empty() { pal().text } else { pal().red })
+        }
         2 => kpi(ui, tr(lang, "animals.kpi.min_productivity"), &min_prod.map(|(p, _)| format!("{p:.0}{pc}", pc = percent(lang))).unwrap_or("—".into()), &min_prod.map(|(_, n)| n.to_string()).unwrap_or_default(), pal().orange, pal().text),
         _ => kpi(
             ui,
@@ -285,7 +382,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     (Col::Straw, tr(lang, "animals.straw")),
                     (Col::Water, tr(lang, "animals.col.water")),
                 ];
-                let widths = col_widths(ui.available_width(), &[3.0, 2.0, 1.0, 1.1, 1.4, 1.0, 1.0]);
+                let widths = col_widths(ui.available_width(), if saved { &[2.4, 1.9, 1.25, 1.25, 1.2, 1.1, 1.0] } else { &[3.0, 2.0, 1.0, 1.1, 1.4, 1.0, 1.0] });
                 table_header(ui, &widths, |i, ui| {
                     let (col, name) = heads[i];
                     let state = if st.sort == col { Some(st.asc) } else { None };
@@ -306,8 +403,21 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         0 => {
                             ui.vertical(|ui| {
                                 ui.add(egui::Label::new(RichText::new(s(h, "name")).size(12.5).strong().color(if is_muted(hist, id) { pal().muted } else { pal().text })).truncate());
+                                if saved {
+                                    cell_text(ui, muted(building_label(lang, h)));
+                                    return;
+                                }
                                 ui.label(muted(format!("{}{}", building_label(lang, h), if is_muted(hist, id) { tr(lang, "animals.not_monitored") } else { "" })));
                             });
+                        }
+                        1 if saved && (known(h, "maxAnimals").is_none() || known(h, "animals").is_none()) => {
+                            // places inconnues : l'effectif seul
+                            ui.label(muted(known(h, "animals").map(|n| fmt_int(lang, n)).unwrap_or("—".into())));
+                        }
+                        1 if saved => {
+                            let spaced = format!("{} / {}", n as i64, max as i64);
+                            let text = if text_width(ui, &spaced) > ui.available_width() { spaced.replace(' ', "") } else { spaced };
+                            bar_text(ui, (n / max.max(1.0)) as f32, pal().accent, 56.0, muted(text));
                         }
                         1 => {
                             bar(ui, (n / max.max(1.0)) as f32, pal().accent, 56.0);
@@ -331,6 +441,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         },
                         4 => {
                             let p = food_pct(h);
+                            if let Some(p) = p.filter(|_| saved) {
+                                let color = if p < food_min / 2.0 { pal().red } else if p < food_min { pal().orange } else { pal().green };
+                                bar_text(ui, (p / 100.0) as f32, color, 44.0, RichText::new(format!("{p:.0}{}", percent(lang))).size(12.0).color(if p < food_min { pal().orange } else { pal().text }));
+                                return;
+                            }
                             if let Some(p) = p {
                                 bar(ui, (p / 100.0) as f32, if p < food_min / 2.0 { pal().red } else if p < food_min { pal().orange } else { pal().green }, 44.0);
                             }
@@ -352,12 +467,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.label(muted(tr(lang, "animals.sheet.no_building")));
                     return;
                 };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(s(h, "name")).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, &building_label(lang, h), pal().accent));
-                });
+                if saved {
+                    // le nom passe à la ligne au lieu d'élargir la carte ou de glisser sous l'étiquette
+                    ui.add(egui::Label::new(RichText::new(s(h, "name")).strong()).wrap());
+                    tag(ui, &building_label(lang, h), pal().accent);
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(s(h, "name")).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| tag(ui, &building_label(lang, h), pal().accent));
+                    });
+                }
                 let muted_now = is_muted(hist, s(h, "id"));
-                if button(ui, tr(lang, if muted_now { "animals.sheet.monitor" } else { "animals.sheet.mute" })).clicked() {
+                // pas d'alertes d'après une sauvegarde : rien à couper
+                if !saved && button(ui, tr(lang, if muted_now { "animals.sheet.monitor" } else { "animals.sheet.mute" })).clicked() {
                     act.mute = Some((format!("husb:{}", s(h, "id")), !muted_now));
                 }
                 ui.add_space(4.0);
@@ -369,13 +491,25 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     for c in clusters {
                         egui::Frame::new().fill(pal().panel2).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let n_c = f(c, "animals") as i64;
-                                ui.label(RichText::new(trn(lang, "animals.group.title", n_c, &[("breed", &subtype_label(lang, s(c, "subType"))), ("n", &n_c)])).size(12.5).strong());
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(trf(lang, "animals.group.price", &[("price", &fmt_int(lang, f(c, "sellPrice")))])).size(12.0).strong().color(pal().accent)));
-                            });
+                            let n_c = f(c, "animals") as i64;
+                            let title = RichText::new(trn(lang, "animals.group.title", n_c, &[("breed", &subtype_label(lang, s(c, "subType"))), ("n", &n_c)])).size(12.5).strong();
+                            if saved {
+                                // sans prix connu : la ligne s'arrête au nombre
+                                match known(c, "sellPrice") {
+                                    Some(p) => pair(ui, title, RichText::new(trf(lang, "animals.group.price", &[("price", &fmt_int(lang, p))])).size(12.0).strong().color(pal().accent)),
+                                    None => {
+                                        ui.add(egui::Label::new(title).wrap());
+                                    }
+                                }
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.label(title);
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(trf(lang, "animals.group.price", &[("price", &fmt_int(lang, f(c, "sellPrice")))])).size(12.0).strong().color(pal().accent)));
+                                });
+                            }
                             let extra = arr(c, "infos").iter().filter(|i| s(i, "title") != "Santé").map(|i| format!("{} {}", s(i, "title").to_lowercase(), s(i, "text"))).collect::<Vec<_>>().join(" · ");
-                            ui.label(muted(trf(lang, "animals.group.details", &[("age", &(f(c, "age") as i64)), ("health", &format!("{:.0}", f(c, "health"))), ("extra", &if extra.is_empty() { String::new() } else { format!(" · {extra}") })])));
+                            let health = if saved && known(c, "health").is_none() { "?".to_string() } else { format!("{:.0}", f(c, "health")) };
+                            ui.label(muted(trf(lang, "animals.group.details", &[("age", &(f(c, "age") as i64)), ("health", &health), ("extra", &if extra.is_empty() { String::new() } else { format!(" · {extra}") })])));
                         });
                         ui.add_space(4.0);
                     }
@@ -398,14 +532,23 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     let group_days = crate::autonomy::food_group_days(h);
                     for (gi, fd) in food.iter().enumerate() {
                         let (v, cap) = (f(fd, "value"), f(fd, "capacity"));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(s(fd, "title")).size(12.0));
+                        if saved {
+                            pair(ui, RichText::new(s(fd, "title")).size(12.0), RichText::new(format!("{} L", fmt_int(lang, v))).size(12.0).strong());
                             if let Some(Some(d)) = group_days.as_ref().and_then(|g| g.get(gi)) {
                                 ui.label(RichText::new(crate::autonomy::describe(lang, crate::autonomy::Estimate::Observed(*d))).size(11.0).color(if *d < 3.0 { pal().orange } else { pal().muted }));
                             }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} L", fmt_int(lang, v))).size(12.0).strong()));
-                        });
-                        bar(ui, (v / cap.max(1.0)) as f32, if v > 0.0 { pal().orange } else { pal().border }, ui.available_width());
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(s(fd, "title")).size(12.0));
+                                if let Some(Some(d)) = group_days.as_ref().and_then(|g| g.get(gi)) {
+                                    ui.label(RichText::new(crate::autonomy::describe(lang, crate::autonomy::Estimate::Observed(*d))).size(11.0).color(if *d < 3.0 { pal().orange } else { pal().muted }));
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(format!("{} L", fmt_int(lang, v))).size(12.0).strong()));
+                            });
+                        }
+                        if !saved || cap > 0.0 {
+                            bar(ui, (v / cap.max(1.0)) as f32, if v > 0.0 { pal().orange } else { pal().border }, ui.available_width());
+                        }
                         ui.add_space(4.0);
                     }
                 }
@@ -413,7 +556,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 ui.label(RichText::new(tr(lang, "animals.section.stocks")).size(10.0).color(pal().faint).strong());
                 if let Some(stw) = h.get("straw") {
                     let (v, cap) = (f(stw, "level"), f(stw, "capacity"));
-                    kv(ui, tr(lang, "animals.straw"), format!("{} / {}", units.qty(lang, "STRAW", v), units.qty(lang, "STRAW", cap)), pal().text);
+                    if saved {
+                        kv_wrapping(ui, tr(lang, "animals.straw"), saved_stock(lang, stw, &|q| units.qty(lang, "STRAW", q)), pal().text);
+                    } else {
+                        kv(ui, tr(lang, "animals.straw"), format!("{} / {}", units.qty(lang, "STRAW", v), units.qty(lang, "STRAW", cap)), pal().text);
+                    }
                     let straw_flow = f(h, "strawPerDay");
                     if straw_flow > 0.0 {
                         ui.label(muted(trf(lang, "animals.sheet.uses_per_day", &[("qty", &units.qty(lang, "STRAW", straw_flow))])));
@@ -422,12 +569,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
                         ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { pal().orange } else { pal().muted }));
                     }
-                    bar(ui, (v / cap.max(1.0)) as f32, pal().green, ui.available_width());
+                    if !saved || cap > 0.0 {
+                        bar(ui, (v / cap.max(1.0)) as f32, pal().green, ui.available_width());
+                    }
                     ui.add_space(4.0);
                 }
                 if let Some(w) = h.get("water") {
                     let (v, cap) = (f(w, "level"), f(w, "capacity"));
-                    kv(ui, tr(lang, "animals.sheet.water_manual"), format!("{} / {}", units.liters(lang, v), units.liters(lang, cap)), if water_pct(h).map(|p| p < settings.rules.water_min).unwrap_or(false) { pal().orange } else { pal().text });
+                    let color = if water_pct(h).map(|p| p < settings.rules.water_min).unwrap_or(false) { pal().orange } else { pal().text };
+                    if saved {
+                        kv_wrapping(ui, tr(lang, "animals.sheet.water_manual"), saved_stock(lang, w, &|q| units.liters(lang, q)), color);
+                    } else {
+                        kv(ui, tr(lang, "animals.sheet.water_manual"), format!("{} / {}", units.liters(lang, v), units.liters(lang, cap)), color);
+                    }
                     let water_flow = f(h, "waterPerDay");
                     if water_flow > 0.0 {
                         ui.label(muted(trf(lang, "animals.sheet.uses_per_day", &[("qty", &units.liters(lang, water_flow))])));
@@ -436,12 +590,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         let urgent = crate::autonomy::days(e).map(|d| d < 3.0).unwrap_or(false);
                         ui.label(RichText::new(crate::autonomy::describe(lang, e)).size(11.0).color(if urgent { pal().orange } else { pal().muted }));
                     }
-                    bar(ui, (v / cap.max(1.0)) as f32, pal().blue, ui.available_width());
+                    if !saved || cap > 0.0 {
+                        bar(ui, (v / cap.max(1.0)) as f32, pal().blue, ui.available_width());
+                    }
                     ui.add_space(4.0);
                 }
-                for o in arr(h, "outputs").iter().filter(|o| f(o, "level") > 0.0) {
+                // depuis une sauvegarde, une quantité absente est inconnue, pas nulle : la ligne le dit
+                for o in arr(h, "outputs").iter().filter(|o| f(o, "level") > 0.0 || (saved && known(o, "level").is_none())) {
                     let (v, cap) = (f(o, "level"), f(o, "capacity"));
-                    kv(ui, s(o, "title"), format!("{} / {}", units.qty(lang, s(o, "fillType"), v), units.qty(lang, s(o, "fillType"), cap)), pal().text);
+                    if saved {
+                        kv_wrapping(ui, s(o, "title"), saved_stock(lang, o, &|q| units.qty(lang, s(o, "fillType"), q)), pal().text);
+                    } else {
+                        kv(ui, s(o, "title"), format!("{} / {}", units.qty(lang, s(o, "fillType"), v), units.qty(lang, s(o, "fillType"), cap)), pal().text);
+                    }
                     // fumier et lisier produits : débit maximal du jeu (multiplié ensuite par l'alimentation des animaux)
                     let made = match s(o, "fillType") {
                         "MANURE" => f(h, "manurePerDay"),
@@ -450,9 +611,17 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     };
                     if made > 0.0 {
                         ui.label(muted(trf(lang, "animals.sheet.makes_per_day", &[("qty", &units.qty(lang, s(o, "fillType"), made))])));
-                        if let Some(t) = crate::autonomy::describe_fill(lang, cap - v, made) {
+                        let measured = !saved || (known(o, "level").is_some() && cap > 0.0);
+                        if let Some(t) = crate::autonomy::describe_fill(lang, cap - v, made).filter(|_| measured) {
                             ui.label(muted(t));
                         }
+                    }
+                    if saved && known(o, "level").is_none() && s(o, "fillType") == "MANURE" {
+                        ui.add(egui::Label::new(RichText::new(tr(lang, "source.manure_hint")).size(11.0).color(pal().faint)).wrap());
+                    }
+                    if saved && cap <= 0.0 {
+                        ui.add_space(4.0);
+                        continue;
                     }
                     bar(ui, (v / cap.max(1.0)) as f32, pal().green, ui.available_width());
                     ui.add_space(4.0);

@@ -340,7 +340,7 @@ mod tests {
         let _ = render((1500.0, 900.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    let _ = crate::pages::farm::show(ui, &guard, Lang::Fr, &[], &hist, None);
+                    let _ = crate::pages::farm::show(ui, &guard, Lang::Fr, &Default::default(), &[], &hist, None);
                 });
             });
         })
@@ -453,6 +453,7 @@ mod tests {
         let dir = out_dir();
         let mut sets = vec![("invented", crate::save::tests::invented_snapshot(None)), ("bank_unread", crate::save::tests::invented_snapshot(Some(false)))];
         sets.push(("fleet", crate::save::tests::invented_fleet("render_farm", Lang::Fr, true, "0.9.2.8")));
+        sets.push(("herds", crate::save::tests::invented_herds("render_farm_herds", Lang::Fr, true, crate::herd::tests::MAP)));
         sets.extend(crate::save::tests::real_snapshot(Lang::Fr, true, true).map(|s| ("real", s)));
         for (name, snap) in &sets {
             let mut hist = crate::history::HistoryView::default();
@@ -460,7 +461,7 @@ mod tests {
                 hist.money = (0..12).map(|i| (4000.0 + 9.0 * i as f64, 100_000.0 + 7000.0 * (i % 5) as f64)).collect();
             }
             for (tag, lang, size) in [("fr", Lang::Fr, (1280.0, 1000.0)), ("fr_small", Lang::Fr, (900.0, 600.0)), ("pl_small", Lang::Pl, (900.0, 1300.0)), ("en", Lang::En, (1280.0, 1000.0))] {
-                window_frame(size, lang, crate::Page::Farm, snap, |ui| { let _ = farm::show(ui, snap, lang, &[], &hist, Some(0.0)); }).save(&dir.join(format!("save_farm_{name}_{tag}.png")));
+                window_frame(size, lang, crate::Page::Farm, snap, |ui| { let _ = farm::show(ui, snap, lang, &Default::default(), &[], &hist, Some(0.0)); }).save(&dir.join(format!("save_farm_{name}_{tag}.png")));
                 let mut st = finances::FinancesState { cumulative: true, pick: None };
                 window_frame((size.0, size.1.max(1000.0)), lang, crate::Page::Finances, snap, |ui| finances::show(ui, snap, lang, &hist, &mut st)).save(&dir.join(format!("save_finances_{name}_{tag}.png")));
             }
@@ -508,9 +509,52 @@ mod tests {
         }
     }
 
-    /// La recherche d'après une sauvegarde trouve les machines, même sans fiche.
+    fn animals_frame(size: (f32, f32), lang: Lang, snap: &Snapshot, selected: &str) -> Frame {
+        use crate::pages::animals;
+        let mut st = animals::AnimalsState { selected: Some(selected.into()), ..Default::default() };
+        let (hist, settings) = (crate::history::HistoryView::default(), Settings { lang, ..Default::default() });
+        window_frame(size, lang, crate::Page::Animals, snap, |ui| assert!(animals::show(ui, snap, lang, &settings, &hist, &mut st).mute.is_none()))
+    }
+
+    /// Animaux de petits élevages inventés : avec leurs fiches, sur une carte aux règles chiffrées, sans le jeu, fichier illisible.
+    #[test]
+    fn render_save_animals_invented() {
+        let dir = out_dir();
+        for lang in Lang::ALL {
+            let make = |tag: &str, game: bool, map: &str| crate::save::tests::invented_herds(&format!("render_{tag}_{lang:?}"), lang, game, map);
+            let full = make("herds_full", true, crate::herd::tests::MAP);
+            for id in ["etable", "bergerie", "dlc", "absent"] {
+                animals_frame((900.0, 1000.0), lang, &full, id).save(&dir.join(format!("save_animals_invented_{id}_{lang:?}.png")));
+            }
+            animals_frame((900.0, 600.0), lang, &full, "etable").save(&dir.join(format!("save_animals_invented_small_{lang:?}.png")));
+            animals_frame((900.0, 1000.0), lang, &make("herds_locked", true, "MapEU"), "etable").save(&dir.join(format!("save_animals_locked_{lang:?}.png")));
+            animals_frame((900.0, 1000.0), lang, &make("herds_bare", false, "MapEU"), "etable").save(&dir.join(format!("save_animals_nogame_{lang:?}.png")));
+        }
+        animals_frame((900.0, 600.0), Lang::Fr, &crate::save::tests::invented_snapshot(None), "").save(&dir.join("save_animals_unread_Fr.png"));
+    }
+
+    /// Les vrais élevages, si `ALMANACH_SAVE_TEST` les désigne : complets, puis sans le jeu ni les mods.
+    #[test]
+    fn render_save_animals_real() {
+        let dir = out_dir();
+        for (name, full) in [("full", true), ("nogame", false)] {
+            for lang in Lang::ALL {
+                let Some(snap) = crate::save::tests::real_snapshot(lang, full, full) else { return };
+                // l'élevage au plus de sortes de stocks, et celui au plus de lots
+                let most = |key: &str| crate::data::list(snap.data("husbandries")).iter().max_by_key(|h| crate::data::arr(h, key).len()).map(|h| crate::data::s(h, "id").to_string()).unwrap();
+                animals_frame((900.0, 600.0), lang, &snap, &most("outputs")).save(&dir.join(format!("save_animals_real_{name}_small_{lang:?}.png")));
+                animals_frame((1280.0, 1100.0), lang, &snap, &most("outputs")).save(&dir.join(format!("save_animals_real_{name}_{lang:?}.png")));
+                animals_frame((1280.0, 1700.0), lang, &snap, &most("clusters")).save(&dir.join(format!("save_animals_real_{name}_lots_{lang:?}.png")));
+            }
+        }
+    }
+
+    /// La recherche d'après une sauvegarde trouve les machines, même sans fiche, et les élevages.
     #[test]
     fn render_save_search() {
+        let herds = crate::save::tests::invented_herds("search_herds", Lang::Fr, true, crate::herd::tests::MAP);
+        let hits = |q: &str| crate::search::hits(&herds, Lang::Fr, &[], q, 10).into_iter().map(|h| (h.cat, h.id)).collect::<Vec<_>>();
+        assert_eq!((hits("etable"), hits("chevres")), (vec![("animals", "etable".to_string())], vec![("animals", "bergerie".to_string())]));
         let dir = out_dir();
         let pages: Vec<(&'static str, &str)> = vec![("nav.finances", "Finances")];
         let snap = crate::save::tests::invented_fleet("render_search", Lang::Fr, true, "0.9.2.8");
@@ -540,9 +584,9 @@ mod tests {
             save.game = (*name == "ready").then(|| "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Farming Simulator 25".into());
             save.wrong_game = *name == "kept";
             for lang in Lang::ALL {
-                window_frame((900.0, 600.0), lang, crate::Page::Animals, snap, |ui| {
+                window_frame((900.0, 600.0), lang, crate::Page::Storage, snap, |ui| {
                     if save.status() == crate::save::Status::Ready {
-                        source::not_read(ui, lang, crate::page_name(lang, crate::Page::Animals));
+                        source::not_read(ui, lang, crate::page_name(lang, crate::Page::Storage));
                     } else {
                         assert!(source::waiting(ui, lang, &save).is_none());
                     }
@@ -914,7 +958,7 @@ mod tests {
             })
             .save(&dir.join(format!("{prefix}_{name}.png")));
         };
-        shot("01_ferme", &mut |ui| { let _ = farm::show(ui, &g, lang, &[], &hist, None); });
+        shot("01_ferme", &mut |ui| { let _ = farm::show(ui, &g, lang, &settings.rules, &[], &hist, None); });
         let mut st = todo::TodoState::default();
         st.selected = Some((todo::Kind::Harvest, first("fields", "id").unwrap_or_else(|| "999".into())));
         shot("02_a_faire", &mut |ui| { let _ = todo::show(ui, &g, lang, &settings, &hist, &mut st); });
@@ -1008,6 +1052,8 @@ mod tests {
         sets.push(("sauvegarde", Arc::new(RwLock::new(crate::save::tests::invented_snapshot(Some(true))))));
         sets.push(("sauvegarde, flotte", Arc::new(RwLock::new(crate::save::tests::invented_fleet("smoke_full", Lang::Fr, true, "0.9.2.8")))));
         sets.push(("sauvegarde, sans jeu", Arc::new(RwLock::new(crate::save::tests::invented_fleet("smoke_bare", Lang::Fr, false, "0.12.2.2")))));
+        sets.push(("sauvegarde, élevages", Arc::new(RwLock::new(crate::save::tests::invented_herds("smoke_herds", Lang::Fr, true, crate::herd::tests::MAP)))));
+        sets.push(("sauvegarde, élevages sans jeu", Arc::new(RwLock::new(crate::save::tests::invented_herds("smoke_herds_bare", Lang::Fr, false, "MapEU")))));
         let settings = Settings::default();
         // des courbes à dessiner (argent, stock, prix) : sans points, le graphique s'arrête avant ses calculs
         let pts: Vec<(f64, f64)> = (0..48).map(|h| (4000.0 + h as f64, h as f64)).collect();
@@ -1049,7 +1095,7 @@ mod tests {
                     st_map.selected = Some((map::Kind::Field, first("fields", "id").unwrap_or_else(|| "999".into())));
                     render(size, 3, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
                         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                            let _ = farm::show(ui, &g, lang, &[], &hist, None);
+                            let _ = farm::show(ui, &g, lang, &settings.rules, &[], &hist, None);
                             let _ = todo::show(ui, &g, lang, &settings, &hist, &mut st_t);
                             contracts::show(ui, &g, lang, &mut st_c);
                             let _ = fields::show(ui, &g, lang, &settings, &hist, &mut st_f);

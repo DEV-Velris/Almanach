@@ -4,7 +4,7 @@ use crate::data::*;
 use crate::history::HistoryView;
 use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
 use crate::icons;
-use crate::settings::Lang;
+use crate::settings::{Lang, Rules};
 use crate::theme::*;
 use eframe::egui::{self, Color32, CornerRadius, RichText};
 use serde_json::Value;
@@ -224,36 +224,75 @@ fn saved_kpis(snap: &Snapshot, lang: Lang) -> [(&'static str, String, String); 4
     ]
 }
 
-/// « À surveiller » d'après une sauvegarde : les machines seulement. Rend le véhicule cliqué.
-fn saved_watch(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) -> Option<String> {
-    use super::vehicles::{fuel_low, needs_repair, title};
+/// Une chose à surveiller : (raison, nom, écran, identifiant).
+type Watch = (&'static str, String, &'static str, String);
+
+/// Les lignes d'une catégorie, groupées par raison. Rend l'écran et l'objet cliqués.
+fn watch_rows(ui: &mut egui::Ui, lang: Lang, rows: &[Watch]) -> Option<(&'static str, String)> {
     const SHOWN: usize = 5;
     let mut clicked = None;
-    let all = list(snap.data("vehicles"));
-    let repair = all.iter().filter(|v| needs_repair(v)).map(|v| (v, "vehicles.filter.repair"));
-    let fuel = all.iter().filter(|v| fuel_low(v)).map(|v| (v, "vehicles.filter.fuel_low"));
-    let rows: Vec<_> = repair.chain(fuel).collect();
     let mut heading = "";
-    for (v, reason) in rows.iter().take(SHOWN) {
+    for (reason, name, page, id) in rows.iter().take(SHOWN) {
         // la raison en titre de groupe : le nom garde toute la largeur
         if heading != *reason {
             heading = reason;
             ui.label(RichText::new(tr(lang, reason)).size(11.0).strong().color(pal().orange));
         }
         let widths = col_widths(ui.available_width(), &[1.0]);
-        let resp = table_row(ui, &widths, 28.0, false, |_, ui| cell_text(ui, RichText::new(title(lang, v)).size(12.5)));
+        let resp = table_row(ui, &widths, 28.0, false, |_, ui| cell_text(ui, RichText::new(name).size(12.5)));
         if resp.clicked() {
-            clicked = Some(s(v, "id").to_string());
+            clicked = Some((*page, id.clone()));
         }
     }
     if rows.len() > SHOWN {
         ui.label(muted(trf(lang, "source.watch_more", &[("n", &(rows.len() - SHOWN))])));
     }
-    if rows.is_empty() {
-        ui.add(egui::Label::new(muted(tr(lang, "source.watch_none"))).wrap());
+    clicked
+}
+
+/// Les élevages à surveiller, avec les mêmes seuils que les alertes du mode mod. Le niveau passe devant le nom : il reste lisible
+/// quand la colonne est étroite.
+fn herds_to_watch(snap: &Snapshot, lang: Lang, rules: &Rules) -> Vec<Watch> {
+    let mut found: Vec<Alert> = crate::alerts::compute(snap, rules, &[], &Default::default()).into_iter().filter(|a| a.category() == "animals").collect();
+    let reason = |a: &Alert| match a.kind.as_str() {
+        "food" | "fooddays" => "source.watch_food",
+        "water" | "waterdays" => "source.watch_water",
+        _ => "source.watch_straw",
+    };
+    let order = ["source.watch_food", "source.watch_water", "source.watch_straw"];
+    found.sort_by_key(|a| order.iter().position(|r| *r == reason(a))); // tri stable : le plus urgent reste devant
+    let level = |a: &Alert| match a.kind.as_str() {
+        "fooddays" | "waterdays" => crate::autonomy::describe(lang, crate::autonomy::Estimate::Observed(a.value)),
+        _ => format!("{:.0}{}", a.value, percent(lang)),
+    };
+    found.iter().map(|a| (reason(a), format!("{} · {}", level(a), a.subject), "animals", a.id.clone())).collect()
+}
+
+/// « À surveiller » d'après une sauvegarde : les élevages et les machines. Rend l'écran et l'objet cliqués.
+fn saved_watch(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, save: &crate::save::SaveView) -> Option<(&'static str, String)> {
+    use super::vehicles::{fuel_low, needs_repair, title};
+    let all = list(snap.data("vehicles"));
+    let machine = |v: &Value, reason| (reason, title(lang, v), "machines", s(v, "id").to_string());
+    let repair = all.iter().filter(|v| needs_repair(v)).map(|v| machine(v, "vehicles.filter.repair"));
+    let machines: Vec<Watch> = repair.chain(all.iter().filter(|v| fuel_low(v)).map(|v| machine(v, "vehicles.filter.fuel_low"))).collect();
+    let herds = herds_to_watch(snap, lang, rules);
+    let clicked = watch_rows(ui, lang, &herds);
+    let clicked = watch_rows(ui, lang, &machines).or(clicked);
+    let mut note = |key: &str| {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(muted(tr(lang, key))).wrap());
+    };
+    if save.no_animals {
+        note("source.no_animals");
+    } else if herds.is_empty() {
+        note("source.watch_no_herd");
     }
-    ui.add_space(4.0);
-    ui.add(egui::Label::new(muted(tr(lang, "source.watch_rest"))).wrap());
+    if save.no_vehicles {
+        note("source.no_vehicles");
+    } else if machines.is_empty() {
+        note("source.watch_none");
+    }
+    note("source.watch_rest");
     clicked
 }
 
@@ -275,8 +314,9 @@ fn saved_machines(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
     ui.add(egui::Label::new(muted(tr(lang, "source.machines_note"))).wrap());
 }
 
-pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hist: &HistoryView, money_start: Option<f64>) -> Option<String> {
-    let mut open_vehicle: Option<String> = None;
+/// Rend l'écran et l'objet que le joueur veut ouvrir (« machines » ou « animals », identifiant).
+pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alerts: &[Alert], hist: &HistoryView, money_start: Option<f64>) -> Option<(&'static str, String)> {
+    let mut open: Option<(&'static str, String)> = None;
     let farm = snap.data("farm");
     let money = f(farm, "money");
     let counts = farm.get("counts").unwrap_or(&Value::Null);
@@ -394,12 +434,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
             if saved {
                 ui.label(RichText::new(tr(lang, ["watch.title", "contracts.title", "source.machines"][i])).strong());
                 ui.add_space(6.0);
-                let no_vehicles = snap.save.as_ref().is_some_and(|save| save.no_vehicles);
+                let save = snap.save.as_deref().unwrap();
                 match i {
-                    0 | 2 if no_vehicles => {
+                    0 => open = saved_watch(ui, snap, lang, rules, save).or(open.take()),
+                    2 if save.no_vehicles => {
                         ui.add(egui::Label::new(muted(tr(lang, "source.no_vehicles"))).wrap());
                     }
-                    0 => open_vehicle = saved_watch(ui, snap, lang).or(open_vehicle.take()),
                     2 => saved_machines(ui, snap, lang),
                     // rien n'est lu ici pour l'instant : le dire, plutôt que « aucun contrat »
                     _ => {
@@ -538,7 +578,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
                             ui.painter().set(bg, egui::Shape::rect_filled(rect, 6.0, pal().panel2));
                         }
                         if resp.clicked() {
-                            open_vehicle = Some(s(v, "id").to_string());
+                            open = Some(("machines", s(v, "id").to_string()));
                         }
                         ui.add_space(8.0);
                     }
@@ -547,7 +587,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, alerts: &[Alert], hi
         });
     });
     let _ = CornerRadius::same(0);
-    open_vehicle
+    open
 }
 
 fn list_len(v: &Value, key: &str) -> usize {

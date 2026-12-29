@@ -253,6 +253,13 @@ fn report(snap: &Snapshot, lang: Lang, save: &SaveView) -> Vec<(String, String)>
             add("source.diag_absent_mods", absent.into_iter().collect::<Vec<_>>().join(", "));
         }
     }
+    let herds = list(snap.data("husbandries"));
+    if save.no_animals {
+        add("nav.animals", tr(lang, "source.no_animals").into());
+    } else if !herds.is_empty() {
+        add("source.diag_barns", format!("{} / {}", herds.iter().filter(|h| s(h, "sheet").is_empty()).count(), herds.len()));
+        add("source.diag_rules", tr(lang, if herds.iter().any(|h| !s(h, "rules").is_empty()) { "source.diag_not_found" } else { "source.diag_found" }).into());
+    }
     let rules = snap.data("rules");
     if !rules.is_null() {
         for (name, key) in [("Bank And Credit", "bank"), ("Advanced Damage System", "ads")] {

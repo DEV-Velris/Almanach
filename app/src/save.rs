@@ -1,6 +1,6 @@
 //! Lecture directe d'une sauvegarde FS25 (dossier `savegameN` ou zip d'un serveur), sans le mod et en lecture seule.
-//! Les fichiers XML sont traduits dans les mêmes sections que celles du mod (`farm`, `finances`, `rules`, `bank`, et `vehicles` dans
-//! `fleet.rs`) : les écrans ne changent pas de source, ils savent seulement (par `Snapshot::save`) que certaines valeurs manquent.
+//! Les fichiers XML sont traduits dans les mêmes sections que celles du mod (`farm`, `finances`, `rules`, `bank`, `vehicles` dans
+//! `fleet.rs` et `husbandries` dans `herd.rs`) : les écrans ne changent pas de source, ils savent seulement (par `Snapshot::save`) que certaines valeurs manquent.
 //! Une valeur absente de la sauvegarde est ABSENTE de la section, jamais mise à 0.
 //!
 //! Un zip vient d'un serveur, donc non fiable : lu en mémoire, chaque entrée est bornée, et rien n'est écrit sur le disque.
@@ -24,9 +24,14 @@ const FARMLAND: &str = "farmland.xml";
 const FIELDS: &str = "fields.xml";
 const BANK: &str = "bankCredit.xml";
 pub const VEHICLES: &str = "vehicles.xml";
+pub const PLACEABLES: &str = "placeables.xml";
+/// Réglages du mod Animal Food Calculator, qui peut changer la consommation des animaux.
+const FOOD_SCALING: &str = "afcConsumptionScaling.xml";
 /// Les fichiers lus. Les trois premiers sont indispensables.
-const WANTED: [&str; 7] = [CAREER, FARMS, ENVIRONMENT, FARMLAND, FIELDS, BANK, VEHICLES];
+const WANTED: [&str; 9] = [CAREER, FARMS, ENVIRONMENT, FARMLAND, FIELDS, BANK, VEHICLES, PLACEABLES, FOOD_SCALING];
 const REQUIRED: usize = 3;
+/// Un de ces fichiers illisible n'empêche pas de lire le reste.
+const SPARE: [&str; 3] = [VEHICLES, PLACEABLES, FOOD_SCALING];
 
 /// Taille maximale d'un fichier lu (les vrais font moins de 1 Mo).
 const MAX_FILE: u64 = 16 * 1024 * 1024;
@@ -114,7 +119,9 @@ pub struct SaveView {
     pub problem: Option<Problem>,
     /// `vehicles.xml` est absent ou illisible ; le reste de la sauvegarde s'affiche quand même
     pub no_vehicles: bool,
-    /// dossier du jeu installé, d'où viennent les fiches des véhicules
+    /// la même chose pour `placeables.xml`, où sont les élevages
+    pub no_animals: bool,
+    /// dossier du jeu installé, d'où viennent les fiches des véhicules et des bâtiments
     pub game: Option<PathBuf>,
     /// le jeu n'est pas dans le dossier saisi par le joueur
     pub wrong_game: bool,
@@ -195,9 +202,9 @@ fn observe(path: &Path) -> Result<Place, Problem> {
     Ok(Place { path: dir, zip: false, stamp })
 }
 
-/// `read_bounded` pour un fichier de la sauvegarde. Des véhicules illisibles n'empêchent pas de lire le reste : texte vide.
+/// `read_bounded` pour un fichier de la sauvegarde. Un fichier de `SPARE` illisible donne un texte vide.
 fn read_wanted(source: impl Read, name: &'static str) -> Result<String, Problem> {
-    read_bounded(source, name).or_else(|p| if name == VEHICLES { Ok(String::new()) } else { Err(p) })
+    read_bounded(source, name).or_else(|p| if SPARE.contains(&name) { Ok(String::new()) } else { Err(p) })
 }
 
 pub fn read_bounded(source: impl Read, name: &'static str) -> Result<String, Problem> {
@@ -597,6 +604,21 @@ fn vehicles(files: &Files, farm: i64, catalog: &mut Catalog) -> Option<Value> {
     crate::fleet::section(files.get(VEHICLES)?, farm, &mods(files), catalog)
 }
 
+/// La section des élevages ; `None` si `placeables.xml` est absent ou illisible.
+fn husbandries(files: &Files, farm: i64, catalog: &mut Catalog) -> Option<Value> {
+    let career = parse(files, CAREER, "careerSavegame").ok()?;
+    let env = parse(files, ENVIRONMENT, "environment").ok()?;
+    let clock = Clock::read(env.root_element())?;
+    let ctx = crate::herd::Context {
+        farm,
+        map_id: child(career.root_element(), "settings").and_then(|s| child(s, "mapId")).and_then(|m| m.text()).unwrap_or("").trim(),
+        days_per_period: clock.days_per_period as f64,
+        mods: &mods(files),
+        scaling: files.get(FOOD_SCALING).map(String::as_str),
+    };
+    crate::herd::section(files.get(PLACEABLES)?, &ctx, catalog)
+}
+
 // --- suivi --------------------------------------------------------------------------------------------------------------
 
 struct Content {
@@ -722,6 +744,9 @@ impl Follower {
             let fleet = vehicles(&content.files, id, &mut self.catalog);
             self.view.no_vehicles = fleet.is_none();
             b.sections.extend(fleet.map(|v| ("vehicles", v)));
+            let herds = husbandries(&content.files, id, &mut self.catalog);
+            self.view.no_animals = herds.is_none();
+            b.sections.extend(herds.map(|v| ("husbandries", v)));
         }
         let key = farm.map(|id| format!("sauvegarde-{}-f{id}", content.info.id)).unwrap_or_default();
         let modified = content.modified;

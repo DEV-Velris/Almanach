@@ -1,9 +1,11 @@
-//! Fiches XML des véhicules (nom, marque, catégorie, prix, moteur, capacités), quand on lit une sauvegarde sans le mod.
+//! Fiches XML des véhicules (nom, marque, catégorie, prix, moteur, capacités) et des bâtiments d'élevage, et règles des animaux de la
+//! carte, quand on lit une sauvegarde sans le mod.
 //! Elles viennent du jeu installé (`data/…`) et des mods du joueur (`$moddir$NomDuMod/…`, zip ou dossier) ; rien n'est extrait
 //! ni modifié. Les DLC sont chiffrés : leurs fiches restent inconnues (`Missing::Dlc`).
 //!
 //! Fiches et zips viennent de tiers : tailles bornées, aucun chemin ne sort de son dossier, une fiche illisible est une fiche
 //! absente. Seules les fiches demandées sont lues, puis gardées en mémoire tant que leurs fichiers ne changent pas.
+use crate::herd::{AnimalRules, Barn};
 use crate::i18n::tr;
 use crate::save::{child, children, clean, document, number, read_bounded};
 use crate::settings::Lang;
@@ -35,6 +37,8 @@ pub enum Missing {
     NoMod,
     /// fichier absent, illisible, mal formé ou trop gros
     Unreadable,
+    /// dans l'archive chiffrée du jeu (`$dataS`)
+    Locked,
 }
 
 impl Missing {
@@ -44,6 +48,7 @@ impl Missing {
             Missing::NoGame => "no_game",
             Missing::NoMod => "no_mod",
             Missing::Unreadable => "unreadable",
+            Missing::Locked => "locked",
         }
     }
 }
@@ -112,7 +117,7 @@ impl Sheet {
 
 /// Élément XML recopié : une fiche avec `parentFile` part de celle du parent, qu'elle modifie.
 #[derive(Clone, Debug, Default)]
-struct El {
+pub struct El {
     name: String,
     attrs: Vec<(String, String)>,
     text: String,
@@ -120,7 +125,7 @@ struct El {
 }
 
 impl El {
-    fn copy(node: Node, depth: usize) -> Option<El> {
+    pub fn copy(node: Node, depth: usize) -> Option<El> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -132,19 +137,19 @@ impl El {
         })
     }
 
-    fn attr(&self, name: &str) -> Option<&str> {
+    pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 
-    fn number(&self, name: &str) -> Option<f64> {
+    pub fn number(&self, name: &str) -> Option<f64> {
         self.attr(name).and_then(number)
     }
 
-    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a El> {
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a El> {
         self.children.iter().filter(move |c| c.name == name)
     }
 
-    fn at(&self, path: &[&str]) -> Option<&El> {
+    pub fn at(&self, path: &[&str]) -> Option<&El> {
         path.iter().try_fold(self, |el, name| el.children.iter().find(|c| c.name == *name))
     }
 
@@ -572,6 +577,9 @@ pub struct Catalog {
     order: Vec<usize>,
     scanned: Option<Instant>,
     sheets: HashMap<String, Result<Arc<Sheet>, Missing>>,
+    barns: HashMap<String, Result<Arc<Barn>, Missing>>,
+    /// (carte, règles de ses animaux)
+    rules: Option<(String, Arc<AnimalRules>)>,
     /// mods cherchés pour les fiches en mémoire, parents compris : seuls leurs changements comptent
     used: BTreeSet<String>,
     open: HashMap<String, Option<OpenMod>>,
@@ -579,11 +587,22 @@ pub struct Catalog {
 
 impl Default for Catalog {
     fn default() -> Self {
-        Catalog { lang: Lang::En, wanted: String::new(), places: Places::default(), order: Vec::new(), scanned: None, sheets: HashMap::new(), used: BTreeSet::new(), open: HashMap::new() }
+        Catalog { lang: Lang::En, wanted: String::new(), places: Places::default(), order: Vec::new(), scanned: None, sheets: HashMap::new(), barns: HashMap::new(), rules: None, used: BTreeSet::new(), open: HashMap::new() }
     }
 }
 
 impl Catalog {
+    pub fn lang(&self) -> Lang {
+        self.lang
+    }
+
+    /// Oublie ce qui a été lu.
+    fn forget(&mut self) {
+        self.sheets.clear();
+        self.barns.clear();
+        self.rules = None;
+    }
+
     /// Suit les réglages et les dossiers. Renvoie true si des fiches peuvent avoir changé : elles seront relues.
     pub fn refresh(&mut self, lang: Lang, game_dir: &str, docs: impl FnOnce() -> Vec<PathBuf>) -> bool {
         let wanted = game_dir.trim().trim_matches('"');
@@ -603,7 +622,7 @@ impl Catalog {
         let find = |p: &Places, order: &[usize], name: &str| order.iter().filter_map(|i| p.folders.get(*i)).chain(&p.folders).find_map(|f| f.get(name)).cloned();
         let changed = asked || old.game != self.places.game || self.used.iter().any(|m| find(&old, &self.order, m) != find(&self.places, &self.order, m));
         if changed {
-            self.sheets.clear();
+            self.forget();
             self.used.clear();
         }
         changed
@@ -627,7 +646,7 @@ impl Catalog {
         order.sort_by_key(|i| std::cmp::Reverse(score(i)));
         if order != self.order {
             self.order = order;
-            self.sheets.clear();
+            self.forget();
         }
     }
 
@@ -642,9 +661,68 @@ impl Catalog {
         if let Some(known) = self.sheets.get(&key) {
             return known.clone();
         }
-        let sheet = self.load(file, None, None, 0).map(|(root, name)| Arc::new(self.extract(&root, name.as_deref())));
+        let sheet = self.load(file, None, None, 0, "vehicle").map(|(root, name)| Arc::new(self.extract(&root, name.as_deref())));
         self.sheets.insert(key, sheet.clone());
         sheet
+    }
+
+    /// La fiche d'un bâtiment désignée par la sauvegarde.
+    pub fn barn(&mut self, file: &str) -> Result<Arc<Barn>, Missing> {
+        let key = file.to_lowercase();
+        if let Some(known) = self.barns.get(&key) {
+            return known.clone();
+        }
+        let barn = self.load(file, None, None, 0, "placeable").map(|(root, name)| {
+            let title = self.title(root.at(&["storeData"]), name.as_deref());
+            Arc::new(Barn::read(&root, title))
+        });
+        self.barns.insert(key, barn.clone());
+        barn
+    }
+
+    /// Les règles des animaux de la carte : `map_id` est « MapEU » pour une carte du jeu, « NomDuMod.Carte » sinon.
+    pub fn animal_rules(&mut self, map_id: &str) -> Arc<AnimalRules> {
+        if let Some((_, rules)) = self.rules.as_ref().filter(|(id, _)| id == map_id) {
+            return rules.clone();
+        }
+        let mut rules = AnimalRules::default();
+        match self.map_animals(map_id) {
+            Err(why) => (rules.animals, rules.food) = (Some(why), Some(why)),
+            Ok((animals, base, folder)) => {
+                let tree = |c: &mut Catalog, el: Option<&El>, root: &str| {
+                    let file = el.and_then(|a| a.attr("filename")).ok_or(Missing::Locked)?; // sans déclaration : les règles du jeu
+                    if file.trim().get(..7).is_some_and(|p| p.eq_ignore_ascii_case("$dataS/")) {
+                        return Err(Missing::Locked);
+                    }
+                    c.tree(file, base.as_deref(), Some(&folder), root).map(|(el, ..)| el)
+                };
+                match tree(self, Some(&animals), "animals") {
+                    Ok(el) => rules.read_animals(&el),
+                    Err(why) => rules.animals = Some(why),
+                }
+                match tree(self, animals.at(&["food"]), "animalFood") {
+                    Ok(el) => rules.read_food(&el, &mut |title| self.text(title, "", base.as_deref())),
+                    Err(why) => rules.food = Some(why),
+                }
+            }
+        }
+        let rules = Arc::new(rules);
+        self.rules = Some((map_id.to_string(), rules.clone()));
+        rules
+    }
+
+    /// L'élément `<animals>` du fichier de la carte (vide s'il n'y en a pas), le mod d'où elle vient et le dossier de ce fichier.
+    fn map_animals(&mut self, map_id: &str) -> Result<(El, Option<String>, Vec<String>), Missing> {
+        let (file, base) = match map_id.split_once('.') {
+            None => (format!("data/maps/{map_id}/{map_id}.xml"), None),
+            Some((name, id)) => {
+                let (desc, ..) = self.tree("modDesc.xml", Some(name), None, "modDesc")?;
+                let map = desc.at(&["maps"]).and_then(|m| m.all("map").find(|m| m.attr("id") == Some(id))).ok_or(Missing::Unreadable)?;
+                (map.attr("configFilename").ok_or(Missing::Unreadable)?.to_string(), Some(name))
+            }
+        };
+        let (map, base, folder) = self.tree(&file, base, None, "map")?;
+        Ok((map.at(&["animals"]).cloned().unwrap_or_default(), base, folder))
     }
 
     fn open(&mut self, name: &str) -> Option<&mut OpenMod> {
@@ -675,8 +753,8 @@ impl Catalog {
         }
     }
 
-    /// L'arbre d'une fiche, parents appliqués, et le mod d'où elle vient. `folder` : dossier de la fiche qui la cite.
-    fn load(&mut self, file: &str, base: Option<&str>, folder: Option<&[String]>, depth: usize) -> Result<(El, Option<String>), Missing> {
+    /// L'arbre d'un fichier dont la racine s'appelle `kind`, le mod d'où il vient et son dossier. `folder` : dossier du fichier qui le cite.
+    fn tree(&mut self, file: &str, base: Option<&str>, folder: Option<&[String]>, kind: &str) -> Result<(El, Option<String>, Vec<String>), Missing> {
         let mut loc = locate(file, base).ok_or(Missing::Unreadable)?;
         if let Loc::Mod(name, _) = &loc {
             self.used.insert(name.to_lowercase());
@@ -692,18 +770,25 @@ impl Catalog {
         }
         let text = text?;
         let doc = document(&text).ok_or(Missing::Unreadable)?;
-        let root = El::copy(doc.root_element(), 0).filter(|r| r.name == "vehicle").ok_or(Missing::Unreadable)?;
-        let (name, parts) = match loc {
+        let root = El::copy(doc.root_element(), 0).filter(|r| r.name == kind).ok_or(Missing::Unreadable)?;
+        let (name, mut parts) = match loc {
             Loc::Mod(name, parts) => (Some(name), parts),
             Loc::Game(parts) => (None, parts),
             Loc::Dlc => return Err(Missing::Dlc),
         };
+        parts.pop();
+        Ok((root, name, parts))
+    }
+
+    /// L'arbre d'une fiche, parents appliqués, et le mod d'où elle vient.
+    fn load(&mut self, file: &str, base: Option<&str>, folder: Option<&[String]>, depth: usize, kind: &str) -> Result<(El, Option<String>), Missing> {
+        let (root, name, folder) = self.tree(file, base, folder, kind)?;
         let Some(parent) = root.at(&["parentFile"]) else { return Ok((root, name)) };
         if depth >= MAX_PARENTS {
             return Err(Missing::Unreadable);
         }
         let from = parent.attr("xmlFilename").ok_or(Missing::Unreadable)?;
-        let (mut merged, _) = self.load(from, name.as_deref(), Some(&parts[..parts.len() - 1]), depth + 1)?;
+        let (mut merged, _) = self.load(from, name.as_deref(), Some(&folder), depth + 1, kind)?;
         let mut budget = MAX_CREATED;
         for change in parent.at(&["attributes"]).into_iter().flat_map(|a| &a.children) {
             match (change.name.as_str(), change.attr("path"), change.attr("value")) {
@@ -753,15 +838,17 @@ impl Catalog {
         own.filter(|title| *title != code || known_brand(&code).is_none()).unwrap_or_else(|| brand_title(&code))
     }
 
+    /// Nom de magasin : <name>Texte</name>, ou un élément par langue.
+    fn title(&mut self, store: Option<&El>, name: Option<&str>) -> String {
+        let Some(title) = store.and_then(|s| s.at(&["name"])) else { return String::new() };
+        let by_lang = languages(self.lang).iter().find_map(|l| title.at(&[l])).or(title.children.first());
+        let raw = if title.text.is_empty() { by_lang.map(|e| e.text.as_str()).unwrap_or("") } else { title.text.as_str() };
+        self.text(raw, title.attr("params").unwrap_or(""), name)
+    }
+
     fn extract(&mut self, root: &El, name: Option<&str>) -> Sheet {
         let store = root.at(&["storeData"]);
         let value = |key: &str| store.and_then(|s| s.at(&[key])).map(|e| e.text.as_str()).unwrap_or("");
-        let title = store.and_then(|s| s.at(&["name"]));
-        let raw = title.map(|t| {
-            // <name>Texte</name>, ou un élément par langue
-            let by_lang = languages(self.lang).iter().find_map(|l| t.at(&[l])).or(t.children.first());
-            if t.text.is_empty() { by_lang.map(|e| e.text.as_str()).unwrap_or("") } else { t.text.as_str() }
-        });
         let mut found: Vec<(&str, &El)> = Vec::new();
         root.each(&mut |el| found.extend(el.name.strip_suffix("Configuration").filter(|n| !n.is_empty()).map(|n| (n, el))));
         let mut items: HashMap<String, Vec<Item>> = HashMap::new();
@@ -781,7 +868,7 @@ impl Catalog {
         let motors = variants("motor");
         let units = variants("fillUnit").iter().map(|u| u.at(&["fillUnits"]).into_iter().flat_map(|f| f.all("fillUnit")).map(|f| f.number("capacity")).collect()).collect();
         Sheet {
-            name: self.text(raw.unwrap_or(""), title.and_then(|t| t.attr("params")).unwrap_or(""), name),
+            name: self.title(store, name),
             brand: self.brand(value("brand"), name),
             category: value("category").split_whitespace().next().unwrap_or("").to_uppercase(),
             price: number(value("price")),
@@ -831,7 +918,7 @@ fn readable(key: &str) -> String {
     out
 }
 
-/// Textes du jeu utilisés dans les noms de véhicules. Les siens sont dans une archive illisible : ce sont nos traductions, et le jeu
+/// Textes du jeu utilisés dans les noms de véhicules et de bâtiments d'élevage, et groupes d'aliments. Les siens sont dans une archive illisible : ce sont nos traductions, et le jeu
 /// peut dire autrement.
 const GAME_TEXTS: &[(&str, &str)] = &[
     ("shopItem_frontloaderBaleFork", "vehicles.game.bale_fork"),
@@ -877,6 +964,33 @@ const GAME_TEXTS: &[(&str, &str)] = &[
     ("configuration_inputAttacherFrontLoader", "vehicles.game.front_loader"),
     ("configuration_inputAttacherTeleLoaders", "vehicles.game.telehandler"),
     ("configuration_inputAttacherWheelLoader", "vehicles.game.wheel_loader"),
+    ("storeItem_animalBarnCowSmall", "animals.game.cow_small"),
+    ("storeItem_animalBarnCowMedium", "animals.game.cow_medium"),
+    ("storeItem_animalBarnCowBig", "animals.game.cow_big"),
+    ("storeItem_animalBarnCowBigDairyFeed", "animals.game.cow_big"),
+    ("storeItem_animalBarnCowBigVector", "animals.game.cow_big"),
+    ("storeItem_animalBarnPigSmall", "animals.game.pig_small"),
+    ("storeItem_animalBarnPigMedium", "animals.game.pig_medium"),
+    ("storeItem_animalBarnPigBig", "animals.game.pig_big"),
+    ("storeItem_animalBarnSheepSmall", "animals.game.sheep_small"),
+    ("storeItem_animalBarnSheepMedium", "animals.game.sheep_medium"),
+    ("storeItem_animalBarnSheepBig", "animals.game.sheep_big"),
+    ("storeItem_animalBarnHorseSmall", "animals.game.horse_small"),
+    ("storeItem_animalBarnHorseMedium", "animals.game.horse_medium"),
+    ("storeItem_animalBarnHorseBig", "animals.game.horse_big"),
+    ("storeItem_animalBarnChickenSmall", "animals.game.chicken_small"),
+    ("storeItem_animalBarnChickenBig", "animals.game.chicken_big"),
+    ("storeItem_bricksShedChicken", "animals.game.chicken_big"),
+    ("storeItem_bricksShedPigs", "animals.game.pig_medium"),
+    ("fillTypeGroup_forage", "animals.food.forage"),
+    ("fillTypeGroup_silage", "animals.food.silage"),
+    ("fillTypeGroup_hay", "animals.food.hay"),
+    ("fillTypeGroup_grass", "animals.food.grass"),
+    ("fillTypeGroup_base", "animals.food.base"),
+    ("fillTypeGroup_bulk", "animals.food.base"),
+    ("fillTypeGroup_grain", "animals.food.grain"),
+    ("fillTypeGroup_protein", "animals.food.protein"),
+    ("fillTypeGroup_earth", "animals.food.roots"),
 ];
 
 fn game_text(lang: Lang, key: &str) -> Option<&'static str> {
