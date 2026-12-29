@@ -2,9 +2,11 @@
 
 [English](README.md) · **Français**
 
+**[Télécharger](https://github.com/DEV-Velris/Almanach/releases/latest)** (dernière version, Windows)
+
 Un tableau de bord local pour ta ferme **Farming Simulator 25**. Un petit mod en lecture seule écrit les données de la ferme dans des fichiers JSON ; une application Windows native les lit et affiche toute la ferme sur un second écran, avec un historique que le jeu ne conserve pas.
 
-- **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas de navigateur intégré. Le seul accès réseau est la recherche de mise à jour (github.com, rien de ta partie n'est envoyé), et tu peux la désactiver. L'application est un seul exécutable d'environ 18 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
+- **Tout reste sur ton PC.** Pas de serveur, pas de compte, pas de navigateur intégré. Le seul accès réseau de l'application est la recherche de mise à jour (github.com, rien de ta partie n'est envoyé), et tu peux la désactiver. Une option, **désactivée par défaut**, partage quelque chose : si tu actives l'affichage Discord, Almanach transmet quelques lignes sur ta partie au Discord de ton PC, et Discord les publie sur ton profil (voir *Discord* plus bas). L'application est un seul exécutable d'environ 18 Mo (egui, Rust) et consomme environ 90 Mo de RAM.
 - **Lecture seule.** Le mod ne modifie jamais ta partie. Il observe.
 - Interface en **français, anglais et polonais**, avec une page Paramètres (unités, langue, seuils, notifications).
 - Développé et testé sur la carte **Le Mechet** en solo, avec Precision Farming, Advanced Damage System, Bank And Credit et un mod litres → tonnes, et essayé aussi sur **Catuaí** (la carte du DLC Beans & Alpacas) et **Kinlaig** (la carte du DLC Highlands Fishing). Toutes les cartes se chargent ; l'écran Carte affiche un fond pour la plupart d'entre elles (voir *Fonds de carte* plus bas).
@@ -92,6 +94,9 @@ Contrats disponibles et acceptés avec la récompense, le coût du matériel lou
 Un journal des alertes encore vraies (récolte prête, herbes, pH bas, nourriture, eau ou paille basse, contrats qui expirent, carburant, silos presque pleins, usines arrêtées ou à sec, prélèvements de prêts, grande demande, pluie annoncée alors que des champs sont prêts, silo-couloir fermenté). Chaque règle a un interrupteur et un seuil ; le pH visé suit le type de sol de Precision Farming, et les herbes des champs récoltés ou vides ne sont signalées que si tu le demandes. Les seuils de stock d'une usine (ou d'une de ses entrées et sorties) peuvent être réglés pour cette usine seule. L'alerte **eau** ne concerne que les bâtiments avec une cuve que tu remplis à la main : avec l'eau automatique, rien ne peut manquer et rien n'est signalé. Tu peux **mettre une alerte en sourdine** de 1 à 30 jours de jeu ou ne plus surveiller un bâtiment ou une usine. Notifications Windows en option, regroupées quand plusieurs alertes arrivent ensemble.
 
 ![Alertes](docs/screenshots/12-alerts.png)
+
+### Discord
+En option, désactivé par défaut (Paramètres → Discord) : ton profil Discord montre la machine que tu conduis ou « À pied », la carte et les heures passées sur la partie, en alternance avec la date et la météo du jeu, et la durée de la session. Deux boutons mènent à Almanach et à son serveur d'aide ; le second peut être masqué ou remplacé par ton propre lien. Jamais d'argent, de prêt, de nom de joueur ni de fichier. Il faut l'application Discord de bureau ; tout disparaît quand le jeu est fermé. Sans le mod, quand Almanach lit une sauvegarde, l'affichage est réduit : la carte et les heures passées de la sauvegarde choisie, en alternance avec sa date dans le jeu, et le temps depuis que le jeu a été détecté, seulement quand FS25 tourne sur ce PC.
 
 ### Et aussi
 - **Recherche avec `Ctrl+K`** depuis n'importe où : un numéro de champ, un nom de véhicule, un bâtiment, un contrat, un écran.

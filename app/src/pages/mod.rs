@@ -3,6 +3,7 @@ pub mod animals;
 pub mod appearance;
 pub mod contracts;
 pub mod diagnostic;
+pub mod discord;
 pub mod farm;
 pub mod fields;
 pub mod bank;

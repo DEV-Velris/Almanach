@@ -19,7 +19,7 @@ pub fn career(name: &str, mods: &str) -> String {
 fn farm(id: i64, name: &str, money: f64, loan: f64) -> String {
     format!(
         "<farm farmId=\"{id}\" name=\"{name}\" loan=\"{loan}\" money=\"{money}\"><finances><stats day=\"0\"><soldMilk>300.5</soldMilk><wagePayment>-100</wagePayment><newVehiclesCost>-1000</newVehiclesCost></stats>\
-         <stats day=\"2\"><propertyMaintenance>-60</propertyMaintenance><soldMilk>20</soldMilk></stats><stats day=\"1\"><propertyMaintenance>-50</propertyMaintenance><soldMilk>10</soldMilk></stats></finances></farm>"
+         <stats day=\"2\"><propertyMaintenance>-60</propertyMaintenance><soldMilk>20</soldMilk></stats><stats day=\"1\"><propertyMaintenance>-50</propertyMaintenance><soldMilk>10</soldMilk></stats></finances><statistics><playTime>7265.5</playTime></statistics></farm>"
     )
 }
 
@@ -93,6 +93,7 @@ fn sections_hold_what_the_save_gives_and_nothing_else() {
     let history = fin["stats"]["history"].as_array().unwrap();
     assert_eq!(history.iter().map(|h| f(h, "soldMilk")).collect::<Vec<_>>(), vec![10.0, 20.0], "du plus ancien au plus récent, quel que soit l'ordre du fichier");
     assert_eq!(f(&fin["stats"]["finances"], "soldMilk"), 300.5);
+    assert_eq!(fin["stats"]["statistics"], json!({"playTime": {"total": 7265.5}}));
     assert!(section(&b, "bank").is_none());
 }
 
@@ -518,7 +519,7 @@ fn tolerance(path: &str) -> f64 {
     let parts: Vec<&str> = path.split('.').collect();
     match parts[..] {
         [.., "timeMs" | "dayTime"] => 60_000.0,
-        [.., "minute"] => 1.0,
+        [.., "minute"] | [.., "playTime", "total"] => 1.0,
         ["bank", "bank" | "years", ..] => 0.51,
         _ => 0.02,
     }

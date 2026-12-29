@@ -598,6 +598,9 @@ fn finance_stats(farm: Node) -> Value {
     let mut out = Map::new();
     put(&mut out, "finances", current);
     out.insert("history".into(), past[past.len().saturating_sub(14)..].to_vec().into());
+    // minutes jouées, à la même place que dans l'export du mod
+    let played = child(farm, "statistics").and_then(|s| child_number(s, "playTime"));
+    put(&mut out, "statistics", played.map(|total| json!({"playTime": {"total": total}})));
     Value::Object(out)
 }
 

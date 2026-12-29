@@ -2,9 +2,11 @@
 
 **English** · [Français](README.fr.md)
 
+**[Download](https://github.com/DEV-Velris/Almanach/releases/latest)** (latest version, Windows)
+
 A local dashboard for your **Farming Simulator 25** farm. A small read-only mod writes your farm's data to JSON files; a native Windows app reads them and shows the whole farm on a second screen, with a history that the game itself does not keep.
 
-- **Everything stays on your PC.** No server, no account, no web view. The only network access is the update check (github.com, nothing from your game is sent), and you can turn it off. The app is a single ~18 MB executable (egui, Rust) and uses about 90 MB of RAM.
+- **Everything stays on your PC.** No server, no account, no web view. The only network access of the app is the update check (github.com, nothing from your game is sent), and you can turn it off. One option, **off by default**, shares something: if you turn on the Discord display, Almanach hands a few lines about your game to the Discord app on your PC, and Discord publishes them on your profile (see *Discord* below). The app is a single ~18 MB executable (egui, Rust) and uses about 90 MB of RAM.
 - **Read-only.** The mod never changes your game. It observes.
 - **English, French and Polish** interface, with a settings page (units, language, thresholds, notifications).
 - Developed and tested on the **Le Mechet** map in single player, with Precision Farming, Advanced Damage System, Bank And Credit and a litres-to-tonnes mod, and also tried on **Catuaí** (the Beans & Alpacas DLC map) and **Kinlaig** (the Highlands Fishing DLC map). Every map loads; the map screen shows a background for most of them (see *Map backgrounds* below).
@@ -92,6 +94,9 @@ Available and accepted contracts with the reward, the cost of rented machines an
 A journal of the alerts that are still true (harvest ready, weeds, low pH, low food, water or straw, expiring contracts, fuel, nearly full silos, stopped or starved factories, loan payments, great demand, rain coming while fields are ready, fermented bunker). Each rule has a switch and a threshold; the low pH target follows the Precision Farming soil type, and weeds on harvested or empty fields are only reported if you ask for it. The stock thresholds of a factory (or of one of its inputs and outputs) can be overridden for that factory alone. The **water** alert only concerns buildings with a trough you fill by hand: with automatic water the game has nothing to run out of, and nothing is raised. You can **snooze** an alert for 1 to 30 game days or stop monitoring a building or factory. Optional Windows notifications, grouped when several alerts arrive together.
 
 ![Alerts](docs/screenshots/12-alerts.png)
+
+### Discord
+Optional and off by default (Settings → Discord): your Discord profile shows the machine you are driving or "On foot", the map and the hours played on the savegame, in turn with the in-game date and weather, and the length of the session. Two buttons lead to Almanach and to its help server; the second one can be hidden or replaced with your own link. Money, loans, player names and files are never included. It needs the Discord desktop app, and disappears when the game is closed. Without the mod, when Almanach reads a savegame, the display is reduced: the map and the hours played of the chosen savegame, in turn with its in-game date, and the time since the game was detected, only while FS25 runs on this PC.
 
 ### And also
 - **Search with `Ctrl+K`** from anywhere: a field number, a vehicle name, a building, a contract, a screen.

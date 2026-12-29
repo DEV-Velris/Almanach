@@ -107,7 +107,11 @@ impl States {
                 let dir = "C:/Users/x/Documents/My Games/FarmingSimulator2025/modSettings/FS25_Almanach";
                 crate::general_card(ui, lang, &mut self.settings, &mut dir.to_string(), dir.into());
                 ui.add_space(16.0);
-                let mut th = crate::settings::ThemeSettings::default();
+                // les deux champs refusés : la carte est alors la plus haute, avec ses messages
+                let mut edit = discord::Edit { label: "Mes vidéos de Farming Simulator 25".into(), url: "http://example.com".into() };
+                discord::show(ui, lang, &mut self.settings.discord, &mut edit, snap);
+                ui.add_space(16.0);
+                let mut th =crate::settings::ThemeSettings::default();
                 th.custom.insert("accent".into(), "#ff6f61".into());
                 appearance::show(ui, lang, &mut th);
                 ui.add_space(16.0);

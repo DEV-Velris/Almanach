@@ -654,6 +654,48 @@ mod tests {
         }
     }
 
+    /// Carte « Discord » : par défaut avec l'exemple, bouton du joueur, saisie refusée.
+    #[test]
+    fn render_discord_card() {
+        use crate::pages::discord;
+        let dir = out_dir();
+        let snap = Snapshot::default();
+        for (name, lang) in [("discord_fr", Lang::Fr), ("discord_en", Lang::En), ("discord_pl", Lang::Pl)] {
+            let _ = render((900.0, 1500.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                    for (i, (enabled, label, url)) in [(false, "", ""), (true, "Ma chaîne", "https://example.com"), (true, "Ma chaîne", "http://example.com")].into_iter().enumerate() {
+                        let mut cfg = crate::settings::Discord { enabled, label: label.into(), url: url.into(), ..Default::default() };
+                        let mut edit = discord::Edit::of(&cfg);
+                        ui.push_id(i, |ui| assert!(!discord::show(ui, lang, &mut cfg, &mut edit, &snap)));
+                        ui.add_space(16.0);
+                    }
+                });
+            })
+            .save(&dir.join(format!("{name}.png")));
+        }
+    }
+
+    /// Carte « Discord » en mode sauvegarde : une partie chargée, puis aucune.
+    #[test]
+    fn render_discord_card_save() {
+        use crate::pages::discord;
+        let loaded = crate::save::tests::invented_snapshot(None);
+        let waiting = Snapshot { save: Some(Arc::default()), ..Default::default() };
+        for lang in Lang::ALL {
+            render((900.0, 1100.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
+                    for (i, snap) in [&loaded, &waiting].into_iter().enumerate() {
+                        let mut cfg = crate::settings::Discord { enabled: true, ..Default::default() };
+                        let mut edit = discord::Edit::of(&cfg);
+                        ui.push_id(i, |ui| assert!(!discord::show(ui, lang, &mut cfg, &mut edit, snap)));
+                        ui.add_space(16.0);
+                    }
+                });
+            })
+            .save(&out_dir().join(format!("discord_save_{lang:?}.png")));
+        }
+    }
+
     /// Écran Productions avec un site marqué « non surveillé » (bouton + étiquette).
     #[test]
     fn render_productions_page() {

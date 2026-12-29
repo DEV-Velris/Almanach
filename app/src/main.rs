@@ -7,6 +7,7 @@ mod brand;
 mod catalog;
 mod chart;
 mod data;
+mod discord;
 mod fleet;
 mod geom;
 mod fonts;
@@ -82,6 +83,8 @@ struct App {
     save_edit: String,
     /// dossier du jeu en cours de saisie
     game_edit: String,
+    /// second bouton Discord en cours de saisie
+    discord_edit: pages::discord::Edit,
     hist: history::SharedView,
     money_start: Option<f64>,
     /// partie à laquelle `money_start` et les états des écrans se rapportent (`Snapshot::epoch`)
@@ -336,14 +339,16 @@ impl App {
         let hist = history::SharedView::default();
         let shared_settings = Arc::new(RwLock::new(settings.clone()));
         data::spawn_loader(dir.clone(), snap.clone(), hist.clone(), shared_settings.clone(), cc.egui_ctx.clone());
+        discord::spawn(snap.clone(), shared_settings.clone());
         let dir_edit = settings.data_dir.clone();
         let save_edit = settings.save_path.clone();
         let game_edit = settings.game_dir.clone();
+        let discord_edit = pages::discord::Edit::of(&settings.discord);
         let updater = update::Updater::default();
         if settings.check_updates {
             updater.check(&cc.egui_ctx);
         }
-        Self { settings, page: Page::Farm, snap, dir, dir_edit, save_edit, game_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
+        Self { settings, page: Page::Farm, snap, dir, dir_edit, save_edit, game_edit, discord_edit, hist, money_start: None, epoch: 0, contracts: Default::default(), alerts_state: Default::default(), fields: Default::default(), todo: Default::default(), storage: Default::default(), vehicles: Default::default(), productions: Default::default(), animals: Default::default(), market: Default::default(), finances: Default::default(), map: Default::default(), search: Default::default(), map_left: None, shared_settings, settings_unsaved: false, db: None, db_key: String::new(), db_tried: None, updater }
     }
 
     /// Sauvegarde lâchée sur la fenêtre. Seulement quand la source est « sauvegarde » : elle se choisit dans les Paramètres.
@@ -396,6 +401,8 @@ impl App {
         if new_dir {
             *self.dir.write().unwrap() = self.settings.resolved_data_dir();
         }
+        ui.add_space(16.0);
+        changed |= pages::discord::show(ui, lang, &mut self.settings.discord, &mut self.discord_edit, snap);
         ui.add_space(16.0);
         changed |= pages::appearance::show(ui, lang, &mut self.settings.theme);
         ui.add_space(16.0);

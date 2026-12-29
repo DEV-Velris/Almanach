@@ -236,6 +236,18 @@ impl ThemeSettings {
     }
 }
 
+/// Présence Discord (`discord.rs`) : rien n'est affiché tant que le joueur ne l'active pas.
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, Debug)]
+#[serde(default)]
+pub struct Discord {
+    pub enabled: bool,
+    /// ne garder que le bouton « Découvrir Almanach »
+    pub hide_second: bool,
+    /// second bouton du joueur : utilisé si le texte et l'adresse sont tous deux valables
+    pub label: String,
+    pub url: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(default)]
 pub struct Settings {
@@ -259,13 +271,14 @@ pub struct Settings {
     pub theme: ThemeSettings,
     /// chercher une nouvelle version à l'ouverture
     pub check_updates: bool,
+    pub discord: Discord,
     /// où et comment la fenêtre était à la fermeture (`window.rs`)
     pub window: Option<crate::window::Place>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), source: Source::Mod, save_path: String::new(), save_farms: BTreeMap::new(), game_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default(), check_updates: true, window: None }
+        Self { lang: Lang::Fr, qty: QtyMode::Auto, price: PriceMode::Auto, data_dir: String::new(), source: Source::Mod, save_path: String::new(), save_farms: BTreeMap::new(), game_dir: String::new(), rules: Rules::default(), notify: true, notify_critical_only: false, theme: ThemeSettings::default(), check_updates: true, discord: Discord::default(), window: None }
     }
 }
 
@@ -426,6 +439,7 @@ mod tests {
         assert_eq!(old.theme.palette(), Palette::forest());
         assert_eq!(old.lang, Lang::En);
         assert_eq!(old.source, Source::Mod, "des réglages d'avant le choix de la source gardent le mod");
+        assert!(!old.discord.enabled, "la présence Discord ne s'active pas toute seule");
     }
 
     #[test]
