@@ -384,9 +384,15 @@ fn check(lang: Lang) {
                 (Protocol::Ftps, view(Step::Stopped, Some(Trouble::ChangedKey(PRINT.into())), true)),
                 (Protocol::Ftp, crate::remote::link::ServerView { not_kept: true, ..view(Step::Retrying, Some(Trouble::Lost), true) }),
                 (Protocol::Sftp, view(Step::NeedPassword, Some(Trouble::Refused), false)),
+                (Protocol::Sftp, view(Step::Following, None, true)),
             ];
             for (i, (protocol, server)) in states.into_iter().enumerate() {
-                let save = crate::save::SaveView { server: Some(server), ..Default::default() };
+                let mut save = crate::save::SaveView { server: Some(server), ..Default::default() };
+                if i == 4 {
+                    // lue dans une vieille copie de secours : les phrases les plus longues
+                    let modified = Some(std::time::SystemTime::now() - std::time::Duration::from_secs(5 * 3600));
+                    save = crate::save::SaveView { server: save.server, copy: true, modified, ..crate::save::SaveView::clone(snap.save.as_ref().unwrap()) };
+                }
                 let snap = Snapshot { save: Some(Arc::new(save.clone())), ..Default::default() };
                 let chosen = Server { protocol, host: "jeu.exemple".into(), user: "joueur".into(), slot: 3, ..Default::default() };
                 for w in WIDTHS {

@@ -88,14 +88,17 @@ impl Server {
 
     /// Dossier de départ, ou un emplacement dedans.
     fn dir(&self, slot: Option<u32>) -> String {
-        let slot = slot.map(slot_name);
         match (self.folder.trim_end_matches('/'), slot) {
+            (_, Some(slot)) => self.inside(&slot_name(slot)),
             ("", None) if self.folder.is_empty() => ".".into(),
             ("", None) => "/".into(),
-            ("", Some(s)) if self.folder.is_empty() => s,
-            (folder, Some(s)) => format!("{folder}/{s}"),
             (folder, None) => folder.into(),
         }
+    }
+
+    /// Un dossier du dossier de départ. `name` vient d'Almanach, ou d'un nom reçu au format exact (`slot_of`, `copy_of`).
+    fn inside(&self, name: &str) -> String {
+        if self.folder.is_empty() { name.into() } else { format!("{}/{name}", self.folder.trim_end_matches('/')) }
     }
 }
 
@@ -128,6 +131,19 @@ pub fn slot_name(slot: u32) -> String {
 /// Le numéro d'un dossier `savegameN`, écrit exactement comme le jeu l'écrit : le nom reçu ne sert plus ensuite.
 fn slot_of(name: &str) -> Option<u32> {
     name.strip_prefix("savegame")?.parse().ok().filter(|n| *n > 0 && slot_name(*n) == name)
+}
+
+/// Où le jeu copie la sauvegarde précédente à chaque enregistrement.
+const COPIES: &str = "savegameBackup";
+
+/// L'emplacement d'une copie « savegameN_backupAAAA-MM-JJ_HH-MM », format exact seulement : un tel nom ne contient rien de dangereux, et
+/// l'ordre alphabétique est celui du temps.
+fn copy_of(name: &str) -> Option<u32> {
+    let (slot, date) = name.split_once("_backup")?;
+    let shape = b"0000-00-00_00-00";
+    let exact = date.len() == shape.len() && date.bytes().zip(shape).all(|(c, s)| if *s == b'0' { c.is_ascii_digit() } else { c == *s });
+    let within = |at: std::ops::Range<usize>, low: u32, high: u32| date[at].parse().is_ok_and(|n: u32| (low..=high).contains(&n));
+    slot_of(slot).filter(|_| exact && within(5..7, 1, 12) && within(8..10, 1, 31) && within(11..13, 0, 23) && within(14..16, 0, 59))
 }
 
 /// Un nom de fichier reçu du serveur, sans rien qui puisse changer de dossier ou glisser une commande FTP.

@@ -1,7 +1,10 @@
 //! Le suivi d'un serveur, dans son propre fil : connexion, liste des sauvegardes, puis la date de la sauvegarde choisie toutes les
 //! minutes et ses fichiers quand elle change. Le lecteur (`save::Follower`) y prend ce qui est prêt, sans jamais attendre.
-use super::{open, slot_of, Entry, Fault, Kind, Stop, Timing, Transport, Trouble};
-use crate::save::{career_summary, Content, Status, CAREER, MAX_FILE, WANTED};
+//!
+//! Chez certains hébergeurs, `savegameN` ne suit pas la partie alors que `savegameBackup` reçoit une copie à chaque enregistrement. La
+//! copie la plus récente est lue si la date de son fichier est strictement plus récente que celle de `savegameN`, ou s'il est absent.
+use super::{copy_of, open, slot_of, Entry, Fault, Kind, Stop, Timing, Transport, Trouble, COPIES};
+use crate::save::{career_summary, Content, Problem, Status, CAREER, MAX_FILE, WANTED};
 use crate::secret::{self, vault, Password};
 use crate::settings::Server;
 use std::collections::HashMap;
@@ -14,6 +17,11 @@ const MAX_TOTAL: usize = 64 * 1024 * 1024;
 const MAX_SAVES: usize = 50;
 const MAX_NAMED: usize = 10;
 const MAX_CAREER: u64 = 2 * 1024 * 1024;
+/// Copies regardées par emplacement, de la plus récente à la plus ancienne : la dernière peut être en cours d'écriture ou abîmée.
+const MAX_COPIES: usize = 3;
+/// Échecs de suite en listant les copies avant de ne plus les demander, jusqu'à « Actualiser » : un serveur qui coupe la connexion à cet
+/// endroit reste lisible comme avant.
+const MAX_COPY_FAULTS: u32 = 2;
 /// Pas des attentes : temps de réaction à une demande du joueur.
 const STEP: Duration = Duration::from_millis(100);
 
@@ -144,7 +152,7 @@ impl Link {
         let view = ServerView { step: Step::Connecting, ..Default::default() };
         let desk = Arc::new(Mutex::new(Desk { slot: server.slot, trusted: trusted.cloned(), view, ..Default::default() }));
         let stop = Stop::new();
-        let worker = Worker { server: server.clone(), desk: desk.clone(), stop: stop.clone(), timing: remote.timing, opener: remote.opener.clone(), kept: None, pending: None, seen: None, refused: None, named: HashMap::new(), failures: 0 };
+        let worker = Worker { server: server.clone(), desk: desk.clone(), stop: stop.clone(), timing: remote.timing, opener: remote.opener.clone(), kept: None, pending: None, seen: None, refused: HashMap::new(), copy_faults: 0, named: HashMap::new(), failures: 0 };
         std::thread::spawn(move || worker.run());
         Self { identity: server.identity(), target: server.target(), desk, stop }
     }
@@ -185,9 +193,29 @@ impl Link {
     }
 }
 
+/// Un dossier du serveur qui contient une sauvegarde.
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
+    dir: String,
+    copy: bool,
+}
+
+/// Ce que le dossier de départ contient : seulement de vrais dossiers, un lien n'y est pas.
+struct Root {
+    slots: Vec<u32>,
+    /// `savegameBackup` y est
+    copies: bool,
+}
+
+/// `a` est strictement plus récent que `b`, d'après la date des fichiers. Sans date sûre : non. `b` absent : oui.
+pub(super) fn newer(a: &Entry, b: Option<&Entry>) -> bool {
+    b.map_or(true, |b| matches!((a.modified, b.modified), (Some(a), Some(b)) if a > b))
+}
+
 /// La version de la sauvegarde déjà transmise.
 struct Seen {
     choice: u64,
+    place: Place,
     stamp: Entry,
     listing: Vec<Entry>,
     /// revue une fois après la lecture : le jeu n'a rien écrit de plus
@@ -214,7 +242,10 @@ struct Worker {
     /// mot de passe saisi que le serveur n'a pas encore accepté
     pending: Option<Password>,
     seen: Option<Seen>,
-    refused: Option<Refusal>,
+    /// par dossier : une copie abîmée n'empêche pas de lire la précédente
+    refused: HashMap<String, Refusal>,
+    /// échecs de suite en listant `savegameBackup`
+    copy_faults: u32,
     /// noms et cartes déjà lus, avec la date de leur fichier
     named: HashMap<u32, (Entry, Found)>,
     /// échecs de suite : chacun éloigne l'essai suivant
@@ -264,7 +295,10 @@ impl Worker {
 
     fn run(mut self) {
         while !self.stop.stopped() {
-            self.desk.lock().unwrap().refresh = false;
+            let refresh = std::mem::take(&mut self.desk.lock().unwrap().refresh);
+            if refresh {
+                self.copy_faults = 0;
+            }
             let Some((password, typed)) = self.password() else {
                 self.show(|v| v.step = Step::NeedPassword);
                 self.wait(None, |d| d.typed.is_some());
@@ -343,18 +377,19 @@ impl Worker {
 
     fn session(&mut self, transport: &mut dyn Transport) -> End {
         let mut worked = false;
-        let mut slots: Option<Vec<u32>> = None;
+        let mut root: Option<Root> = None;
         loop {
             self.stop.allow(Some(self.timing.total));
             let (slot, choice) = {
                 let mut desk = self.desk.lock().unwrap();
                 if std::mem::take(&mut desk.refresh) {
-                    slots = None;
-                    self.refused = None;
+                    root = None;
+                    self.refused.clear();
+                    self.copy_faults = 0;
                 }
                 (desk.slot, desk.choice)
             };
-            let result = self.turn(transport, &mut slots, slot, choice);
+            let result = self.turn(transport, &mut root, slot, choice);
             if self.stop.stopped() {
                 return End::Again;
             }
@@ -372,7 +407,7 @@ impl Worker {
                 Err(trouble @ (Trouble::SaveGone | Trouble::Changing | Trouble::Save(_))) => {
                     let pause = if trouble == Trouble::Changing { self.timing.retry } else { self.timing.poll };
                     if trouble == Trouble::SaveGone {
-                        slots = None;
+                        root = None;
                     }
                     self.show(|v| (v.trouble, v.step) = (Some(trouble), Step::Retrying));
                     Some(pause.min(self.timing.poll))
@@ -404,42 +439,97 @@ impl Worker {
     }
 
     /// Un tour : la liste des sauvegardes si elle n'est pas à jour, puis celle que le joueur suit.
-    fn turn(&mut self, transport: &mut dyn Transport, slots: &mut Option<Vec<u32>>, slot: u32, choice: u64) -> Result<(), Trouble> {
-        if slots.is_none() {
-            *slots = Some(match self.find(transport) {
-                // la sauvegarde suivie peut revenir (serveur en cours de restauration) : on continue de regarder
-                Err(Trouble::NoFolder | Trouble::NoSaves) if slot != 0 => return Err(Trouble::SaveGone),
-                found => found?,
-            });
-        }
-        if slot == 0 {
-            return Ok(());
-        }
-        // seulement un vrai dossier vu dans la liste : un lien n'y est pas
-        if !slots.iter().flatten().any(|s| *s == slot) {
-            return Err(Trouble::SaveGone);
-        }
-        self.follow(transport, slot, choice)
+    fn turn(&mut self, transport: &mut dyn Transport, root: &mut Option<Root>, slot: u32, choice: u64) -> Result<(), Trouble> {
+        // la sauvegarde suivie peut revenir (serveur en cours de restauration) : on continue de regarder
+        let gone = |trouble| if slot != 0 && matches!(trouble, Trouble::NoFolder | Trouble::NoSaves) { Trouble::SaveGone } else { trouble };
+        let now = match root.take() {
+            None => self.find(transport).map_err(gone)?,
+            // il manque un des deux dossiers à comparer : il a pu apparaître depuis
+            Some(seen) if slot != 0 && !(seen.copies && seen.slots.contains(&slot)) => self.root(transport).map_err(gone)?,
+            Some(seen) => seen,
+        };
+        let now = root.insert(now);
+        if slot == 0 { Ok(()) } else { self.follow(transport, now, slot, choice) }
     }
 
-    /// Les `savegameN` du dossier de départ.
-    fn find(&mut self, transport: &mut dyn Transport) -> Result<Vec<u32>, Trouble> {
+    fn root(&self, transport: &mut dyn Transport) -> Result<Root, Trouble> {
         let entries = transport.list(&self.server.dir(None)).map_err(|f| if f == Fault::Gone { Trouble::NoFolder } else { f.into() })?;
-        let mut slots: Vec<u32> = entries.iter().filter(|e| e.kind == Kind::Dir).filter_map(|e| slot_of(&e.name)).collect();
+        let dirs = || entries.iter().filter(|e| e.kind == Kind::Dir);
+        Ok(Root { slots: dirs().filter_map(|e| slot_of(&e.name)).collect(), copies: dirs().any(|e| e.name == COPIES) })
+    }
+
+    /// Les dossiers des copies de chaque emplacement, la plus récente d'abord. Illisible : aucune copie, le reste se lit quand même.
+    fn copies(&mut self, transport: &mut dyn Transport, root: &Root) -> Result<HashMap<u32, Vec<String>>, Trouble> {
+        let mut found: HashMap<u32, Vec<String>> = HashMap::new();
+        if !root.copies || self.copy_faults >= MAX_COPY_FAULTS {
+            return Ok(found);
+        }
+        let folder = self.server.inside(COPIES);
+        match transport.list(&folder) {
+            Ok(entries) => {
+                self.copy_faults = 0;
+                // une liste est triée par nom, donc par date
+                for entry in entries.iter().rev().filter(|e| e.kind == Kind::Dir) {
+                    let Some(slot) = copy_of(&entry.name) else { continue };
+                    let dirs = found.entry(slot).or_default();
+                    if dirs.len() < MAX_COPIES {
+                        dirs.push(format!("{folder}/{}", entry.name));
+                    }
+                }
+            }
+            Err(Fault::Gone) => {}
+            Err(fault) => {
+                self.copy_faults += 1;
+                if matches!(fault, Fault::Lost | Fault::Timeout) {
+                    return Err(fault.into());
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// La date de la sauvegarde dans `savegameN`.
+    fn own(&self, transport: &mut dyn Transport, root: &Root, slot: u32) -> Result<Option<Entry>, Trouble> {
+        if !root.slots.contains(&slot) {
+            return Ok(None);
+        }
+        Ok(transport.stamp(&self.server.dir(Some(slot)), CAREER)?)
+    }
+
+    /// La première de ces copies qui contient une sauvegarde, si elle est plus récente que `savegameN` : (rang, date).
+    fn ahead(&self, transport: &mut dyn Transport, copies: &[String], own: Option<&Entry>) -> Result<Option<(usize, Entry)>, Trouble> {
+        for (i, dir) in copies.iter().enumerate() {
+            if let Some(stamp) = transport.stamp(dir, CAREER)? {
+                return Ok(newer(&stamp, own).then_some((i, stamp)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Les sauvegardes du serveur : dans un `savegameN` du dossier de départ, ou seulement dans les copies.
+    fn find(&mut self, transport: &mut dyn Transport) -> Result<Root, Trouble> {
+        let root = self.root(transport)?;
+        let copies = self.copies(transport, &root)?;
+        let mut slots: Vec<u32> = root.slots.iter().chain(copies.keys()).copied().collect();
         slots.sort();
+        slots.dedup();
         slots.truncate(MAX_SAVES);
         let mut stamps = Vec::new();
         for slot in slots {
-            if let Some(stamp) = transport.stamp(&self.server.dir(Some(slot)), CAREER)? {
-                stamps.push((slot, stamp));
+            let own = self.own(transport, &root, slot)?;
+            let copies = copies.get(&slot).map_or(&[][..], |c| c);
+            if let Some((i, stamp)) = self.ahead(transport, copies, own.as_ref())? {
+                stamps.push((slot, copies[i].clone(), stamp));
+            } else if let Some(stamp) = own {
+                stamps.push((slot, self.server.dir(Some(slot)), stamp));
             }
         }
         if stamps.is_empty() {
             return Err(Trouble::NoSaves);
         }
-        stamps.sort_by_key(|(slot, stamp)| (std::cmp::Reverse(stamp.modified), *slot));
+        stamps.sort_by_key(|(slot, _, stamp)| (std::cmp::Reverse(stamp.modified), *slot));
         let mut saves = Vec::new();
-        for (i, (slot, stamp)) in stamps.into_iter().enumerate() {
+        for (i, (slot, dir, stamp)) in stamps.into_iter().enumerate() {
             let known = self.named.get(&slot).filter(|(seen, _)| *seen == stamp).map(|(_, found)| found.clone());
             let found = match known {
                 Some(found) => found,
@@ -447,7 +537,7 @@ impl Worker {
                     let mut found = Found { slot, name: String::new(), map: String::new(), date: String::new(), modified: stamp.modified };
                     if i < MAX_NAMED {
                         // illisible (en cours d'écriture) : le numéro et la date suffisent pour choisir
-                        let bytes = match transport.read(&self.server.dir(Some(slot)), &stamp, MAX_CAREER) {
+                        let bytes = match transport.read(&dir, &stamp, MAX_CAREER) {
                             Err(Fault::Gone) => Vec::new(),
                             read => read?,
                         };
@@ -461,40 +551,69 @@ impl Worker {
             };
             saves.push(found);
         }
-        let slots = saves.iter().map(|s| s.slot).collect();
         self.show(|v| v.saves = saves);
-        Ok(slots)
+        Ok(root)
     }
 
-    /// Regarde la date de la sauvegarde ; si elle a changé, attend que le jeu ait fini d'écrire, télécharge et transmet.
-    fn follow(&mut self, transport: &mut dyn Transport, slot: u32, choice: u64) -> Result<(), Trouble> {
+    /// Lit la copie la plus récente si elle est en avance sur `savegameN`, sinon `savegameN`.
+    fn follow(&mut self, transport: &mut dyn Transport, root: &mut Root, slot: u32, choice: u64) -> Result<(), Trouble> {
+        let own = self.own(transport, root, slot)?;
+        if own.is_none() {
+            // s'il revient, le dossier de départ dira si c'est un vrai dossier
+            root.slots.retain(|s| *s != slot);
+        }
+        let copies = self.copies(transport, root)?.remove(&slot).unwrap_or_default();
         let dir = self.server.dir(Some(slot));
-        let stamp = transport.stamp(&dir, CAREER)?.ok_or(Trouble::SaveGone)?;
-        if let Some(seen) = self.seen.as_mut().filter(|s| s.choice == choice && s.stamp == stamp) {
+        self.refused.retain(|refused, _| *refused == dir || copies.contains(refused));
+        let (mut left, mut damaged) = (&copies[..], None);
+        while let Some((i, stamp)) = self.ahead(transport, left, own.as_ref())? {
+            match self.version(transport, Place { dir: left[i].clone(), copy: true }, stamp, choice) {
+                Err(trouble @ Trouble::Save(_)) => damaged = damaged.or(Some(trouble)),
+                Err(Trouble::TooMany) => damaged = damaged.or(Some(Trouble::Save(Problem::NotASave))),
+                // supprimée pendant la lecture : le jeu ne garde que les dernières
+                Err(Trouble::SaveGone) => return Err(Trouble::Changing),
+                done => return done,
+            }
+            left = &left[i + 1..];
+        }
+        // des copies abîmées ne font pas revenir à un `savegameN` plus ancien que ce qui est affiché
+        let ahead = self.seen.as_ref().is_some_and(|s| s.choice == choice && s.place.copy && newer(&s.stamp, own.as_ref()));
+        match (own, damaged) {
+            (Some(_), Some(trouble)) if ahead => Err(trouble),
+            (Some(stamp), _) => self.version(transport, Place { dir, copy: false }, stamp, choice),
+            (None, damaged) => Err(damaged.unwrap_or(Trouble::SaveGone)),
+        }
+    }
+
+    /// Si cette version n'est pas celle déjà transmise, attend que le jeu ait fini d'écrire, télécharge et transmet.
+    fn version(&mut self, transport: &mut dyn Transport, place: Place, stamp: Entry, choice: u64) -> Result<(), Trouble> {
+        // une copie de plus de la même sauvegarde n'apprend rien
+        let same = |s: &Seen| s.place == place || (s.place.copy && place.copy && s.settled);
+        if let Some(seen) = self.seen.as_mut().filter(|s| s.choice == choice && s.stamp == stamp && same(s)) {
             // le jeu a pu écrire ses autres fichiers après la lecture : une vérification de plus, au tour suivant
-            if seen.settled || transport.list(&dir)? == seen.listing {
+            if seen.settled || transport.list(&place.dir)? == seen.listing {
                 seen.settled = true;
                 return Ok(());
             }
         }
-        if let Some(refused) = self.refused.as_ref().filter(|r| r.choice == choice && r.stamp == stamp && Instant::now() < r.next) {
+        if let Some(refused) = self.refused.get(&place.dir).filter(|r| r.choice == choice && r.stamp == stamp && Instant::now() < r.next) {
             return Err(refused.trouble.clone());
         }
-        match self.download(transport, &dir, &stamp) {
+        match self.download(transport, &place, &stamp) {
             Ok((content, listing)) => {
                 let mut desk = self.desk.lock().unwrap();
                 if desk.choice == choice {
                     desk.ready = Some((choice, content));
                 }
                 drop(desk);
-                self.refused = None;
-                self.seen = Some(Seen { choice, stamp, listing, settled: false });
+                self.refused.remove(&place.dir);
+                self.seen = Some(Seen { choice, place, stamp, listing, settled: false });
                 Ok(())
             }
             Err(trouble @ Trouble::Save(_)) => {
-                let failures = self.refused.as_ref().filter(|r| r.choice == choice && r.stamp == stamp).map_or(0, |r| r.failures + 1);
+                let failures = self.refused.get(&place.dir).filter(|r| r.choice == choice && r.stamp == stamp).map_or(0, |r| r.failures + 1);
                 let next = Instant::now() + self.delay(self.timing.poll, failures);
-                self.refused = Some(Refusal { choice, stamp, trouble: trouble.clone(), failures, next });
+                self.refused.insert(place.dir, Refusal { choice, stamp, trouble: trouble.clone(), failures, next });
                 Err(trouble)
             }
             Err(trouble) => Err(trouble),
@@ -502,7 +621,8 @@ impl Worker {
     }
 
     /// Les fichiers de `WANTED`, seulement si rien n'a bougé dans le dossier avant, pendant et après.
-    fn download(&self, transport: &mut dyn Transport, dir: &str, stamp: &Entry) -> Result<(Content, Vec<Entry>), Trouble> {
+    fn download(&self, transport: &mut dyn Transport, place: &Place, stamp: &Entry) -> Result<(Content, Vec<Entry>), Trouble> {
+        let dir = place.dir.as_str();
         let mut before = transport.list(dir)?;
         for tries in 0.. {
             transport.idle(self.timing.quiet);
@@ -530,6 +650,7 @@ impl Worker {
         if transport.list(dir)? != before || transport.stamp(dir, CAREER)?.as_ref() != Some(stamp) {
             return Err(Trouble::Changing);
         }
-        Ok((Content::received(files, stamp.modified).map_err(Trouble::Save)?, before))
+        let content = if place.copy { Content::received_copy(files, stamp.modified) } else { Content::received(files, stamp.modified) };
+        Ok((content.map_err(Trouble::Save)?, before))
     }
 }
