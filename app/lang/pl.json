@@ -93,6 +93,7 @@
   "server.trouble_too_many": "Ten folder zawiera ponad {n} plików: to raczej nie jest folder z zapisami gry.",
   "server.trouble_save_gone": "Wybranego zapisu gry nie ma już na serwerze.",
   "server.trouble_changing": "Gra właśnie zapisuje stan.",
+  "server.trouble_copies": "Nie można już odczytać kopii zapasowych serwera (savegameBackup), a folder zapisu gry nie istnieje lub jest starszy.",
   "source.title": "Źródło danych",
   "source.mod": "Mod Almanach",
   "source.save": "Zapis gry",

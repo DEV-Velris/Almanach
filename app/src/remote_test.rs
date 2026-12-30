@@ -29,6 +29,8 @@ struct Disk {
     odd_copies: Vec<(String, Kind)>,
     /// `savegameBackup` se voit mais ne s'ouvre pas
     no_copies: bool,
+    /// faux transport : la connexion tombe quand on demande la liste des copies
+    cut_copies: bool,
     /// tout ce que le client a demandé, sauf les mots de passe
     asked: Vec<String>,
     /// mots de passe reçus
@@ -459,7 +461,7 @@ fn certificate() -> (Arc<rustls::ServerConfig>, rustls::RootCertStore) {
 
 fn quick() -> Timing {
     let ms = Duration::from_millis;
-    Timing { connect: ms(3000), idle: ms(3000), total: ms(20_000), poll: ms(120), quiet: ms(20), retry: ms(60), retry_max: ms(300) }
+    Timing { connect: ms(3000), idle: ms(3000), total: ms(20_000), layers: ms(60_000), poll: ms(120), quiet: ms(20), retry: ms(60), retry_max: ms(300) }
 }
 
 /// Un joueur et son application : réglages, suivi, affichage.
@@ -921,7 +923,12 @@ fn found((name, kind, size, date): (String, Kind, u64, u32)) -> Entry {
 
 impl Transport for Fake {
     fn list(&mut self, dir: &str) -> Reply<Vec<Entry>> {
-        let list = self.ask(format!("LIST {dir}")).list(dir).ok_or(Fault::Gone)?;
+        let disk = self.ask(format!("LIST {dir}"));
+        if dir == COPIES && disk.cut_copies {
+            return Err(Fault::Lost);
+        }
+        let list = disk.list(dir).ok_or(Fault::Gone)?;
+        drop(disk);
         sorted(list.into_iter().map(found).collect())
     }
     fn stamp(&mut self, dir: &str, name: &str) -> Reply<Option<Entry>> {
@@ -1130,6 +1137,146 @@ fn unreadable_copies_change_nothing() {
         assert!(case != "coupe" || asked == 2, "{asked} demandes");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Une copie en avance est affichée, puis `savegameBackup` se ferme, déborde ou fait couper la connexion : elle reste, l'écran le dit, rien
+/// n'est retéléchargé, et tout reprend sans le joueur. Seule une partie plus récente, ou un dossier vraiment supprimé, la remplace.
+#[test]
+fn a_shown_copy_stays_when_the_copies_cannot_be_listed() {
+    let (_lock, dir) = home("copies_lost");
+    for (case, protocol) in [("fermé", Protocol::Sftp), ("fermé", Protocol::Ftp), ("déborde", Protocol::Ftp), ("coupe", Protocol::Ftps)] {
+        let shelf = shelf();
+        shelf.lock().unwrap().copy(1, T1, "Ancienne", 150.0, 2000);
+        // « coupe » : par le faux transport
+        let mut p = match protocol {
+            Protocol::Sftp => Player::new(protocol, "127.0.0.1", ssh::start(&shelf, 1, russh::MethodKind::Password)),
+            Protocol::Ftp => Player::new(protocol, "127.0.0.1", start_ftp(&shelf, FtpKind { facts: true, tls: None })),
+            Protocol::Ftps => Player::with(protocol, "exemple", 1, fake(&shelf, Box::new(|_, _| {}))),
+        };
+        p.cfg.server.slot = 1;
+        p.connect(PASSWORD);
+        if protocol == Protocol::Sftp {
+            p.accept_key();
+        }
+        let break_it = |on: bool| {
+            let mut disk = shelf.lock().unwrap();
+            match case {
+                "fermé" => disk.no_copies = on,
+                "coupe" => disk.cut_copies = on,
+                _ => disk.odd_copies = (0..if on { MAX_ENTRIES + 1 } else { 0 }).map(|i| (format!("d{i}"), Kind::Dir)).collect(),
+            }
+        };
+        let fetched = || shelf.lock().unwrap().asked.iter().filter(|a| a.starts_with("RETR") && a.ends_with("farms.xml")).count();
+        p.until(case, |p| p.money() == Some(150.0) && p.save().copy);
+        p.spend(300);
+        let (before, date) = (fetched(), p.save().modified);
+        for _ in 0..2 {
+            break_it(true);
+            p.until(case, |p| p.view().trouble == Some(if case == "coupe" { Trouble::Lost } else { Trouble::Copies }));
+            // bien plus que les deux échecs après lesquels une copie jamais lue n'est plus demandée
+            p.spend(900);
+            assert_eq!((p.money(), p.save().copy, p.save().modified, p.view().step == Step::Stopped), (Some(150.0), true, date, false), "{case} {protocol:?}");
+            break_it(false);
+            p.until(case, |p| p.view().trouble.is_none() && p.view().step == Step::Following);
+        }
+        assert_eq!((p.money(), fetched()), (Some(150.0), before), "{case} {protocol:?} : rien n'est retéléchargé");
+
+        // une copie de plus est suivie ; puis la partie rattrape son retard pendant que les copies ne se lisent pas
+        shelf.lock().unwrap().copy(1, T2, "Ancienne", 160.0, 2060);
+        p.until(case, |p| p.money() == Some(160.0));
+        break_it(true);
+        p.spend(300);
+        shelf.lock().unwrap().put(1, "Ancienne", 170.0, 2120);
+        p.until(case, |p| p.money() == Some(170.0) && !p.save().copy);
+        break_it(false);
+
+        // `savegameBackup` supprimé : il n'y a plus que la partie, même plus ancienne
+        shelf.lock().unwrap().copy(1, T3, "Ancienne", 180.0, 2180);
+        p.remote.send(Order::Refresh);
+        p.until(case, |p| p.money() == Some(180.0) && p.save().copy);
+        shelf.lock().unwrap().remove(COPIES);
+        p.until(case, |p| p.money() == Some(170.0) && !p.save().copy && p.view().trouble.is_none());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Des couches lentes à venir : la ferme est mise à jour sans les attendre toutes, elles finissent par arriver sans être redemandées, et
+/// une demande du joueur passe entre deux couches.
+#[test]
+fn slow_layers_do_not_hold_the_farm_or_the_player() {
+    use crate::soil::{Detail, LAYERS};
+    let (_lock, dir) = home("slow_layers");
+    let (docs, game) = crate::soil::tests::world("remote_slow_layers", &["decoFoliage", "wheat", "mystery", "grape", "grass", "meadow"]);
+    let shelf = shelf();
+    let put = |money: f64, date: u32| {
+        let mut disk = shelf.lock().unwrap();
+        for (name, bytes) in crate::save::tests::fields_on_a_server(money) {
+            disk.files.insert(format!("savegame1/{name}"), (bytes, date));
+        }
+    };
+    let asked = || -> Vec<usize> {
+        let disk = shelf.lock().unwrap();
+        LAYERS.iter().map(|l| disk.asked.iter().filter(|a| **a == format!("RETR savegame1/{l}")).count()).collect()
+    };
+    let open = |layers: u64| {
+        let files = shelf.clone();
+        let timing = Timing { layers: Duration::from_millis(layers), ..quick() };
+        let remote = Remote::with(timing, Arc::new(move |_, _, _, _, _| Ok(Box::new(Slow(Fake { shelf: files.clone(), before: Arc::new(Mutex::new(Box::new(|_, _| {}))) })))));
+        let mut p = Player::with(Protocol::Sftp, "exemple", 1, remote);
+        p.cfg.game_dir = game.display().to_string();
+        crate::save::tests::give_mods(p.follower.as_mut().unwrap(), &p.cfg, &docs);
+        p.cfg.server.slot = 1;
+        p.connect(PASSWORD);
+        p
+    };
+    let detail = |p: &Player| p.save().ground.detail;
+
+    // trois couches par tour
+    put(100.0, 1000);
+    let mut p = open(400);
+    p.until("toutes les couches", |p| p.money() == Some(100.0) && detail(p) == Detail::Full);
+    assert_eq!(asked(), vec![1; LAYERS.len()]);
+    put(110.0, 1060);
+    p.until("la ferme d'abord", |p| p.money() == Some(110.0));
+    assert_eq!(detail(&p), Detail::Pending);
+    p.until("puis ses couches", |p| detail(p) == Detail::Full);
+    assert_eq!((asked(), p.money()), (vec![2; LAYERS.len()], Some(110.0)));
+    drop(p);
+
+    // sans délai qui compte : c'est le joueur qui interrompt
+    shelf.lock().unwrap().asked.clear();
+    let mut p = open(60_000);
+    let total = || asked().iter().sum::<usize>();
+    p.until("première couche", |_| total() > 0);
+    let root = || shelf.lock().unwrap().asked.iter().filter(|a| *a == "LIST .").count();
+    let before = root();
+    p.remote.send(Order::Refresh);
+    p.until("actualisée", |_| root() > before);
+    assert!(total() < LAYERS.len() / 2, "{} couches avant d'obéir", total());
+    p.cfg.server.slot = 2;
+    p.until("autre sauvegarde", |p| p.money() == Some(200.0));
+    assert!(total() < LAYERS.len(), "{} couches avant d'obéir", total());
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+}
+
+/// Un serveur qui met 150 ms à envoyer chaque couche du terrain.
+struct Slow(Fake);
+
+impl Transport for Slow {
+    fn list(&mut self, dir: &str) -> Reply<Vec<Entry>> {
+        self.0.list(dir)
+    }
+    fn stamp(&mut self, dir: &str, name: &str) -> Reply<Option<Entry>> {
+        self.0.stamp(dir, name)
+    }
+    fn read(&mut self, dir: &str, file: &Entry, max: u64) -> Reply<Vec<u8>> {
+        let read = self.0.read(dir, file, max);
+        if crate::soil::LAYERS.contains(&file.name.as_str()) {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        read
+    }
 }
 
 /// Un serveur qui raccroche quand on lui demande la liste des copies.
@@ -1695,7 +1842,7 @@ fn addresses_paths_and_names() {
 #[test]
 fn troubles_are_told_without_naming_the_server() {
     use Trouble::*;
-    let all = [BadAddress, NoHost, Unreachable, Timeout, Lost, Odd, NewKey("SHA256:abc".into()), ChangedKey("SHA256:abc".into()), Refused, LoginCut, NoPasswordLogin, NoSftp, NoTls, Certificate, NoFolder, NoSaves, TooMany, SaveGone, Changing, Save(Problem::NoFarm)];
+    let all = [BadAddress, NoHost, Unreachable, Timeout, Lost, Odd, NewKey("SHA256:abc".into()), ChangedKey("SHA256:abc".into()), Refused, LoginCut, NoPasswordLogin, NoSftp, NoTls, Certificate, NoFolder, NoSaves, TooMany, SaveGone, Changing, Copies, Save(Problem::NoFarm)];
     for lang in Lang::ALL {
         for trouble in &all {
             let text = trouble.text(lang);
@@ -1703,7 +1850,7 @@ fn troubles_are_told_without_naming_the_server() {
         }
     }
     // les seuls essais automatiques sont ceux d'un réseau ou d'une sauvegarde qui peuvent revenir
-    assert!(all.iter().filter(|t| !t.stops()).all(|t| matches!(t, NoHost | Unreachable | Timeout | Lost | Odd | SaveGone | Changing | Save(_))));
+    assert!(all.iter().filter(|t| !t.stops()).all(|t| matches!(t, NoHost | Unreachable | Timeout | Lost | Odd | SaveGone | Changing | Copies | Save(_))));
 }
 
 /// Une vue inventée pour les rendus.

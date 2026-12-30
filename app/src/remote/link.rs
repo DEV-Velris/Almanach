@@ -157,7 +157,7 @@ impl Link {
         let view = ServerView { step: Step::Connecting, ..Default::default() };
         let desk = Arc::new(Mutex::new(Desk { slot: server.slot, trusted: trusted.cloned(), view, ..Default::default() }));
         let stop = Stop::new();
-        let worker = Worker { server: server.clone(), desk: desk.clone(), stop: stop.clone(), timing: remote.timing, opener: remote.opener.clone(), kept: None, pending: None, seen: None, refused: HashMap::new(), copy_faults: 0, named: HashMap::new(), kept_layers: HashMap::new(), layer_tries: None, failures: 0, changing: 0 };
+        let worker = Worker::new(server, &desk, &stop, remote);
         std::thread::spawn(move || worker.run());
         Self { identity: server.identity(), target: server.target(), desk, stop }
     }
@@ -297,6 +297,10 @@ enum End {
 }
 
 impl Worker {
+    fn new(server: &Server, desk: &Arc<Mutex<Desk>>, stop: &Arc<Stop>, remote: &Remote) -> Self {
+        Self { server: server.clone(), desk: desk.clone(), stop: stop.clone(), timing: remote.timing, opener: remote.opener.clone(), kept: None, pending: None, seen: None, refused: HashMap::new(), copy_faults: 0, named: HashMap::new(), kept_layers: HashMap::new(), layer_tries: None, failures: 0, changing: 0 }
+    }
+
     fn show(&self, change: impl FnOnce(&mut ServerView)) {
         change(&mut self.desk.lock().unwrap().view);
     }
@@ -443,7 +447,7 @@ impl Worker {
                     (slot != 0).then_some(self.timing.poll)
                 }
                 // la connexion marche, c'est la sauvegarde qui ne va pas
-                Err(trouble @ (Trouble::SaveGone | Trouble::Changing | Trouble::Save(_))) => {
+                Err(trouble @ (Trouble::SaveGone | Trouble::Changing | Trouble::Copies | Trouble::Save(_))) => {
                     let pause = if trouble == Trouble::Changing {
                         self.changing += 1;
                         self.delay(self.timing.retry, self.changing - 1)
@@ -502,11 +506,15 @@ impl Worker {
         Ok(Root { slots: dirs().filter_map(|e| slot_of(&e.name)).collect(), copies: dirs().any(|e| e.name == COPIES) })
     }
 
-    /// Les dossiers des copies de chaque emplacement, la plus récente d'abord. Illisible : aucune copie, le reste se lit quand même.
-    fn copies(&mut self, transport: &mut dyn Transport, root: &Root) -> Result<HashMap<u32, Vec<String>>, Trouble> {
+    /// Les dossiers des copies de chaque emplacement, la plus récente d'abord. `None` : elles ne se lisent pas, il y en a peut-être.
+    /// `insist` : les demander même après trop d'échecs.
+    fn copies(&mut self, transport: &mut dyn Transport, root: &Root, insist: bool) -> Result<Option<HashMap<u32, Vec<String>>>, Trouble> {
         let mut found: HashMap<u32, Vec<String>> = HashMap::new();
-        if !root.copies || self.copy_faults >= MAX_COPY_FAULTS {
-            return Ok(found);
+        if !root.copies {
+            return Ok(Some(found));
+        }
+        if self.copy_faults >= MAX_COPY_FAULTS && !insist {
+            return Ok(None);
         }
         let folder = self.server.inside(COPIES);
         match transport.list(&folder) {
@@ -520,16 +528,14 @@ impl Worker {
                         dirs.push(format!("{folder}/{}", entry.name));
                     }
                 }
+                Ok(Some(found))
             }
-            Err(Fault::Gone) => {}
+            Err(Fault::Gone) => Ok(None),
             Err(fault) => {
                 self.copy_faults += 1;
-                if matches!(fault, Fault::Lost | Fault::Timeout) {
-                    return Err(fault.into());
-                }
+                if matches!(fault, Fault::Lost | Fault::Timeout) { Err(fault.into()) } else { Ok(None) }
             }
         }
-        Ok(found)
     }
 
     /// La date de la sauvegarde dans `savegameN`.
@@ -553,7 +559,8 @@ impl Worker {
     /// Les sauvegardes du serveur : dans un `savegameN` du dossier de départ, ou seulement dans les copies.
     fn find(&mut self, transport: &mut dyn Transport) -> Result<Root, Trouble> {
         let root = self.root(transport)?;
-        let copies = self.copies(transport, &root)?;
+        // illisibles : le reste se choisit quand même
+        let copies = self.copies(transport, &root, false)?.unwrap_or_default();
         let mut slots: Vec<u32> = root.slots.iter().chain(copies.keys()).copied().collect();
         slots.sort();
         slots.dedup();
@@ -606,7 +613,17 @@ impl Worker {
             // s'il revient, le dossier de départ dira si c'est un vrai dossier
             root.slots.retain(|s| *s != slot);
         }
-        let copies = self.copies(transport, root)?.remove(&slot).unwrap_or_default();
+        // une copie plus récente que `savegameN` est affichée : ni une liste illisible, ni des copies abîmées n'y font revenir
+        let ahead = self.seen.as_ref().is_some_and(|s| s.choice == choice && s.place.copy && newer(&s.stamp, own.as_ref()));
+        let listed = self.copies(transport, root, ahead)?;
+        if listed.is_none() && ahead {
+            *root = self.root(transport).map_err(|t| if t == Trouble::NoFolder { Trouble::SaveGone } else { t })?;
+            // sinon `savegameBackup` a été supprimé : il n'y a vraiment plus de copie
+            if root.copies {
+                return Err(Trouble::Copies);
+            }
+        }
+        let copies = listed.unwrap_or_default().remove(&slot).unwrap_or_default();
         let dir = self.server.dir(Some(slot));
         self.refused.retain(|refused, _| *refused == dir || copies.contains(refused));
         let (mut left, mut damaged) = (&copies[..], None);
@@ -620,8 +637,6 @@ impl Worker {
             }
             left = &left[i + 1..];
         }
-        // des copies abîmées ne font pas revenir à un `savegameN` plus ancien que ce qui est affiché
-        let ahead = self.seen.as_ref().is_some_and(|s| s.choice == choice && s.place.copy && newer(&s.stamp, own.as_ref()));
         match (own, damaged) {
             (Some(_), Some(trouble)) if ahead => Err(trouble),
             (Some(stamp), _) => self.version(transport, Place { dir, copy: false }, stamp, choice, layers),
@@ -647,8 +662,10 @@ impl Worker {
         }
         self.kept_layers.retain(|_, kept| layers && kept.choice == choice);
         match self.download(transport, &place, &stamp, layers.then_some(choice)) {
-            Ok((content, listing)) => {
-                self.layer_tries = None;
+            Ok((content, listing, layers)) => {
+                if layers {
+                    self.layer_tries = None;
+                }
                 let mut desk = self.desk.lock().unwrap();
                 if desk.choice == choice {
                     desk.ready = Some((choice, content));
@@ -669,46 +686,61 @@ impl Worker {
     }
 
     /// Les couches du terrain de cette version. Celles déjà là et inchangées ne sont pas redemandées ; une couche absente, démesurée ou
-    /// refusée par le serveur manque, sans plus.
-    fn download_layers(&mut self, transport: &mut dyn Transport, place: &Place, stamp: &Entry, listing: &[Entry], choice: u64) -> Result<Layers, Trouble> {
+    /// refusée par le serveur manque, sans plus. `None` : interrompu entre deux couches, parce que c'est trop long ou que le joueur a
+    /// demandé autre chose ; la ferme se montre sans elles et la suite vient au tour suivant.
+    fn download_layers(&mut self, transport: &mut dyn Transport, place: &Place, stamp: &Entry, listing: &[Entry], choice: u64) -> Result<Option<Layers>, Trouble> {
         let tries = self.layer_tries.take().filter(|(of, version, _)| *of == choice && version == stamp).map_or(0, |t| t.2);
-        let mut out = Layers::new();
         self.layer_tries = Some((choice, stamp.clone(), tries + 1));
-        let mut left = MAX_LAYERS;
+        // celles qui ne servent plus sont oubliées, les autres comptent dans la limite : jamais plus de `MAX_LAYERS` en mémoire
+        self.kept_layers.retain(|name, kept| listing.iter().any(|e| e.name == *name && kept.serves(place, e)));
+        let mut left = MAX_LAYERS.saturating_sub(self.kept_layers.values().map(|kept| kept.bytes.len() as u64).sum());
+        let (start, mut progress, mut whole) = (Instant::now(), false, true);
         for name in LAYERS {
             let max = MAX_LAYER.min(left);
+            if self.kept_layers.contains_key(name) || tries >= LAYER_TRIES || max == 0 {
+                continue;
+            }
             let Some(entry) = listing.iter().find(|e| e.name == name && e.kind == Kind::File && e.size.is_none_or(|s| s <= max)) else { continue };
-            let known = self.kept_layers.get(name).filter(|kept| kept.serves(place, entry)).map(|kept| kept.bytes.clone());
-            let bytes = match known {
-                Some(bytes) => bytes,
-                None if tries >= LAYER_TRIES => continue,
-                None => {
-                    // le délai est celui d'un fichier : les cultures font 11 Mo ou plus
-                    self.stop.allow(Some(self.timing.total));
-                    let bytes = match transport.read(&place.dir, entry, max) {
-                        Err(Fault::Gone) => continue,
-                        read => Arc::new(read?),
-                    };
-                    if bytes.len() as u64 > max {
-                        continue;
-                    }
-                    if entry.size.is_some_and(|s| s != bytes.len() as u64) {
-                        return Err(Trouble::Changing);
-                    }
-                    self.kept_layers.insert(name, Kept { choice, place: place.clone(), entry: entry.clone(), bytes: bytes.clone() });
-                    bytes
-                }
+            let asked = {
+                let desk = self.desk.lock().unwrap();
+                desk.choice != choice || desk.refresh
             };
+            if asked || start.elapsed() >= self.timing.layers {
+                // une ligne lente qui avance finira : cet essai ne compte pas
+                if asked || progress {
+                    self.layer_tries = Some((choice, stamp.clone(), tries));
+                }
+                whole = false;
+                break;
+            }
+            // le délai est celui d'un fichier : les cultures font 11 Mo ou plus
+            self.stop.allow(Some(self.timing.total));
+            let max = entry.size.unwrap_or(max);
+            let bytes = match transport.read(&place.dir, entry, max) {
+                Err(Fault::Gone) => {
+                    // le serveur a pu en envoyer une partie avant de refuser
+                    left = left.saturating_sub(max);
+                    continue;
+                }
+                read => read?,
+            };
+            // tout ce qui est reçu compte, même jeté
             left = left.saturating_sub(bytes.len() as u64);
-            out.insert(name, bytes);
+            if entry.size.is_some_and(|s| s != bytes.len() as u64) {
+                return Err(Trouble::Changing);
+            }
+            if bytes.len() as u64 <= max {
+                self.kept_layers.insert(name, Kept { choice, place: place.clone(), entry: entry.clone(), bytes: Arc::new(bytes) });
+                progress = true;
+            }
         }
         self.stop.allow(Some(self.timing.total));
-        Ok(out)
+        Ok(whole.then(|| self.kept_layers.iter().map(|(name, kept)| (*name, kept.bytes.clone())).collect()))
     }
 
     /// Les fichiers de `WANTED`, et les couches si `layers` donne le choix en cours, seulement si rien n'a bougé dans le dossier avant,
-    /// pendant et après.
-    fn download(&mut self, transport: &mut dyn Transport, place: &Place, stamp: &Entry, layers: Option<u64>) -> Result<(Content, Vec<Entry>), Trouble> {
+    /// pendant et après. Vrai si les couches sont là, ou s'il n'y a plus à les attendre.
+    fn download(&mut self, transport: &mut dyn Transport, place: &Place, stamp: &Entry, layers: Option<u64>) -> Result<(Content, Vec<Entry>, bool), Trouble> {
         let dir = place.dir.as_str();
         let mut before = transport.list(dir)?;
         for tries in 0.. {
@@ -737,10 +769,112 @@ impl Worker {
         // refusée avant de demander les couches, bien plus lourdes
         let content = if place.copy { Content::received_copy(files, stamp.modified) } else { Content::received(files, stamp.modified) };
         let content = content.map_err(Trouble::Save)?;
-        let layers = layers.map(|choice| self.download_layers(transport, place, stamp, &before, choice)).transpose()?;
+        let layers = layers.map(|choice| self.download_layers(transport, place, stamp, &before, choice)).transpose()?.flatten();
         if transport.list(dir)? != before || transport.stamp(dir, CAREER)?.as_ref() != Some(stamp) {
             return Err(Trouble::Changing);
         }
-        Ok((content.with_layers(layers), before))
+        let whole = layers.is_some();
+        Ok((content.with_layers(layers), before, whole))
+    }
+}
+
+/// Les limites des couches, avec un faux serveur qui en envoie de vraiment grosses.
+#[cfg(test)]
+mod tests {
+    use super::super::Reply;
+    use super::*;
+
+    /// Envoie des zéros, `length` par couche, en `slow` ; refuse à la fin si `gone`.
+    struct Zeros {
+        length: u64,
+        slow: Duration,
+        gone: bool,
+        sent: u64,
+        reads: usize,
+    }
+
+    impl Transport for Zeros {
+        fn list(&mut self, _: &str) -> Reply<Vec<Entry>> {
+            unreachable!()
+        }
+        fn stamp(&mut self, _: &str, _: &str) -> Reply<Option<Entry>> {
+            unreachable!()
+        }
+        fn read(&mut self, _: &str, _: &Entry, max: u64) -> Reply<Vec<u8>> {
+            std::thread::sleep(self.slow);
+            let length = self.length.min(max + 1);
+            self.sent += length;
+            self.reads += 1;
+            if self.gone { Err(Fault::Gone) } else { Ok(vec![0; length as usize]) }
+        }
+    }
+
+    fn zeros(length: u64) -> Zeros {
+        Zeros { length, slow: Duration::ZERO, gone: false, sent: 0, reads: 0 }
+    }
+
+    fn entry(name: &str, size: Option<u64>) -> Entry {
+        Entry { name: name.into(), kind: Kind::File, size, modified: Some(SystemTime::UNIX_EPOCH), raw: String::new() }
+    }
+
+    fn worker(layers: Duration) -> Worker {
+        let remote = Remote::with(Timing { layers, ..Default::default() }, Arc::new(|_, _, _, _, _| Err(Trouble::Lost)));
+        Worker::new(&Server::default(), &Arc::default(), &Stop::new(), &remote)
+    }
+
+    fn place() -> Place {
+        Place { dir: "savegame1".into(), copy: false }
+    }
+
+    #[test]
+    fn layers_in_memory_stay_under_the_limit_from_one_version_to_the_next() {
+        // `all` : les couches des versions d'avant restent dans la liste ; sinon elles en disparaissent
+        for all in [false, true] {
+            let (mut worker, mut server) = (worker(Duration::from_secs(60)), zeros(MAX_LAYER));
+            for version in 0..LAYERS.len() / 2 {
+                // en remontant : les nouvelles passent avant celles déjà gardées
+                let first = LAYERS.len() - 2 * (version + 1);
+                let last = if all { LAYERS.len() } else { first + 2 };
+                let listing: Vec<Entry> = LAYERS[first..last].iter().map(|l| entry(l, Some(MAX_LAYER))).collect();
+                let got = worker.download_layers(&mut server, &place(), &entry(&version.to_string(), None), &listing, 0).unwrap().unwrap();
+                let held: u64 = worker.kept_layers.values().map(|k| k.bytes.len() as u64).sum();
+                assert!(held <= MAX_LAYERS, "version {version} : {held} octets gardés");
+                assert_eq!(got.len(), 2);
+                assert!(all || LAYERS[first..last].iter().all(|l| got.contains_key(l)), "version {version}");
+            }
+        }
+    }
+
+    #[test]
+    fn everything_received_counts_even_what_is_thrown_away() {
+        // (taille annoncée, refus après l'envoi)
+        for (size, gone) in [(None, false), (None, true), (Some(MAX_LAYER), true), (Some(10), false)] {
+            let (mut worker, mut server) = (worker(Duration::from_secs(60)), Zeros { gone, ..zeros(u64::MAX) });
+            let listing: Vec<Entry> = LAYERS.iter().map(|l| entry(l, size)).collect();
+            let got = worker.download_layers(&mut server, &place(), &entry(CAREER, None), &listing, 0);
+            assert!(server.sent <= MAX_LAYERS + LAYERS.len() as u64, "{size:?} {gone} : {} octets", server.sent);
+            assert!(if size == Some(10) { got == Err(Trouble::Changing) && server.sent == 11 } else { got.unwrap().unwrap().is_empty() });
+        }
+    }
+
+    #[test]
+    fn a_slow_line_gets_every_layer_and_a_stuck_one_gives_up() {
+        let listing: Vec<Entry> = LAYERS.iter().map(|l| entry(l, Some(10))).collect();
+        let slow = Duration::from_millis(20);
+        let turns = |gone: bool| {
+            let (mut worker, mut server) = (worker(Duration::from_millis(50)), Zeros { slow, gone, ..zeros(10) });
+            for turn in 1.. {
+                if let Some(got) = worker.download_layers(&mut server, &place(), &entry(CAREER, None), &listing, 0).unwrap() {
+                    return (turn, got.len(), server.reads);
+                }
+                assert!(turn < 50, "sans fin");
+            }
+            unreachable!()
+        };
+        let (turn, got, reads) = turns(false);
+        // plus de tours que d'essais permis, et rien n'est redemandé
+        assert!(turn > LAYER_TRIES + 1 && got == LAYERS.len() && reads == LAYERS.len(), "{turn} {got} {reads}");
+        let (turn, got, _) = turns(true);
+        assert_eq!((turn, got), (LAYER_TRIES + 1, 0), "rien n'arrive : elle renonce");
     }
 }

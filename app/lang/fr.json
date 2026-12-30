@@ -93,6 +93,7 @@
   "server.trouble_too_many": "Ce dossier contient plus de {n} fichiers : ce n'est sans doute pas celui des sauvegardes.",
   "server.trouble_save_gone": "La sauvegarde choisie n'est plus sur le serveur.",
   "server.trouble_changing": "Le jeu est en train d'écrire la sauvegarde.",
+  "server.trouble_copies": "Les copies de secours du serveur (savegameBackup) ne se lisent plus, et le dossier de la partie est absent ou plus ancien.",
   "source.title": "Source des données",
   "source.mod": "Mod Almanach",
   "source.save": "Sauvegarde",

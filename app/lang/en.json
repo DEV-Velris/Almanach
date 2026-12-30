@@ -93,6 +93,7 @@
   "server.trouble_too_many": "This folder holds more than {n} files: it is probably not the savegame folder.",
   "server.trouble_save_gone": "The chosen savegame is no longer on the server.",
   "server.trouble_changing": "The game is writing the savegame right now.",
+  "server.trouble_copies": "The server's backup copies (savegameBackup) can no longer be read, and the savegame folder is missing or older.",
   "source.title": "Data source",
   "source.mod": "Almanach mod",
   "source.save": "Savegame",
