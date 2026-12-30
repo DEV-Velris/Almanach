@@ -1,6 +1,6 @@
 //! Lecture directe d'une sauvegarde FS25 (dossier `savegameN` ou zip d'un serveur), sans le mod et en lecture seule.
 //! Les fichiers XML sont traduits dans les mêmes sections que celles du mod (`farm`, `finances`, `rules`, `bank`, `vehicles` dans
-//! `fleet.rs` et `husbandries` dans `herd.rs`) : les écrans ne changent pas de source, ils savent seulement (par `Snapshot::save`) que certaines valeurs manquent.
+//! `fleet.rs`, `husbandries` dans `herd.rs`, `productions` et `storage` dans `works.rs`, `market` et `contracts` dans `trade.rs`, champs et terres dans `soil.rs`) : les écrans ne changent pas de source, ils savent seulement (par `Snapshot::save`) que certaines valeurs manquent.
 //! Une valeur absente de la sauvegarde est ABSENTE de la section, jamais mise à 0.
 //!
 //! Un zip vient d'un serveur, donc non fiable : lu en mémoire, chaque entrée est bornée, et rien n'est écrit sur le disque.
@@ -11,6 +11,7 @@ use crate::history::{self, History, HistoryView, SharedView};
 use crate::i18n::{tr, trf};
 use crate::remote::link::{Link, Remote, ServerView};
 use crate::settings::{Lang, Settings, Source};
+use crate::soil::{self, Layers, LAYERS, MAX_LAYER, MAX_LAYERS};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -29,11 +30,17 @@ pub const VEHICLES: &str = "vehicles.xml";
 pub const PLACEABLES: &str = "placeables.xml";
 /// Réglages du mod Animal Food Calculator, qui peut changer la consommation des animaux.
 const FOOD_SCALING: &str = "afcConsumptionScaling.xml";
+/// Les balles au sol.
+pub const ITEMS: &str = "items.xml";
+/// L'historique des prix et les grandes demandes.
+pub const ECONOMY: &str = "economy.xml";
+/// Les contrats.
+pub const MISSIONS: &str = "missions.xml";
 /// Les fichiers lus. Les trois premiers sont indispensables.
-pub const WANTED: [&str; 9] = [CAREER, FARMS, ENVIRONMENT, FARMLAND, FIELDS, BANK, VEHICLES, PLACEABLES, FOOD_SCALING];
+pub const WANTED: [&str; 12] = [CAREER, FARMS, ENVIRONMENT, FARMLAND, FIELDS, BANK, VEHICLES, PLACEABLES, FOOD_SCALING, ITEMS, ECONOMY, MISSIONS];
 const REQUIRED: usize = 3;
 /// Un de ces fichiers illisible n'empêche pas de lire le reste.
-const SPARE: [&str; 3] = [VEHICLES, PLACEABLES, FOOD_SCALING];
+const SPARE: [&str; 6] = [VEHICLES, PLACEABLES, FOOD_SCALING, ITEMS, ECONOMY, MISSIONS];
 
 /// Taille maximale d'un fichier lu (les vrais font moins de 1 Mo).
 pub const MAX_FILE: u64 = 16 * 1024 * 1024;
@@ -104,12 +111,20 @@ pub enum Cut {
     Barns,
     /// produits d'un élevage
     Products,
+    /// usines et stockages
+    Sites,
+    /// ce qu'ils contiennent, ou ce qui est au sol
+    Stocks,
+    /// points de vente, ou ce qu'ils achètent
+    Market,
+    Contracts,
+    Fields,
 }
 
 pub type Cuts = BTreeSet<Cut>;
 
 impl Cut {
-    pub const ALL: [Cut; 6] = [Cut::Vehicles, Cut::Details, Cut::Loans, Cut::Years, Cut::Barns, Cut::Products];
+    pub const ALL: [Cut; 11] = [Cut::Vehicles, Cut::Details, Cut::Loans, Cut::Years, Cut::Barns, Cut::Products, Cut::Sites, Cut::Stocks, Cut::Market, Cut::Contracts, Cut::Fields];
 
     pub fn text(self, lang: Lang) -> String {
         match self {
@@ -119,6 +134,11 @@ impl Cut {
             Cut::Years => trf(lang, "source.cut_years", &[("n", &MAX_YEARS)]),
             Cut::Barns => trf(lang, "source.cut_barns", &[("n", &crate::herd::MAX_BARNS)]),
             Cut::Products => tr(lang, "source.cut_products").into(),
+            Cut::Sites => trf(lang, "source.cut_sites", &[("n", &crate::works::MAX_ROWS)]),
+            Cut::Stocks => tr(lang, "source.cut_stocks").into(),
+            Cut::Market => trf(lang, "source.cut_market", &[("n", &crate::trade::MAX_STATIONS)]),
+            Cut::Contracts => trf(lang, "source.cut_contracts", &[("n", &crate::trade::MAX_CONTRACTS)]),
+            Cut::Fields => trf(lang, "source.cut_fields", &[("n", &crate::layers::MAX_FIELDS)]),
         }
     }
 }
@@ -182,8 +202,18 @@ pub struct SaveView {
     pub problem: Option<Problem>,
     /// `vehicles.xml` est absent ou illisible ; le reste de la sauvegarde s'affiche quand même
     pub no_vehicles: bool,
-    /// la même chose pour `placeables.xml`, où sont les élevages
+    /// la même chose pour `placeables.xml`, où sont les élevages, les usines et les silos
     pub no_animals: bool,
+    /// la même chose pour `items.xml`, où sont les balles au sol
+    pub no_items: bool,
+    /// pas de prix : `placeables.xml` ou la difficulté économique ne se lit pas
+    pub no_market: bool,
+    /// `economy.xml` est absent ou illisible : ni historique des prix, ni grandes demandes
+    pub no_economy: bool,
+    /// `missions.xml` est absent ou illisible
+    pub no_contracts: bool,
+    /// d'où vient l'état des champs, et ce qui en manque
+    pub ground: soil::Report,
     /// listes lues en partie seulement
     pub cut: Cuts,
     /// dossier du jeu installé, d'où viennent les fiches des véhicules et des bâtiments
@@ -267,7 +297,7 @@ fn observe(path: &Path) -> Result<Place, Problem> {
     // tous les fichiers comptent : le jeu peut avoir fini les nôtres et écrire encore les autres. La date donnée par la liste du
     // dossier peut être en retard sous Windows, donc celle des fichiers lus est demandée au fichier lui-même.
     let mut stamp: Vec<_> = std::fs::read_dir(&dir).map_err(|_| Problem::NotFound)?.flatten().map(|e| stamp_of(e.path(), e.metadata())).collect();
-    stamp.extend(WANTED.iter().map(|w| dir.join(w)).map(|p| stamp_of(p.clone(), std::fs::metadata(&p))));
+    stamp.extend(WANTED.iter().chain(&LAYERS).map(|w| dir.join(w)).map(|p| stamp_of(p.clone(), std::fs::metadata(&p))));
     stamp.sort();
     Ok(Place { path: dir, zip: false, stamp })
 }
@@ -312,16 +342,57 @@ fn read_dir(dir: &Path) -> Result<Files, Problem> {
     Ok(files)
 }
 
+/// Les couches du terrain, facultatives : celle qui ne se lit pas manque, c'est tout.
+fn read_layers(place: &Place) -> Layers {
+    let mut out = Layers::new();
+    let mut left = MAX_LAYERS;
+    let mut keep = |name: &'static str, source: &mut dyn Read| {
+        let mut bytes = Vec::new();
+        if source.take(MAX_LAYER.min(left) + 1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64 <= MAX_LAYER.min(left) {
+            left -= bytes.len() as u64;
+            out.insert(name, Arc::new(bytes));
+        }
+    };
+    if !place.zip {
+        for name in LAYERS {
+            if let Ok(mut file) = std::fs::File::open(place.path.join(name)) {
+                keep(name, &mut file);
+            }
+        }
+    } else if let Ok((mut zip, found)) = open_zip(&place.path) {
+        for name in LAYERS {
+            if let Some(mut entry) = found.get(name).and_then(|i| zip.by_index(*i).ok()) {
+                keep(name, &mut entry);
+            }
+        }
+    }
+    out
+}
+
 fn read_zip(path: &Path) -> Result<Files, Problem> {
+    let (mut zip, found) = open_zip(path)?;
+    let mut files = Files::new();
+    for name in WANTED {
+        let Some(index) = found.get(name) else { continue };
+        let entry = zip.by_index(*index).map_err(|_| Problem::Unreadable(name))?;
+        files.insert(name, read_wanted(entry, name)?);
+    }
+    Ok(files)
+}
+
+type Archive = zip::ZipArchive<std::io::BufReader<std::fs::File>>;
+
+/// Le zip, et le rang des fichiers de la sauvegarde qu'il contient.
+fn open_zip(path: &Path) -> Result<(Archive, BTreeMap<&'static str, usize>), Problem> {
     let file = std::fs::File::open(path).map_err(|_| Problem::BadZip)?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|_| Problem::BadZip)?;
+    let zip = zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|_| Problem::BadZip)?;
     // dossier dans le zip -> fichiers voulus qu'il contient, un seul par nom : des noms qui ne diffèrent que par la casse ne sont pas
     // tous décompressés, celui écrit comme le jeu l'écrit passe devant
     let mut dirs: BTreeMap<String, BTreeMap<&'static str, usize>> = BTreeMap::new();
     for i in 0..zip.len() {
         let Some(Ok(name)) = zip.name_for_index(i).map(|n| n.map(|n| n.replace('\\', "/"))) else { continue };
         let (dir, file) = name.rsplit_once('/').unwrap_or(("", &name));
-        if let Some(wanted) = WANTED.iter().find(|w| w.eq_ignore_ascii_case(file)) {
+        if let Some(wanted) = WANTED.iter().chain(&LAYERS).find(|w| w.eq_ignore_ascii_case(file)) {
             let found = dirs.entry(dir.to_string()).or_default();
             if *wanted == file || !found.contains_key(wanted) {
                 found.insert(*wanted, i);
@@ -332,14 +403,9 @@ fn read_zip(path: &Path) -> Result<Files, Problem> {
     // la sauvegarde la moins enfouie ; deux au même niveau : on ne choisit pas à la place du joueur
     let depth = |dir: &str| if dir.is_empty() { 0 } else { 1 + dir.matches('/').count() };
     let top = dirs.keys().map(|d| depth(d)).min().ok_or(Problem::NotASave)?;
-    let mut candidates = dirs.iter().filter(|(d, _)| depth(d) == top).map(|(_, found)| found);
+    let mut candidates = dirs.into_iter().filter(|(d, _)| depth(d) == top).map(|(_, found)| found);
     let (Some(found), None) = (candidates.next(), candidates.next()) else { return Err(Problem::Several) };
-    let mut files = Files::new();
-    for (name, index) in found {
-        let entry = zip.by_index(*index).map_err(|_| Problem::Unreadable(name))?;
-        files.insert(*name, read_wanted(entry, name)?);
-    }
-    Ok(files)
+    Ok((zip, found))
 }
 
 // --- XML ----------------------------------------------------------------------------------------------------------------
@@ -521,6 +587,13 @@ impl Clock {
     fn period(&self, monotonic: i64) -> (i64, i64) {
         let day = monotonic + self.day - self.monotonic - 1;
         (day.div_euclid(self.days_per_period).rem_euclid(12) + 1, day.rem_euclid(self.days_per_period) + 1)
+    }
+
+    /// Le même instant, pour les prix et les échéances.
+    fn now(&self) -> crate::trade::Now {
+        let (month, day) = self.period(self.monotonic);
+        let progress = ((day - 1) as f64 + self.ms / DAY_MS) / self.days_per_period as f64;
+        crate::trade::Now { month: (month - 1) as usize, progress, day: self.monotonic, ms: self.ms }
     }
 
     fn hour_minute(&self) -> (i64, i64) {
@@ -761,7 +834,7 @@ fn husbandries(files: &Files, farm: i64, catalog: &mut Catalog, cut: &mut Cuts) 
     let clock = Clock::read(env.root_element())?;
     let ctx = crate::herd::Context {
         farm,
-        map_id: child(career.root_element(), "settings").and_then(|s| child(s, "mapId")).and_then(|m| m.text()).unwrap_or("").trim(),
+        map_id: map_id(&career),
         days_per_period: clock.days_per_period as f64,
         mods: &mods(files),
         scaling: files.get(FOOD_SCALING).map(String::as_str),
@@ -769,10 +842,76 @@ fn husbandries(files: &Files, farm: i64, catalog: &mut Catalog, cut: &mut Cuts) 
     crate::herd::section(files.get(PLACEABLES)?, &ctx, catalog, cut)
 }
 
+/// « MapEU » pour une carte du jeu, « NomDuMod.Carte » sinon.
+fn map_id<'a>(career: &'a Document) -> &'a str {
+    child(career.root_element(), "settings").and_then(|s| child(s, "mapId")).and_then(|m| m.text()).unwrap_or("").trim()
+}
+
+/// Les usines et les stocks, d'après ceux des trois fichiers qui se lisent.
+fn works(files: &Files, farm: i64, catalog: &mut Catalog, cut: &mut Cuts) -> crate::works::Read {
+    let career = parse(files, CAREER, "careerSavegame").ok();
+    let ctx = crate::works::Context { farm, map_id: career.as_ref().map(map_id).unwrap_or(""), mods: &mods(files) };
+    let text = |name: &str| files.get(name).map(String::as_str);
+    crate::works::read(text(PLACEABLES), text(VEHICLES), text(ITEMS), &ctx, catalog, cut)
+}
+
+/// Le marché et les contrats, d'après ceux des fichiers qui se lisent.
+fn trade(files: &Files, farm: i64, catalog: &mut Catalog, cut: &mut Cuts) -> crate::trade::Read {
+    let career = parse(files, CAREER, "careerSavegame").ok();
+    let settings = career.as_ref().and_then(|c| child(c.root_element(), "settings"));
+    let difficulty = settings.map(|s| child_text(s, "economicDifficulty")).unwrap_or_default();
+    let now = parse(files, ENVIRONMENT, "environment").ok().and_then(|env| Clock::read(env.root_element())).map(|c| c.now());
+    let ctx = crate::trade::Context { farm, map_id: career.as_ref().map(map_id).unwrap_or(""), mods: &mods(files), now, difficulty: &difficulty };
+    let text = |name: &str| files.get(name).map(String::as_str);
+    crate::trade::read(text(PLACEABLES), text(ECONOMY), text(MISSIONS), &ctx, catalog, cut)
+}
+
+/// Les sections qui demandent les fiches du jeu et des mods, et ce qui n'a pas pu être lu : (véhicules, bâtiments, balles, prix,
+/// historique des prix, contrats).
+fn sheet_sections(files: &Files, farm: i64, catalog: &mut Catalog, cut: &mut Cuts) -> (Vec<(&'static str, Value)>, [bool; 6]) {
+    let fleet = vehicles(files, farm, catalog, cut);
+    let herds = husbandries(files, farm, catalog, cut);
+    let works = works(files, farm, catalog, cut);
+    let trade = trade(files, farm, catalog, cut);
+    let missing = [fleet.is_none(), herds.is_none(), works.no_items, trade.market.is_none(), trade.no_economy, trade.contracts.is_none()];
+    let sections = [("vehicles", fleet), ("husbandries", herds), ("productions", works.productions), ("storage", Some(works.storage)), ("market", trade.market), ("contracts", trade.contracts)];
+    (sections.into_iter().filter_map(|(name, data)| Some((name, data?))).collect(), missing)
+}
+
+/// Ajoute les champs, les terres et les cultures aux sections ; la surface de la ferme, la taille et l'image de la carte vont dans `farm`.
+fn add_ground(sections: &mut Vec<(&'static str, Value)>, content: (&Files, &Layers), farm: i64, pending: bool, catalog: &mut Catalog, cut: &mut Cuts) -> soil::Report {
+    let (files, layers) = content;
+    let (career, mods) = (parse(files, CAREER, "careerSavegame").ok(), mods(files));
+    let precision = mods.iter().any(|(name, ..)| name.eq_ignore_ascii_case("FS25_precisionFarming"));
+    let ctx = soil::Context { farm, map_id: career.as_ref().map(map_id).unwrap_or(""), mods: &mods, precision, pending };
+    let text = |name: &str| files.get(name).map(String::as_str);
+    let read = soil::read(text(FIELDS), text(FARMLAND), layers, &ctx, catalog, cut);
+    if let Some(Value::Object(farm)) = sections.iter_mut().find(|(name, _)| *name == "farm").map(|(_, data)| data) {
+        put(farm, "map", read.map);
+        if let Some(Value::Object(counts)) = farm.get_mut("counts") {
+            put(counts, "areaHa", read.hectares);
+        }
+    }
+    sections.extend(read.sections);
+    read.report
+}
+
+/// Un numéro de version par section : le même tant que son contenu ne change pas, pour que la carte ne recalcule pas ses contours.
+fn seq_of(before: Option<&Arc<Section>>, data: &Value) -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    before.filter(|s| s.data == *data).map_or_else(|| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), |s| s.seq)
+}
+
 // --- suivi --------------------------------------------------------------------------------------------------------------
 
 pub struct Content {
     files: Files,
+    /// vidées une fois lues quand elles viennent de ce PC : 20 Mo ou plus, qui se relisent sur le disque
+    layers: Layers,
+    /// `None` : reçue d'un serveur
+    place: Option<Place>,
+    /// les couches n'ont pas encore été demandées au serveur
+    pending: bool,
     info: Info,
     modified: Option<SystemTime>,
     /// vient d'une copie de secours du serveur
@@ -781,9 +920,10 @@ pub struct Content {
 
 impl Content {
     /// `received` pour une copie de secours, que le serveur est peut-être en train de recopier : ce que le jeu écrit toujours doit y
-    /// être en entier, même ce dont l'affichage pourrait se passer.
+    /// être en entier, même ce dont l'affichage pourrait se passer. Balles, prix et contrats font exception, comme dans `savegameN` : s'ils
+    /// ne se lisent pas, leur écran le dit, et s'ils arrivent plus tard le dossier a changé, donc il est relu.
     pub fn received_copy(received: Vec<(&'static str, Vec<u8>)>, modified: Option<SystemTime>) -> Result<Self, Problem> {
-        if let Some((name, _)) = received.iter().find(|(_, bytes)| bytes.is_empty()) {
+        if let Some((name, _)) = received.iter().find(|(name, bytes)| bytes.is_empty() && ![ITEMS, ECONOMY, MISSIONS].contains(name)) {
             return Err(Problem::Unreadable(name));
         }
         let content = Self::received(received, modified)?;
@@ -797,6 +937,11 @@ impl Content {
         Ok(Content { copy: true, ..content })
     }
 
+    /// Les couches du terrain reçues avec elle. `None` : pas demandées.
+    pub fn with_layers(self, layers: Option<Layers>) -> Self {
+        Content { pending: layers.is_none(), layers: layers.unwrap_or_default(), ..self }
+    }
+
     /// Les fichiers reçus d'un serveur, dans l'ordre de `WANTED`. Refusés tant que les trois indispensables ne se lisent pas : le jeu
     /// était peut-être en train d'écrire.
     pub fn received(received: Vec<(&'static str, Vec<u8>)>, modified: Option<SystemTime>) -> Result<Self, Problem> {
@@ -807,7 +952,7 @@ impl Content {
         let files = complete(files)?;
         let info = info(&files)?;
         Clock::read(parse(&files, ENVIRONMENT, "environment")?.root_element()).ok_or(Problem::Unreadable(ENVIRONMENT))?;
-        Ok(Content { files, info, modified, copy: false })
+        Ok(Content { files, layers: Layers::new(), place: None, pending: true, info, modified, copy: false })
     }
 }
 
@@ -815,6 +960,43 @@ struct Point {
     hour: i64,
     minute: i64,
     money: f64,
+}
+
+/// Ce qu'il faut savoir de la lecture précédente pour ne notifier que ce qui vient d'arriver dans la partie.
+struct Told {
+    served: bool,
+    /// base de la partie et de la ferme
+    key: String,
+    /// minutes de jeu écoulées : rien n'est notifié avant ce moment-là
+    at: i64,
+    /// date du fichier le plus récent déjà lu
+    newest: Option<SystemTime>,
+    rules: crate::settings::Rules,
+    view: SaveView,
+    no_bank: bool,
+}
+
+impl Told {
+    /// `view` montre un état plus ancien parce que le serveur est passé de `savegameN` à une copie de secours, ou l'inverse : la partie
+    /// n'est pas revenue en arrière. Un retour voulu écrit un fichier plus récent que tous les autres.
+    fn detour(&self, view: &SaveView) -> bool {
+        let written = matches!((view.modified, self.newest), (Some(now), Some(newest)) if now > newest);
+        (view.copy || self.view.copy) && !written
+    }
+
+    /// Les données d'où vient ce type d'alerte n'avaient pas été lues : on ne sait pas si l'alerte est nouvelle.
+    fn blind(&self, kind: &str, now: &SaveView) -> bool {
+        let v = &self.view;
+        match kind {
+            // un point par champ, puis vingt : une alerte peut ne venir que de là
+            "harvest" | "ph" | "weeds" | "rain" => v.ground != now.ground || v.ground.no_fields || v.no_animals,
+            "fuel" => v.no_vehicles,
+            "contract" => v.no_contracts,
+            "loan" => self.no_bank,
+            "demand" => v.no_market || v.no_economy || v.no_animals || v.no_vehicles || v.no_items,
+            _ => v.no_animals,
+        }
+    }
 }
 
 /// Suit la sauvegarde choisie : la relit quand elle change, garde le dernier état valide sinon, et tient son historique.
@@ -839,6 +1021,14 @@ pub struct Follower {
     db: Option<History>,
     db_tried: Option<Instant>,
     point: Option<Point>,
+    /// alertes ouvertes dans `db` : clé -> (ligne du journal, gravité) ; `None` : pas encore lues
+    active: Option<HashMap<String, (i64, i64)>>,
+    /// règles des alertes affichées ; `None` : à recalculer
+    rules: Option<crate::settings::Rules>,
+    /// la dernière lecture dont les alertes ont été calculées ; `None` : la prochaine ne notifie rien
+    told: Option<Told>,
+    /// envoi d'une notification (titre, texte), remplacé dans les tests
+    pub toast: fn(&str, &str),
     scanned: Option<Instant>,
     known: HashMap<PathBuf, (Option<SystemTime>, Option<Found>)>,
     catalog: Catalog,
@@ -846,7 +1036,7 @@ pub struct Follower {
 
 impl Follower {
     pub fn new(quiet: Duration, remote: Remote) -> Self {
-        Self { catalog: Catalog::default(), quiet, remote, link: None, path: None, seen: None, read: None, tried: None, failures: 0, current: None, view: SaveView::default(), key: String::new(), served: None, db: None, db_tried: None, point: None, scanned: None, known: HashMap::new() }
+        Self { catalog: Catalog::default(), quiet, remote, link: None, path: None, seen: None, read: None, tried: None, failures: 0, current: None, view: SaveView::default(), key: String::new(), served: None, db: None, db_tried: None, point: None, active: None, rules: None, told: None, toast: crate::notify::toast, scanned: None, known: HashMap::new() }
     }
 
     /// Un tour. Renvoie true si l'affichage doit changer.
@@ -863,7 +1053,9 @@ impl Follower {
             let view = SaveView { chosen, found: before.found.clone(), ..Default::default() };
             // une autre sauvegarde du même serveur garde la connexion
             let link = self.link.take().filter(|l| served && l.serves(&cfg.server));
-            *self = Follower { path: Some(path.clone()), view, scanned, known, catalog, link, ..Follower::new(self.quiet, self.remote.clone()) };
+            // un autre fichier de la même partie peut en être la suite (zip d'un serveur) ; un changement de source repart de zéro
+            let told = self.told.take().filter(|t| t.served == served);
+            *self = Follower { path: Some(path.clone()), view, scanned, known, catalog, link, told, toast: self.toast, ..Follower::new(self.quiet, self.remote.clone()) };
             let mut g = snap.write().unwrap();
             g.sections.clear();
             g.epoch += 1;
@@ -882,7 +1074,11 @@ impl Follower {
             self.watch(Path::new(&path))
         };
         let shown = self.show(next, sheets_changed, cfg, snap, hist);
-        let recorded = self.record(hist);
+        if let Some(link) = &self.link {
+            // des dizaines de Mo : seulement si la carte de ce PC permet de s'en servir
+            link.want_layers(self.view.farm.is_some() && !self.view.ground.no_fields && self.view.ground.no_map.is_none());
+        }
+        let recorded = self.record(hist) | self.raise_alerts(cfg, sheets_changed, snap, hist);
         let changed = restarted || shown || self.view != before;
         if changed {
             snap.write().unwrap().save = Some(Arc::new(self.view.clone()));
@@ -920,8 +1116,8 @@ impl Follower {
         let result = now.clone().and_then(|place| {
             let files = read_files(&place)?;
             let info = info(&files)?;
-            let file = if place.zip { place.path } else { place.path.join(CAREER) };
-            Ok(Content { files, info, modified: std::fs::metadata(file).and_then(|m| m.modified()).ok(), copy: false })
+            let modified = std::fs::metadata(if place.zip { place.path.clone() } else { place.path.join(CAREER) }).and_then(|m| m.modified()).ok();
+            Ok(Content { files, layers: read_layers(&place), place: Some(place), pending: false, info, modified, copy: false })
         });
         if observe(path) != now {
             return None; // réécrite pendant la lecture
@@ -937,7 +1133,7 @@ impl Follower {
     }
 
     /// Publie les sections si la sauvegarde, la ferme choisie ou les fiches des véhicules ont changé.
-    fn show(&mut self, next: Option<Content>, sheets_changed: bool, cfg: &Settings, snap: &Shared, hist: &SharedView) -> bool {
+    fn show(&mut self, mut next: Option<Content>, sheets_changed: bool, cfg: &Settings, snap: &Shared, hist: &SharedView) -> bool {
         let fresh = next.is_some();
         let Some(content) = next.as_ref().or(self.current.as_ref()) else { return false };
         // une seule ferme : prise d'office ; plusieurs : celle que le joueur a choisie pour cette partie
@@ -960,24 +1156,28 @@ impl Follower {
         self.view.cut = Cuts::new();
         if let (Some(b), Some(id)) = (&mut built, farm) {
             let mut cut = std::mem::take(&mut b.cut);
-            let fleet = vehicles(&content.files, id, &mut self.catalog, &mut cut);
-            self.view.no_vehicles = fleet.is_none();
-            b.sections.extend(fleet.map(|v| ("vehicles", v)));
-            let herds = husbandries(&content.files, id, &mut self.catalog, &mut cut);
-            self.view.no_animals = herds.is_none();
-            b.sections.extend(herds.map(|v| ("husbandries", v)));
+            let (sections, missing) = sheet_sections(&content.files, id, &mut self.catalog, &mut cut);
+            b.sections.extend(sections);
+            // une autre ferme ou d'autres fiches : les couches de ce PC sont relues sur le disque
+            let again = content.place.as_ref().filter(|_| content.layers.is_empty()).map(read_layers);
+            self.view.ground = add_ground(&mut b.sections, (&content.files, again.as_ref().unwrap_or(&content.layers)), id, content.pending, &mut self.catalog, &mut cut);
+            [self.view.no_vehicles, self.view.no_animals, self.view.no_items, self.view.no_market, self.view.no_economy, self.view.no_contracts] = missing;
             self.view.cut = cut;
         }
         let served = (cfg.source == Source::Server).then(|| cfg.server.history_base());
         let key = farm.map(|id| format!("{}-{}-f{id}", served.as_deref().unwrap_or("sauvegarde"), content.info.id)).unwrap_or_default();
         let (modified, copy) = (content.modified, content.copy);
+        // comparées avant de prendre le verrou de l'affichage
+        let before = snap.read().unwrap().sections.clone();
+        let versions: Vec<u64> = built.iter().flat_map(|b| &b.sections).map(|(name, data)| seq_of(before.get(*name), data)).collect();
         let mut g = snap.write().unwrap();
         g.sections.clear();
         if let Some(b) = built {
-            for (name, data) in b.sections {
-                let section = Section { seq: 1, wall: String::new(), modified: modified.unwrap_or(SystemTime::UNIX_EPOCH), game_time: b.game_time.clone(), data, mod_version: String::new(), role: String::new(), session: String::new() };
+            for ((name, data), seq) in b.sections.into_iter().zip(versions) {
+                let section = Section { seq, wall: String::new(), modified: modified.unwrap_or(SystemTime::UNIX_EPOCH), game_time: b.game_time.clone(), data, mod_version: String::new(), role: String::new(), session: String::new() };
                 g.sections.insert(name.into(), Arc::new(section));
             }
+            crate::data::merge_plantations(&mut g);
             self.point = Some(Point { hour: b.hour, minute: b.minute, money: b.money });
         } else {
             self.point = None;
@@ -986,6 +1186,7 @@ impl Follower {
             g.epoch += 1;
             self.db = None;
             self.db_tried = None;
+            self.active = None;
             (self.key, self.served) = (key, served);
             history::edit(hist, |h| *h = HistoryView::default());
         }
@@ -999,6 +1200,10 @@ impl Follower {
         }
         g.save = Some(Arc::new(self.view.clone()));
         drop(g);
+        self.rules = None;
+        if let Some(content) = next.as_mut().filter(|c| c.place.is_some()) {
+            content.layers = Layers::new();
+        }
         if fresh {
             self.current = next;
         }
@@ -1043,6 +1248,66 @@ impl Follower {
         true
     }
 
+    /// Alertes de la sauvegarde affichée, avec leur journal, leurs sourdines et leurs réglages dans la base de la partie. Recalculées
+    /// quand la sauvegarde, une fiche ou une règle change, ou à la demande de l'interface (`dirty`).
+    /// Notification Windows : seulement pour les alertes nouvelles d'une sauvegarde plus avancée que la précédente, même partie et même
+    /// ferme. Rien si une règle ou une fiche (`sheets_changed`) a changé en même temps : l'alerte peut ne venir que de là.
+    fn raise_alerts(&mut self, cfg: &Settings, sheets_changed: bool, snap: &Shared, hist: &SharedView) -> bool {
+        let Some(db) = &self.db else { return false };
+        let asked = hist.read().unwrap().dirty;
+        if asked {
+            history::edit(hist, |h| h.dirty = false);
+        }
+        if !asked && self.rules.as_ref() == Some(&cfg.rules) {
+            return false;
+        }
+        let g = snap.read().unwrap().clone();
+        let Some(farm) = g.sections.get("farm") else { return false };
+        let at = |key: &str| crate::data::f(&farm.game_time, key) as i64;
+        let (day, hour) = (at("monotonicDay"), at("monotonicDay") * 24 + at("hour"));
+        let clock = format!("{:02}:{:02}", at("hour"), at("minute"));
+
+        let _ = db.date_alerts_back(day, &clock, hour);
+        // une lecture ratée (base occupée) ne doit pas passer pour « aucune sourdine » ou « aucune alerte connue » : nouvel essai au tour suivant
+        let stored = || -> rusqlite::Result<_> { Ok((db.ignored_fields()?, db.prod_thresholds()?, db.snoozed_at(day)?, db.open_alerts()?)) };
+        let Ok((ignored, prod_thr, snoozed, open)) = stored() else {
+            self.rules = None;
+            return false;
+        };
+        let mut now = crate::alerts::compute(&g, &cfg.rules, &ignored, &prod_thr);
+        now.retain(|a| !snoozed.iter().any(|sn| sn.key == a.key()));
+        now.truncate(crate::alerts::MAX_SAVED);
+        let active = self.active.get_or_insert(open);
+        let at = hour * 60 + at("minute");
+        let newer = self.told.as_ref().filter(|t| t.key == self.key && at > t.at && t.rules == cfg.rules && !sheets_changed);
+        let unsure: HashSet<String> = newer.iter().flat_map(|t| now.iter().filter(|a| t.blind(&a.kind, &self.view))).map(|a| a.title(cfg.lang)).collect();
+        let mut fresh = crate::data::sync_alerts(db, &g, &now, active, (day, &clock, hour), (newer.is_some() && cfg.notify).then_some(cfg));
+        fresh.retain(|(title, _)| !unsure.contains(title));
+        if let Some((title, body)) = saved_message(&fresh, cfg.lang, self.view.info.as_ref().map_or("", |i| &i.date)) {
+            (self.toast)(&title, &body);
+        }
+        let bank_mod = g.data("rules").get("bank").is_some_and(|m| crate::data::b(m, "present"));
+        let before = self.told.as_ref().filter(|t| t.key == self.key);
+        // après un détour par des données plus anciennes, ce qui a déjà été notifié ne l'est pas une deuxième fois
+        let at = before.filter(|t| at < t.at && t.detour(&self.view)).map_or(at, |t| t.at);
+        let newest = before.and_then(|t| t.newest).max(self.view.modified);
+        self.told = Some(Told { served: cfg.source == Source::Server, key: self.key.clone(), at, newest, rules: cfg.rules.clone(), view: self.view.clone(), no_bank: bank_mod && g.data("bank").is_null() });
+        let journal = db.journal(300).unwrap_or_default();
+        let unread = db.unread_count().unwrap_or(0);
+        history::edit(hist, |h| {
+            h.save_key = self.key.clone();
+            h.game_day = day;
+            h.ignored = ignored;
+            h.prod_thr = prod_thr;
+            h.snoozed = snoozed;
+            h.current = now;
+            h.journal = journal;
+            h.unread = unread;
+        });
+        self.rules = Some(cfg.rules.clone());
+        true
+    }
+
     /// Liste les `savegameN` du dossier du jeu ; seuls ceux qui ont changé sont relus.
     fn scan(&mut self) {
         if self.scanned.is_some_and(|t| t.elapsed() < SCAN_EVERY) {
@@ -1050,6 +1315,21 @@ impl Follower {
         }
         self.scanned = Some(Instant::now());
         self.view.found = scan_dirs(&crate::settings::game_dirs(), &mut self.known);
+    }
+}
+
+/// Une seule notification par lecture, avec la date de la sauvegarde : ce n'est pas du direct.
+fn saved_message(fresh: &[(String, String)], lang: Lang, date: &str) -> Option<(String, String)> {
+    let from = if date.is_empty() { tr(lang, "status.save").to_string() } else { trf(lang, "source.save_of", &[("date", &show_date(lang, date))]) };
+    let joined = |a: &str, b: &str| [a, b].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+    match fresh {
+        [] => None,
+        [(title, detail)] => Some((title.clone(), joined(detail, &from))),
+        many => {
+            let titles: Vec<String> = many.iter().map(|(title, _)| title.clone()).collect();
+            let (head, body) = crate::notify::digest(&titles, lang);
+            Some((joined(&head, &from), body))
+        }
     }
 }
 

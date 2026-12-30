@@ -3,7 +3,7 @@
 use crate::alerts::silo_pct;
 use crate::data::*;
 use crate::history::HistoryView;
-use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf};
+use crate::i18n::{percent, fmt_dec, fmt_int, tr, trf, trn};
 use crate::layout::{self, column};
 use crate::settings::{Lang, Settings};
 use crate::theme::*;
@@ -75,6 +75,8 @@ pub struct Stock {
     pub liters: f64,
     /// € par litre au meilleur acheteur
     pub price: Option<f64>,
+    /// prix estimé (d'après une sauvegarde)
+    pub approx: bool,
     pub buyer: String,
     pub trend: Trend,
     pub value: f64,
@@ -114,8 +116,12 @@ pub fn build(snap: &Snapshot) -> Vec<Stock> {
     let storage = snap.data("storage");
     let market = snap.data("market");
     let mut best: HashMap<&str, (f64, &str)> = HashMap::new();
+    let mut guessed: std::collections::HashSet<&str> = Default::default();
     for m in arr(market, "fillTypes") {
         best.insert(s(m, "fillType"), (f(m, "bestPrice"), s(m, "bestStation")));
+        if b(m, "approx") {
+            guessed.insert(s(m, "fillType"));
+        }
     }
     // tendance du meilleur acheteur
     let mut trends: HashMap<(&str, &str), Trend> = HashMap::new();
@@ -158,7 +164,8 @@ pub fn build(snap: &Snapshot) -> Vec<Stock> {
             };
             let trend = trends.get(&(buyer.as_str(), fill.as_str())).copied().unwrap_or(Trend::None);
             let value = price.map(|p| p * liters).unwrap_or(0.0);
-            Stock { key: format!("{fill}|{}", src), fill, title, source, liters, price, buyer, trend, value }
+            let approx = guessed.contains(fill.as_str());
+            Stock { key: format!("{fill}|{}", src), fill, title, source, liters, price, approx, buyer, trend, value }
         })
         .collect();
     out.sort_by(|a, b| b.value.partial_cmp(&a.value).unwrap_or(std::cmp::Ordering::Equal).then(a.title.cmp(&b.title)));
@@ -223,6 +230,67 @@ fn fill_frac(si: &Value) -> Option<f32> {
     Some(silo_pct(si).map(|p| (p / 100.0) as f32).unwrap_or(1.0).clamp(0.0, 1.0))
 }
 
+/// Le contenu d'un stockage d'après une sauvegarde : ce que ni elle ni la fiche ne donnent est dit, jamais remplacé par 0.
+fn saved_fill(lang: Lang, units: &Units, si: &Value) -> String {
+    if b(si, "unknown") {
+        return tr(lang, "source.unknown_qty").into();
+    }
+    let known = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64).filter(|c| *c > 0.0);
+    let contents = arr(si, "contents");
+    let room = known(si, "capacity");
+    if s(si, "kind") == "objectStorage" {
+        let stored = fmt_int(lang, f(si, "stored"));
+        return match room {
+            Some(room) => trf(lang, "storage.object_fill", &[("stored", &stored), ("capacity", &fmt_int(lang, room))]),
+            None => trf(lang, "source.objects", &[("n", &stored)]),
+        };
+    }
+    let qty = |v: f64| match contents {
+        [only] => units.qty(lang, s(only, "fillType"), v),
+        _ => units.liters(lang, v),
+    };
+    let total: f64 = contents.iter().map(|c| f(c, "level")).sum();
+    let room = if let [only] = contents { known(only, "capacity").or(room) } else { room };
+    match room {
+        _ if total <= 0.0 => tr(lang, "storage.empty").into(),
+        // silo-couloir sans fiche : ce volume n'est pas dans le tableau des produits
+        _ if contents.iter().any(|c| s(c, "fillType").is_empty()) => format!("{} · {}", qty(total), tr(lang, "source.unknown_product").to_lowercase()),
+        Some(room) => format!("{} / {}", qty(total), qty(room)),
+        None => qty(total),
+    }
+}
+
+/// Contenu ou capacité inconnus : ce stockage ne peut pas compter parmi les « presque pleins ». Un silo-couloir n'a jamais de capacité.
+fn unmeasured(si: &Value) -> bool {
+    b(si, "unknown") || (s(si, "kind") != "bunkerSilo" && si.get("capacity").and_then(Value::as_f64).is_none_or(|c| c <= 0.0))
+}
+
+/// Au-dessus de l'écran, d'après une sauvegarde : ce qui manque, et pourquoi.
+fn saved_notes(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, silos: &[Value]) {
+    let Some(save) = &snap.save else { return };
+    for (missing, key) in [(save.no_animals, "source.no_silos"), (save.no_vehicles, "source.no_pallets"), (save.no_items, "source.no_bales")] {
+        if missing {
+            ui.add(egui::Label::new(RichText::new(tr(lang, key)).size(12.0).color(pal().orange)).wrap());
+        }
+    }
+    super::source::cut_notes(ui, lang, snap, &[crate::save::Cut::Sites, crate::save::Cut::Stocks]);
+    super::source::sheet_notes(ui, super::source::missing_sheets(lang, &silos.iter().collect::<Vec<_>>(), super::source::WORKS_NOTES));
+    if silos.iter().any(|si| s(si, "kind") == "manureHeap") {
+        ui.add(egui::Label::new(muted(tr(lang, "source.manure_hint"))).wrap());
+    }
+    ui.add_space(8.0);
+}
+
+/// Balles ou palettes au sol, sur une ligne : « Foin 23 · Paille 2 ».
+fn on_ground(ui: &mut egui::Ui, title: &str, groups: &[Value]) {
+    if !groups.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(title).size(10.0).color(pal().faint).strong());
+        let line = groups.iter().map(|p| format!("{} {}", s(p, "title"), f(p, "count") as i64)).collect::<Vec<_>>().join(" · ");
+        ui.label(muted(line));
+    }
+}
+
 fn sort_cmp(a: &Stock, b: &Stock, col: Col, units: &Units) -> std::cmp::Ordering {
     use std::cmp::Ordering::Equal;
     match col {
@@ -250,6 +318,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let silos_v = crate::alerts::merged_silos(snap.data("storage"));
     let silos: &[Value] = &silos_v;
     let pallets = arr(snap.data("storage"), "pallets");
+    // une sauvegarde ne donne pas les tendances, et sans ses points de vente ni prix, ni valeur, ni acheteur ; un produit sans prix n'y est
+    // pas forcément « non vendable »
+    let saved = snap.save.is_some();
+    let priced = snap.save.as_ref().is_none_or(|v| !v.no_market);
+    saved_notes(ui, snap, lang, silos);
+    // fichiers absents ou illisibles : ce qu'ils contiennent n'est pas « 0 »
+    let (no_silos, partial) = snap.save.as_ref().map_or((false, false), |v| (v.no_animals, v.no_animals || v.no_vehicles || v.no_items));
+    if snap.save.as_ref().is_some_and(|v| v.no_animals && v.no_vehicles && v.no_items) {
+        return;
+    }
 
     let total_value: f64 = rows.iter().filter(|r| r.sellable()).map(|r| r.value).sum();
     let climbing: Vec<&Stock> = rows.iter().filter(|r| r.sellable() && matches!(r.trend, Trend::Climbing | Trend::Demand)).collect();
@@ -258,7 +336,22 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let n_bunkers = silos.iter().filter(|si| s(si, "kind") == "bunkerSilo").count();
     let n_heaps = silos.iter().filter(|si| s(si, "kind") == "manureHeap").count();
 
+    let blind = silos.iter().filter(|si| unmeasured(si)).count();
     layout::kpis(ui, 3, |i, ui| match i {
+        0 if saved => {
+            let products: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.fill.as_str()).collect();
+            let n = if partial { trf(lang, "source.at_least", &[("qty", &products.len())]) } else { products.len().to_string() };
+            kpi_fit(ui, tr(lang, "source.stock_products"), &n, tr(lang, "source.at_save"), pal().muted, pal().text)
+        }
+        2 if no_silos => kpi_fit(ui, tr(lang, "storage.almost_full_silos"), "—", "", pal().muted, pal().text),
+        1 if saved && priced => {
+            let guess = rows.iter().any(|r| r.approx && r.sellable());
+            let value = super::market::marked(guess, format!("{} €", fmt_int(lang, total_value)));
+            let value = if partial { trf(lang, "source.at_least", &[("qty", &value)]) } else { value };
+            kpi_fit(ui, tr(lang, "storage.value_best_price"), &value, &trf(lang, "storage.sellable_in_stock", &[("n", &rows.iter().filter(|r| r.sellable()).count())]), pal().accent, pal().text)
+        }
+        1 if saved => kpi_fit(ui, tr(lang, "storage.value_best_price"), "—", tr(lang, "source.prices_unread"), pal().muted, pal().text),
+        2 if saved && blind > 0 => kpi_fit(ui, tr(lang, "storage.almost_full_silos"), &if blind == silos.len() { "—".into() } else { near_full.to_string() }, &trf(lang, "source.silos_blind", &[("n", &blind)]), pal().muted, if near_full > 0 { pal().orange } else { pal().text }),
         0 => kpi(ui, tr(lang, "storage.value_best_price"), &format!("{} €", fmt_int(lang, total_value)), &trf(lang, "storage.sellable_in_stock", &[("n", &rows.iter().filter(|r| r.sellable()).count())]), pal().accent, pal().text),
         1 => kpi(
             ui,
@@ -279,9 +372,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     });
     ui.add_space(16.0);
 
-    let price = |r: &Stock| r.price.map(|p| units.price(lang, &r.fill, p)).unwrap_or("—".into());
-    let value = |r: &Stock| if r.sellable() { format!("{} €", fmt_int(lang, r.value)) } else { "—".into() };
-    let buyer = |r: &Stock| if r.sellable() { r.buyer.clone() } else { tr(lang, "storage.not_sellable").to_string() };
+    let price = |r: &Stock| r.price.map(|p| super::market::marked(r.approx, units.price(lang, &r.fill, p))).unwrap_or("—".into());
+    let value = |r: &Stock| if r.sellable() { super::market::marked(r.approx, format!("{} €", fmt_int(lang, r.value))) } else { "—".into() };
+    let buyer = |r: &Stock| if r.sellable() { r.buyer.clone() } else { tr(lang, if saved { "source.no_buyer" } else { "storage.not_sellable" }).to_string() };
     // colonnes que le tableau n'a pas la place de montrer : la fiche les donne
     let mut hidden: Vec<Col> = Vec::new();
     layout::master_detail(ui, |i, ui, stacked| {
@@ -299,11 +392,19 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     chip(ui, Filter::Cereals, tr(lang, "storage.filter_cereals"));
                     chip(ui, Filter::Fodder, tr(lang, "storage.filter_fodder"));
                     chip(ui, Filter::Dairy, tr(lang, "storage.filter_dairy"));
-                    chip(ui, Filter::Sellable, tr(lang, "storage.filter_sellable"));
-                    chip(ui, Filter::NotSellable, tr(lang, "storage.filter_not_sellable"));
+                    if priced {
+                        chip(ui, Filter::Sellable, tr(lang, "storage.filter_sellable"));
+                    }
+                    if !saved {
+                        chip(ui, Filter::NotSellable, tr(lang, "storage.filter_not_sellable"));
+                    }
                 });
                 ui.add_space(8.0);
 
+                if !priced && !matches!(st.sort, Col::Name | Col::Qty) {
+                    // la valeur, tri d'origine, est inconnue
+                    (st.sort, st.asc) = (Col::Qty, false);
+                }
                 let mut shown: Vec<&Stock> = rows.iter().filter(|r| matches(r, st.filter)).collect();
                 shown.sort_by(|a, b| {
                     let o = sort_cmp(a, b, st.sort, &units);
@@ -317,6 +418,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     (Col::Value, tr(lang, "storage.col_value")),
                     (Col::Trend, tr(lang, "storage.col_trend")),
                 ];
+                // la tendance est la dernière
+                let known = if !priced { 2 } else if saved { heads.len() - 1 } else { heads.len() };
                 let cols = layout::columns(ui, &[
                     column(ui, heads[0].1, 2.2, 0, 110.0),
                     column(ui, heads[1].1, 1.2, 0, layout::widest(ui, rows.iter().map(|r| units.qty(lang, &r.fill, r.liters)))),
@@ -324,10 +427,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     column(ui, heads[3].1, 2.2, 3, 120.0),
                     column(ui, heads[4].1, 1.2, 0, layout::widest(ui, rows.iter().map(value))),
                     column(ui, heads[5].1, 1.0, 2, layout::widest_tag(ui, rows.iter().filter_map(|r| trend_style(lang, r.trend)).map(|t| t.0))),
-                ]);
-                hidden = heads.iter().enumerate().filter(|(i, _)| cols.hides(*i)).map(|(_, h)| h.0).collect();
+                ][..known]);
+                hidden = heads.iter().enumerate().take(known).filter(|(i, _)| cols.hides(*i)).map(|(_, h)| h.0).collect();
                 let sorted = |col: Col| if st.sort == col { Some(st.asc) } else { None };
-                let mut clicked = layout::hidden_sorts(ui, lang, &cols, &heads.map(|(col, name)| (name, Some(sorted(col)))));
+                let mut clicked = layout::hidden_sorts(ui, lang, &cols, &heads.map(|(col, name)| (name, Some(sorted(col))))[..known]);
                 let fit = layout::page_rows(ui, ROW_H + ui.spacing().item_spacing.y, 96.0, stacked);
                 let per_page = if shown.len() <= fit { shown.len().max(1) } else { fit };
                 let pages = shown.len().div_ceil(per_page).max(1);
@@ -408,9 +511,14 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.add_space(10.0);
                 }
                 ui.label(RichText::new(tr(lang, "storage.silos_and_bunkers")).strong());
-                ui.label(muted(trf(lang, "storage.silo_counts", &[("silos", &n_silos), ("bunkers", &n_bunkers), ("heaps", &n_heaps)])));
+                if no_silos {
+                    ui.label(muted("—"));
+                } else {
+                    ui.label(muted(trf(lang, "storage.silo_counts", &[("silos", &n_silos), ("bunkers", &n_bunkers), ("heaps", &n_heaps)])));
+                }
                 ui.add_space(6.0);
-                if let Some(r) = sel {
+                // d'après une sauvegarde, l'évolution des stocks n'est pas enregistrée
+                if let Some(r) = sel.filter(|_| !saved) {
                     ui.label(RichText::new(trend_title(lang, r)).size(10.0).color(pal().faint).strong());
                     let series: Vec<(f64, f64)> = hist.stock.get(&r.fill).map(|v| v.iter().map(|(h, l)| (*h, *l)).collect()).unwrap_or_default();
                     let fill = r.fill.clone();
@@ -427,8 +535,10 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         let total: f64 = if is_obj { f(si, "stored") } else { contents.iter().map(|c| f(c, "level")).sum() };
                         // un seul produit : sa capacité propre (un bâtiment peut en avoir une par produit) ; sinon la capacité du stockage
                         let single_cap = if contents.len() == 1 && f(&contents[0], "capacity") > 0.0 { f(&contents[0], "capacity") } else { cap };
-                        let frac = fill_frac(si);
-                        let txt = if is_obj {
+                        let frac = fill_frac(si).filter(|_| !b(si, "unknown"));
+                        let txt = if saved {
+                            saved_fill(lang, &units, si)
+                        } else if is_obj {
                             trf(lang, "storage.object_fill", &[("stored", &fmt_int(lang, total)), ("capacity", &fmt_int(lang, cap))])
                         } else if total <= 0.0 {
                             tr(lang, "storage.empty").to_string()
@@ -459,13 +569,21 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             let col = if frac > 0.9 { pal().orange } else { pal().green };
                             bar(ui, frac, col, ui.available_width());
                         }
+                        // jamais dans l'export du mod
+                        let unread = f(si, "unread") as i64;
+                        if unread > 0 {
+                            ui.add(egui::Label::new(RichText::new(trn(lang, "source.unread_objects", unread, &[("n", &unread)])).size(11.0).color(pal().faint)).wrap());
+                        }
                         ui.add_space(6.0);
                     }
-                    if !pallets.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(tr(lang, "storage.pallets_on_ground")).size(10.0).color(pal().faint).strong());
-                        let line = pallets.iter().map(|p| format!("{} {}", s(p, "title"), f(p, "count") as i64)).collect::<Vec<_>>().join(" · ");
-                        ui.label(muted(line));
+                    on_ground(ui, tr(lang, "storage.pallets_on_ground"), pallets);
+                    if saved {
+                        let bales = arr(snap.data("storage"), "bales");
+                        on_ground(ui, tr(lang, "source.bales_on_ground"), bales);
+                        let fermenting: f64 = bales.iter().map(|b| f(b, "fermenting")).sum();
+                        if fermenting > 0.0 {
+                            ui.label(muted(trf(lang, "source.bales_fermenting", &[("n", &(fermenting as i64))])));
+                        }
                     }
                 });
             });
@@ -503,9 +621,28 @@ mod tests {
         assert!(silo_state_label(Lang::Fr, &silo).is_none());
     }
 
+    /// D'après une sauvegarde, une quantité ou une capacité inconnue est dite, jamais écrite 0.
+    #[test]
+    fn a_saved_store_never_shows_an_unknown_as_zero() {
+        let units = Units::new(&Snapshot::default(), &Settings::default());
+        let text = |v: Value| saved_fill(Lang::Fr, &units, &v).replace('\u{a0}', " ");
+        let wheat = serde_json::json!({"fillType": "WHEAT", "level": 500.0});
+        let oat = serde_json::json!({"fillType": "OAT", "level": 100.0});
+        assert_eq!(text(serde_json::json!({"kind": "manureHeap", "capacity": 9000.0, "unknown": true, "contents": []})), "quantité inconnue");
+        assert_eq!(text(serde_json::json!({"kind": "silo", "capacity": 9000.0, "contents": [wheat]})), "500 L / 9 000 L");
+        assert_eq!(text(serde_json::json!({"kind": "silo", "contents": [wheat]})), "500 L");
+        assert_eq!(text(serde_json::json!({"kind": "silo", "contents": [wheat, oat]})), "600 L");
+        assert_eq!(text(serde_json::json!({"kind": "silo", "contents": []})), "vide");
+        assert_eq!(text(serde_json::json!({"kind": "bunkerSilo", "contents": [{"fillType": "", "level": 70.0}]})), "70 L · produit inconnu");
+        assert_eq!(text(serde_json::json!({"kind": "objectStorage", "stored": 12, "contents": []})), "12 balles/palettes");
+        assert_eq!(text(serde_json::json!({"kind": "objectStorage", "stored": 0, "capacity": 250.0, "contents": []})), "0 / 250 balles/palettes");
+        assert!(unmeasured(&serde_json::json!({"kind": "silo", "contents": []})) && !unmeasured(&serde_json::json!({"kind": "bunkerSilo", "contents": []})));
+        assert!(unmeasured(&serde_json::json!({"kind": "manureHeap", "capacity": 9000.0, "unknown": true})));
+    }
+
     #[test]
     fn trend_title_says_it_is_the_total() {
-        let r = Stock { key: "WHEAT|1".into(), fill: "WHEAT".into(), title: "Blé".into(), source: Source::Bales, liters: 1.0, price: None, buyer: String::new(), trend: Trend::None, value: 0.0 };
+        let r = Stock { key: "WHEAT|1".into(), fill: "WHEAT".into(), title: "Blé".into(), source: Source::Bales, liters: 1.0, price: None, approx: false, buyer: String::new(), trend: Trend::None, value: 0.0 };
         assert_eq!(trend_title(Lang::Fr, &r), "ÉVOLUTION — BLÉ (STOCK TOTAL)");
         assert_eq!(trend_title(Lang::En, &r), "TREND — BLÉ (TOTAL STOCK)");
     }

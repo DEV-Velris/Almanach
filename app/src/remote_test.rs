@@ -29,6 +29,8 @@ struct Disk {
     odd_copies: Vec<(String, Kind)>,
     /// `savegameBackup` se voit mais ne s'ouvre pas
     no_copies: bool,
+    /// faux transport : la connexion tombe quand on demande la liste des copies
+    cut_copies: bool,
     /// tout ce que le client a demandé, sauf les mots de passe
     asked: Vec<String>,
     /// mots de passe reçus
@@ -459,7 +461,7 @@ fn certificate() -> (Arc<rustls::ServerConfig>, rustls::RootCertStore) {
 
 fn quick() -> Timing {
     let ms = Duration::from_millis;
-    Timing { connect: ms(3000), idle: ms(3000), total: ms(20_000), poll: ms(120), quiet: ms(20), retry: ms(60), retry_max: ms(300) }
+    Timing { connect: ms(3000), idle: ms(3000), total: ms(20_000), layers: ms(60_000), poll: ms(120), quiet: ms(20), retry: ms(60), retry_max: ms(300) }
 }
 
 /// Un joueur et son application : réglages, suivi, affichage.
@@ -694,6 +696,113 @@ fn ftp_and_ftps_follow_a_save() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Les couches du terrain : après la ferme, seulement si la carte est sur ce PC, seulement celles qui ont changé ; impossibles à recevoir,
+/// elles n'empêchent pas de suivre la ferme.
+#[test]
+fn ground_layers_are_fetched_after_the_farm_and_only_when_they_change() {
+    use crate::soil::{Detail, LAYERS};
+    let (_lock, dir) = home("layers");
+    let (docs, game) = crate::soil::tests::world("remote_layers", &["decoFoliage", "wheat", "mystery", "grape", "grass", "meadow"]);
+    let shelf: Shelf = Arc::default();
+    let put = |money: f64, date: u32, layers: &dyn Fn(&str) -> bool| {
+        let mut disk = shelf.lock().unwrap();
+        for (name, bytes) in crate::save::tests::fields_on_a_server(money) {
+            if !LAYERS.contains(&name) || layers(name) {
+                disk.files.insert(format!("savegame1/{name}"), (bytes, date));
+            }
+        }
+    };
+    let asked = |name: &str| shelf.lock().unwrap().asked.iter().filter(|a| a.starts_with("RETR") && a.ends_with(name)).count();
+    let detail = |p: &Player| p.save().ground.detail;
+    for (protocol, port) in [(Protocol::Sftp, ssh::start(&shelf, 1, russh::MethodKind::Password)), (Protocol::Ftp, start_ftp(&shelf, FtpKind { facts: true, tls: None }))] {
+        put(100.0, 1000, &|_| true);
+        shelf.lock().unwrap().asked.clear();
+        let open = |map: bool| {
+            let mut p = Player::new(protocol, "127.0.0.1", port);
+            p.cfg.server.slot = 1;
+            if map {
+                p.cfg.game_dir = game.display().to_string();
+                crate::save::tests::give_mods(p.follower.as_mut().unwrap(), &p.cfg, &docs);
+            }
+            p.connect(PASSWORD);
+            if protocol == Protocol::Sftp {
+                p.accept_key();
+            }
+            p.until("ferme", |p| p.money() == Some(100.0));
+            p
+        };
+        // la carte n'est pas sur ce PC : elles ne serviraient à rien
+        let mut p = open(false);
+        p.spend(500);
+        assert!(p.save().ground.no_map.is_some() && LAYERS.iter().all(|l| asked(l) == 0), "{protocol:?}");
+        drop(p);
+
+        let mut p = open(true);
+        assert_eq!(detail(&p), Detail::Pending, "la ferme n'attend pas les couches");
+        p.until("couches", |p| detail(p) == Detail::Full);
+        assert!(LAYERS.iter().all(|l| asked(l) == 1));
+        p.spend(400);
+        assert!(LAYERS.iter().all(|l| asked(l) == 1), "rien n'a changé");
+
+        // le jeu réécrit la sauvegarde, mais une seule couche
+        let lime = "infoLayer_limeLevel.grle";
+        put(111.0, 1060, &|name| name == lime);
+        p.until("nouvelle version", |p| p.money() == Some(111.0));
+        assert_eq!(detail(&p), Detail::Full, "elle arrive avec ses couches, sans passer par un seul point");
+        assert!(LAYERS.iter().all(|l| asked(l) == 1 + (*l == lime) as usize), "{protocol:?}");
+
+        // une couche que la connexion ne finit jamais de recevoir
+        shelf.lock().unwrap().cut = Some("densityMap_fruits.gdm".into());
+        put(122.0, 1120, &|_| true);
+        p.until("sans elle", |p| p.money() == Some(122.0));
+        assert_eq!(detail(&p), Detail::Single);
+        assert!(asked("densityMap_fruits.gdm") <= 1 + 4 && asked(lime) == 3, "celles déjà reçues ne sont pas redemandées");
+        shelf.lock().unwrap().cut = None;
+        put(133.0, 1180, &|_| true);
+        p.until("revenue", |p| p.money() == Some(133.0) && detail(p) == Detail::Full);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+}
+
+/// Notifications Windows d'une sauvegarde de serveur : rien à la première lecture, puis les alertes nouvelles d'une version plus avancée ;
+/// rien pour une version plus ancienne, ni en changeant de sauvegarde sur le serveur.
+#[test]
+fn new_alerts_of_a_served_save_notify() {
+    thread_local!(static SENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
+    let (_lock, dir) = home("ftp_notify");
+    let shelf = shelf();
+    let put = |slot: u32, name: &str, money: f64, date: u32, minutes: i64, ids: &[&str]| {
+        let one = |id: &&str| format!("<plowMission uniqueId=\"{id}\" status=\"RUNNING\" farmId=\"1\"><endDate endDay=\"10\" endDayTime=\"{}\"/></plowMission>", (minutes + 300) * 60_000);
+        let mut disk = shelf.lock().unwrap();
+        disk.put(slot, name, money, date);
+        disk.files.insert(format!("savegame{slot}/environment.xml"), (crate::save::tests::environment(minutes as f64).into_bytes(), date));
+        disk.files.insert(format!("savegame{slot}/missions.xml"), (format!("<missions>{}</missions>", ids.iter().map(one).collect::<String>()).into_bytes(), date));
+    };
+    put(1, "Ancienne", 1.0, 3000, 600, &["a"]);
+    put(2, "Récente", 50.0, 3000, 900, &["z"]);
+    let port = start_ftp(&shelf, FtpKind::default());
+    let mut p = Player::new(Protocol::Ftp, "localhost", port);
+    p.follower.as_mut().unwrap().toast = |title, _| SENT.with(|s| s.borrow_mut().push(title.into()));
+    let sent = || SENT.with(|s| s.take());
+    p.connect(PASSWORD);
+    p.until("choix", |p| p.view().step == Step::ChooseSave);
+    p.cfg.server.slot = 1;
+    let shown = |money: f64, alerts: usize| move |p: &Player| p.money() == Some(money) && p.hist.read().unwrap().current.len() == alerts;
+    p.until("première lecture", shown(1.0, 1));
+    assert!(sent().is_empty());
+    put(1, "Ancienne", 2.0, 3060, 620, &["a", "b"]);
+    p.until("plus avancée", shown(2.0, 2));
+    assert_eq!(sent().len(), 1);
+    put(1, "Ancienne", 3.0, 3120, 605, &["a", "b", "c"]);
+    p.until("plus ancienne", shown(3.0, 3));
+    assert!(sent().is_empty());
+    p.cfg.server.slot = 2;
+    p.until("autre partie du serveur", shown(50.0, 1));
+    assert!(sent().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn ftps_never_falls_back_and_checks_the_certificate() {
     let (config, roots) = certificate();
@@ -814,7 +923,12 @@ fn found((name, kind, size, date): (String, Kind, u64, u32)) -> Entry {
 
 impl Transport for Fake {
     fn list(&mut self, dir: &str) -> Reply<Vec<Entry>> {
-        let list = self.ask(format!("LIST {dir}")).list(dir).ok_or(Fault::Gone)?;
+        let disk = self.ask(format!("LIST {dir}"));
+        if dir == COPIES && disk.cut_copies {
+            return Err(Fault::Lost);
+        }
+        let list = disk.list(dir).ok_or(Fault::Gone)?;
+        drop(disk);
         sorted(list.into_iter().map(found).collect())
     }
     fn stamp(&mut self, dir: &str, name: &str) -> Reply<Option<Entry>> {
@@ -1025,6 +1139,146 @@ fn unreadable_copies_change_nothing() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Une copie en avance est affichée, puis `savegameBackup` se ferme, déborde ou fait couper la connexion : elle reste, l'écran le dit, rien
+/// n'est retéléchargé, et tout reprend sans le joueur. Seule une partie plus récente, ou un dossier vraiment supprimé, la remplace.
+#[test]
+fn a_shown_copy_stays_when_the_copies_cannot_be_listed() {
+    let (_lock, dir) = home("copies_lost");
+    for (case, protocol) in [("fermé", Protocol::Sftp), ("fermé", Protocol::Ftp), ("déborde", Protocol::Ftp), ("coupe", Protocol::Ftps)] {
+        let shelf = shelf();
+        shelf.lock().unwrap().copy(1, T1, "Ancienne", 150.0, 2000);
+        // « coupe » : par le faux transport
+        let mut p = match protocol {
+            Protocol::Sftp => Player::new(protocol, "127.0.0.1", ssh::start(&shelf, 1, russh::MethodKind::Password)),
+            Protocol::Ftp => Player::new(protocol, "127.0.0.1", start_ftp(&shelf, FtpKind { facts: true, tls: None })),
+            Protocol::Ftps => Player::with(protocol, "exemple", 1, fake(&shelf, Box::new(|_, _| {}))),
+        };
+        p.cfg.server.slot = 1;
+        p.connect(PASSWORD);
+        if protocol == Protocol::Sftp {
+            p.accept_key();
+        }
+        let break_it = |on: bool| {
+            let mut disk = shelf.lock().unwrap();
+            match case {
+                "fermé" => disk.no_copies = on,
+                "coupe" => disk.cut_copies = on,
+                _ => disk.odd_copies = (0..if on { MAX_ENTRIES + 1 } else { 0 }).map(|i| (format!("d{i}"), Kind::Dir)).collect(),
+            }
+        };
+        let fetched = || shelf.lock().unwrap().asked.iter().filter(|a| a.starts_with("RETR") && a.ends_with("farms.xml")).count();
+        p.until(case, |p| p.money() == Some(150.0) && p.save().copy);
+        p.spend(300);
+        let (before, date) = (fetched(), p.save().modified);
+        for _ in 0..2 {
+            break_it(true);
+            p.until(case, |p| p.view().trouble == Some(if case == "coupe" { Trouble::Lost } else { Trouble::Copies }));
+            // bien plus que les deux échecs après lesquels une copie jamais lue n'est plus demandée
+            p.spend(900);
+            assert_eq!((p.money(), p.save().copy, p.save().modified, p.view().step == Step::Stopped), (Some(150.0), true, date, false), "{case} {protocol:?}");
+            break_it(false);
+            p.until(case, |p| p.view().trouble.is_none() && p.view().step == Step::Following);
+        }
+        assert_eq!((p.money(), fetched()), (Some(150.0), before), "{case} {protocol:?} : rien n'est retéléchargé");
+
+        // une copie de plus est suivie ; puis la partie rattrape son retard pendant que les copies ne se lisent pas
+        shelf.lock().unwrap().copy(1, T2, "Ancienne", 160.0, 2060);
+        p.until(case, |p| p.money() == Some(160.0));
+        break_it(true);
+        p.spend(300);
+        shelf.lock().unwrap().put(1, "Ancienne", 170.0, 2120);
+        p.until(case, |p| p.money() == Some(170.0) && !p.save().copy);
+        break_it(false);
+
+        // `savegameBackup` supprimé : il n'y a plus que la partie, même plus ancienne
+        shelf.lock().unwrap().copy(1, T3, "Ancienne", 180.0, 2180);
+        p.remote.send(Order::Refresh);
+        p.until(case, |p| p.money() == Some(180.0) && p.save().copy);
+        shelf.lock().unwrap().remove(COPIES);
+        p.until(case, |p| p.money() == Some(170.0) && !p.save().copy && p.view().trouble.is_none());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Des couches lentes à venir : la ferme est mise à jour sans les attendre toutes, elles finissent par arriver sans être redemandées, et
+/// une demande du joueur passe entre deux couches.
+#[test]
+fn slow_layers_do_not_hold_the_farm_or_the_player() {
+    use crate::soil::{Detail, LAYERS};
+    let (_lock, dir) = home("slow_layers");
+    let (docs, game) = crate::soil::tests::world("remote_slow_layers", &["decoFoliage", "wheat", "mystery", "grape", "grass", "meadow"]);
+    let shelf = shelf();
+    let put = |money: f64, date: u32| {
+        let mut disk = shelf.lock().unwrap();
+        for (name, bytes) in crate::save::tests::fields_on_a_server(money) {
+            disk.files.insert(format!("savegame1/{name}"), (bytes, date));
+        }
+    };
+    let asked = || -> Vec<usize> {
+        let disk = shelf.lock().unwrap();
+        LAYERS.iter().map(|l| disk.asked.iter().filter(|a| **a == format!("RETR savegame1/{l}")).count()).collect()
+    };
+    let open = |layers: u64| {
+        let files = shelf.clone();
+        let timing = Timing { layers: Duration::from_millis(layers), ..quick() };
+        let remote = Remote::with(timing, Arc::new(move |_, _, _, _, _| Ok(Box::new(Slow(Fake { shelf: files.clone(), before: Arc::new(Mutex::new(Box::new(|_, _| {}))) })))));
+        let mut p = Player::with(Protocol::Sftp, "exemple", 1, remote);
+        p.cfg.game_dir = game.display().to_string();
+        crate::save::tests::give_mods(p.follower.as_mut().unwrap(), &p.cfg, &docs);
+        p.cfg.server.slot = 1;
+        p.connect(PASSWORD);
+        p
+    };
+    let detail = |p: &Player| p.save().ground.detail;
+
+    // trois couches par tour
+    put(100.0, 1000);
+    let mut p = open(400);
+    p.until("toutes les couches", |p| p.money() == Some(100.0) && detail(p) == Detail::Full);
+    assert_eq!(asked(), vec![1; LAYERS.len()]);
+    put(110.0, 1060);
+    p.until("la ferme d'abord", |p| p.money() == Some(110.0));
+    assert_eq!(detail(&p), Detail::Pending);
+    p.until("puis ses couches", |p| detail(p) == Detail::Full);
+    assert_eq!((asked(), p.money()), (vec![2; LAYERS.len()], Some(110.0)));
+    drop(p);
+
+    // sans délai qui compte : c'est le joueur qui interrompt
+    shelf.lock().unwrap().asked.clear();
+    let mut p = open(60_000);
+    let total = || asked().iter().sum::<usize>();
+    p.until("première couche", |_| total() > 0);
+    let root = || shelf.lock().unwrap().asked.iter().filter(|a| *a == "LIST .").count();
+    let before = root();
+    p.remote.send(Order::Refresh);
+    p.until("actualisée", |_| root() > before);
+    assert!(total() < LAYERS.len() / 2, "{} couches avant d'obéir", total());
+    p.cfg.server.slot = 2;
+    p.until("autre sauvegarde", |p| p.money() == Some(200.0));
+    assert!(total() < LAYERS.len(), "{} couches avant d'obéir", total());
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+}
+
+/// Un serveur qui met 150 ms à envoyer chaque couche du terrain.
+struct Slow(Fake);
+
+impl Transport for Slow {
+    fn list(&mut self, dir: &str) -> Reply<Vec<Entry>> {
+        self.0.list(dir)
+    }
+    fn stamp(&mut self, dir: &str, name: &str) -> Reply<Option<Entry>> {
+        self.0.stamp(dir, name)
+    }
+    fn read(&mut self, dir: &str, file: &Entry, max: u64) -> Reply<Vec<u8>> {
+        let read = self.0.read(dir, file, max);
+        if crate::soil::LAYERS.contains(&file.name.as_str()) {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        read
+    }
+}
+
 /// Un serveur qui raccroche quand on lui demande la liste des copies.
 struct Cutter(Fake);
 
@@ -1125,6 +1379,236 @@ fn names_of_copies_are_exact() {
     let mut p = following(&linked, 1, Box::new(|_, _| {}));
     p.until("lien", |p| p.money() == Some(100.0));
     assert!(!linked.lock().unwrap().asked.iter().any(|a| a.contains(COPIES)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Les couches viennent du même dossier que le reste, partie ou copie. D'une copie à la suivante, seules celles qui ont changé sont
+/// redemandées ; entre une copie et la partie, toutes le sont, même à date et taille égales.
+#[test]
+fn ground_layers_come_from_the_folder_that_is_read() {
+    use crate::soil::{Detail, LAYERS};
+    let (_lock, dir) = home("copy_layers");
+    let (docs, game) = crate::soil::tests::world("remote_copy_layers", &["decoFoliage", "wheat", "mystery", "grape", "grass", "meadow"]);
+    let shelf: Shelf = Arc::default();
+    let lime = "infoLayer_limeLevel.grle";
+    // `lime_date` : les autres couches gardent la date 1000, comme un hébergeur qui recopie sans changer les dates
+    let put = |to: &str, money: f64, date: u32, lime_date: u32| {
+        let mut disk = shelf.lock().unwrap();
+        for (name, bytes) in crate::save::tests::fields_on_a_server(money) {
+            let date = if name == lime { lime_date } else if LAYERS.contains(&name) { 1000 } else { date };
+            disk.files.insert(format!("{to}/{name}"), (bytes, date));
+        }
+        for (name, bytes) in [("vehicles.xml", "<vehicles></vehicles>"), ("placeables.xml", "<placeables></placeables>")] {
+            disk.files.entry(format!("{to}/{name}")).or_insert((bytes.into(), date));
+        }
+    };
+    // ce qui a été téléchargé depuis le dernier appel
+    let fetched = || -> Vec<String> { shelf.lock().unwrap().asked.drain(..).filter_map(|a| a.strip_prefix("RETR ").map(String::from)).collect() };
+    let layers = |fetched: &[String], from: &str| LAYERS.iter().filter(|l| fetched.contains(&format!("{from}/{l}"))).count();
+    let only = |fetched: &[String], from: &str| fetched.iter().all(|f| f.starts_with(&format!("{from}/")));
+    let (c1, c2, c3) = (copy_dir(1, T1), copy_dir(1, T2), copy_dir(1, T3));
+
+    put(&c1, 100.0, 1000, 1000);
+    let mut p = Player::with(Protocol::Sftp, "exemple", 1, fake(&shelf, Box::new(|_, _| {})));
+    p.cfg.game_dir = game.display().to_string();
+    crate::save::tests::give_mods(p.follower.as_mut().unwrap(), &p.cfg, &docs);
+    p.cfg.server.slot = 1;
+    p.connect(PASSWORD);
+    let ready = |money: f64, copy: bool| move |p: &Player| p.money() == Some(money) && p.save().copy == copy && p.save().ground.detail == Detail::Full;
+    p.until("copie avec ses couches", ready(100.0, true));
+    p.spend(300);
+    let first = fetched();
+    assert!(only(&first, &c1) && layers(&first, &c1) == LAYERS.len(), "{first:?}");
+    assert_eq!(first.iter().filter(|f| f.ends_with(lime)).count(), 1);
+
+    // le dossier de copie change à chaque enregistrement : une seule couche a changé
+    for (to, money, date) in [(&c2, 110.0, 1100), (&c3, 120.0, 1200)] {
+        put(to, money, date, date);
+        p.until("copie suivante", ready(money, true));
+        p.spend(300);
+        let next = fetched();
+        assert!(only(&next, to) && layers(&next, to) == 1 && next.contains(&format!("{to}/{lime}")), "{next:?}");
+    }
+
+    // la partie revient, avec des couches de même date et de même taille : aucune de celles des copies ne sert
+    put("savegame1", 130.0, 1300, 1200);
+    p.until("la partie", ready(130.0, false));
+    p.spend(300);
+    let own = fetched();
+    assert!(only(&own, "savegame1") && layers(&own, "savegame1") == LAYERS.len(), "{own:?}");
+
+    // et l'inverse ; une couche qui manque dans la copie manque à l'écran, sans être prise dans la partie
+    let last = copy_dir(1, "2026-12-30_10-20");
+    put(&last, 140.0, 1400, 1200);
+    shelf.lock().unwrap().files.remove(&format!("{last}/densityMap_fruits.gdm"));
+    p.until("copie sans une couche", |p| p.money() == Some(140.0) && p.save().copy);
+    p.spend(300);
+    let back = fetched();
+    assert!(only(&back, &last) && layers(&back, &last) == LAYERS.len() - 1, "{back:?}");
+    assert_eq!(p.save().ground.detail, Detail::Single);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+}
+
+/// Sans date sûre (liste FTP ancienne), une couche d'une autre copie est redemandée ; dans le même dossier, non. Et une couche que la
+/// connexion ne finit jamais de recevoir n'empêche pas de suivre les copies, avec un nombre d'essais borné à chacune.
+#[test]
+fn layers_of_copies_stay_bounded_and_need_a_sure_date() {
+    use crate::soil::{Detail, LAYERS};
+    let (_lock, dir) = home("copy_layers_ftp");
+    let (docs, game) = crate::soil::tests::world("remote_copy_layers_ftp", &["decoFoliage", "wheat", "mystery", "grape", "grass", "meadow"]);
+    let shelf: Shelf = Arc::default();
+    let put = |to: &str, money: f64, date: u32| {
+        let mut disk = shelf.lock().unwrap();
+        for (name, bytes) in crate::save::tests::fields_on_a_server(money).into_iter().chain([("vehicles.xml", b"<vehicles></vehicles>".to_vec()), ("placeables.xml", b"<placeables></placeables>".to_vec())]) {
+            disk.files.insert(format!("{to}/{name}"), (bytes, if LAYERS.contains(&name) { 1000 } else { date }));
+        }
+    };
+    let asked = |name: &str| shelf.lock().unwrap().asked.iter().filter(|a| **a == format!("RETR {name}")).count();
+    put(&copy_dir(1, T1), 100.0, 1000);
+    let mut p = Player::new(Protocol::Ftp, "127.0.0.1", start_ftp(&shelf, FtpKind::default()));
+    p.cfg.game_dir = game.display().to_string();
+    crate::save::tests::give_mods(p.follower.as_mut().unwrap(), &p.cfg, &docs);
+    p.cfg.server.slot = 1;
+    p.connect(PASSWORD);
+    p.until("première copie", |p| p.money() == Some(100.0) && p.save().ground.detail == Detail::Full);
+    p.spend(400);
+    assert!(LAYERS.iter().all(|l| asked(l) == 1), "rien n'a changé");
+    put(&copy_dir(1, T2), 110.0, 1100);
+    p.until("copie suivante", |p| p.money() == Some(110.0) && p.save().ground.detail == Detail::Full);
+    assert!(LAYERS.iter().all(|l| asked(l) == 2), "la date ne dit pas si elles ont changé");
+
+    let fruits = "densityMap_fruits.gdm";
+    shelf.lock().unwrap().cut = Some(fruits.into());
+    for (i, when) in [T3, "2026-12-30_10-20"].into_iter().enumerate() {
+        let (money, before) = (120.0 + i as f64, asked(fruits));
+        put(&copy_dir(1, when), money, 1200 + i as u32);
+        p.until("sans elle", |p| p.money() == Some(money));
+        assert_eq!((p.save().ground.detail, p.save().copy), (Detail::Single, true));
+        assert!(asked(fruits) - before <= 4, "{} essais", asked(fruits) - before);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+}
+
+/// Balles, prix ou contrats illisibles dans une copie : le reste se lit, et le fichier qui arrive ensuite est vu.
+#[test]
+fn a_copy_without_its_spare_files_is_still_read() {
+    let (_lock, dir) = home("copy_spare");
+    let shelf = shelf();
+    let path = |file: &str| format!("{}/{file}", copy_dir(1, T1));
+    {
+        let mut disk = shelf.lock().unwrap();
+        disk.copy(1, T1, "Ancienne", 150.0, 2000);
+        disk.files.insert(path("items.xml"), (Vec::new(), 2000));
+        disk.files.insert(path("missions.xml"), (b"<missions><plow".to_vec(), 2000));
+    }
+    let mut p = following(&shelf, 1, Box::new(|_, _| {}));
+    p.until("copie lue", |p| p.money() == Some(150.0) && p.save().copy);
+    assert!(p.save().no_items && p.save().no_contracts && p.save().no_economy);
+    p.spend(300);
+    let mut disk = shelf.lock().unwrap();
+    disk.copy(1, T2, "Ancienne", 160.0, 2100);
+    disk.files.insert(format!("{}/items.xml", copy_dir(1, T2)), (b"<items></items>".to_vec(), 2100));
+    disk.files.insert(format!("{}/missions.xml", copy_dir(1, T2)), (b"<missions></missions>".to_vec(), 2100));
+    drop(disk);
+    p.until("copie entière", |p| p.money() == Some(160.0));
+    assert!(!p.save().no_items && !p.save().no_contracts);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Passer de la partie à une copie, ou l'inverse, avec des données plus anciennes ne notifie rien, et ce qui a déjà été notifié ne l'est
+/// pas une deuxième fois au retour. Une partie vraiment restaurée notifie de nouveau dès la sauvegarde suivante.
+#[test]
+fn changing_folder_never_notifies_old_news() {
+    thread_local!(static SENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) });
+    let (_lock, dir) = home("copy_notify");
+    let shelf: Shelf = Arc::default();
+    let put = |to: &str, money: f64, date: u32, minutes: i64, ids: &[&str]| {
+        let one = |id: &&str| format!("<plowMission uniqueId=\"{id}\" status=\"RUNNING\" farmId=\"1\"><endDate endDay=\"10\" endDayTime=\"{}\"/></plowMission>", (minutes + 300) * 60_000);
+        let mut made = Disk::default();
+        made.copy(1, T1, "Ancienne", money, date);
+        let more = [("environment.xml", crate::save::tests::environment(minutes as f64)), ("missions.xml", format!("<missions>{}</missions>", ids.iter().map(one).collect::<String>()))];
+        let mut disk = shelf.lock().unwrap();
+        for (path, file) in made.files.into_iter().map(|(path, (bytes, _))| (path.rsplit('/').next().unwrap().to_string(), bytes)).chain(more.map(|(f, t)| (f.to_string(), t.into_bytes()))) {
+            disk.files.insert(format!("{to}/{path}"), (file, date));
+        }
+    };
+    let copy = |when: &str| copy_dir(1, when);
+    put("savegame1", 1.0, 3000, 600, &["a"]);
+    put(&copy(T1), 2.0, 2900, 590, &["a", "old"]);
+    let mut p = following(&shelf, 1, Box::new(|_, _| {}));
+    p.follower.as_mut().unwrap().toast = |title, _| SENT.with(|s| s.borrow_mut().push(title.into()));
+    let sent = || SENT.with(|s| s.take().len());
+    let shown = |money: f64, copy: bool, alerts: usize| move |p: &Player| p.money() == Some(money) && p.save().copy == copy && p.hist.read().unwrap().current.len() == alerts;
+    p.until("première lecture", shown(1.0, false, 1));
+    put("savegame1", 3.0, 3060, 620, &["a", "b"]);
+    p.until("plus avancée", shown(3.0, false, 2));
+    assert_eq!(sent(), 1);
+
+    // le dossier disparaît : la copie est plus ancienne, avec une alerte que la partie n'avait pas ; puis une autre copie, encore en retard
+    shelf.lock().unwrap().remove("savegame1");
+    p.until("copie plus ancienne", shown(2.0, true, 2));
+    put(&copy(T2), 4.0, 2950, 610, &["a", "old", "older"]);
+    p.until("copie encore en retard", shown(4.0, true, 3));
+    assert_eq!(sent(), 0);
+    // il revient tel quel : « b » a déjà été notifiée
+    put("savegame1", 3.0, 3060, 620, &["a", "b"]);
+    p.until("partie revenue", shown(3.0, false, 2));
+    assert_eq!(sent(), 0);
+    put("savegame1", 5.0, 3120, 640, &["a", "b", "c"]);
+    p.until("suite", shown(5.0, false, 3));
+    assert_eq!(sent(), 1);
+
+    // une copie en avance notifie, la partie restaurée derrière elle non, puis la partie reprend
+    put(&copy(T3), 6.0, 3200, 660, &["a", "b", "c", "d"]);
+    p.until("copie en avance", shown(6.0, true, 4));
+    assert_eq!(sent(), 1);
+    put("savegame1", 7.0, 3300, 500, &["a", "e"]);
+    p.until("restaurée", shown(7.0, false, 2));
+    assert_eq!(sent(), 0);
+    put("savegame1", 8.0, 3400, 510, &["a", "e", "f"]);
+    p.until("la partie reprend", shown(8.0, false, 3));
+    assert_eq!(sent(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Un serveur qui envoie toujours plus que la taille annoncée : les essais s'espacent, au-delà même du regard régulier sur la date ; une
+/// demande du joueur passe tout de suite, et une lecture réussie remet le délai à zéro.
+#[test]
+fn a_save_that_never_stops_changing_is_downloaded_less_and_less() {
+    let (_lock, dir) = home("changing");
+    let shelf = shelf();
+    let lying = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (on, honest) = (lying.clone(), shelf.lock().unwrap().files["savegame1/farms.xml"].clone());
+    // la liste annonce la vraie taille, l'envoi a un octet de plus
+    let lie = move |disk: &mut Disk, what: &str| {
+        let mut file = honest.clone();
+        if on.load(std::sync::atomic::Ordering::SeqCst) && what == "RETR savegame1/farms.xml" {
+            file.0.push(b' ');
+        }
+        disk.files.insert("savegame1/farms.xml".into(), file);
+    };
+    let script: Script = Box::new(lie);
+    let (files, before) = (shelf.clone(), Arc::new(Mutex::new(script)));
+    let timing = Timing { poll: Duration::from_millis(50), retry: Duration::from_millis(50), retry_max: Duration::from_secs(60), ..quick() };
+    let remote = Remote::with(timing, Arc::new(move |_, _, _, _, _| Ok(Box::new(Fake { shelf: files.clone(), before: before.clone() }))));
+    let mut p = Player::with(Protocol::Sftp, "exemple", 1, remote);
+    p.cfg.server.slot = 1;
+    p.connect(PASSWORD);
+    let tries = || shelf.lock().unwrap().asked.iter().filter(|a| *a == "RETR savegame1/farms.xml").count();
+    p.until("change sans fin", |p| p.view().trouble == Some(Trouble::Changing));
+    p.spend(3000);
+    // 50, 100, 200, 400, 800, 1 600 ms : six ou sept essais, contre une trentaine sans délai croissant
+    let before = tries();
+    assert!((4..=8).contains(&before), "{before} téléchargements en 3 s");
+    assert_eq!((p.view().trouble, p.money()), (Some(Trouble::Changing), None), "et l'écran le dit");
+
+    lying.store(false, std::sync::atomic::Ordering::SeqCst);
+    let start = Instant::now();
+    p.remote.send(Order::Refresh);
+    p.until("à la demande du joueur", |p| p.money() == Some(100.0) && p.view().trouble.is_none());
+    assert!(start.elapsed() < Duration::from_millis(1000), "{:?}", start.elapsed());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1358,7 +1842,7 @@ fn addresses_paths_and_names() {
 #[test]
 fn troubles_are_told_without_naming_the_server() {
     use Trouble::*;
-    let all = [BadAddress, NoHost, Unreachable, Timeout, Lost, Odd, NewKey("SHA256:abc".into()), ChangedKey("SHA256:abc".into()), Refused, LoginCut, NoPasswordLogin, NoSftp, NoTls, Certificate, NoFolder, NoSaves, TooMany, SaveGone, Changing, Save(Problem::NoFarm)];
+    let all = [BadAddress, NoHost, Unreachable, Timeout, Lost, Odd, NewKey("SHA256:abc".into()), ChangedKey("SHA256:abc".into()), Refused, LoginCut, NoPasswordLogin, NoSftp, NoTls, Certificate, NoFolder, NoSaves, TooMany, SaveGone, Changing, Copies, Save(Problem::NoFarm)];
     for lang in Lang::ALL {
         for trouble in &all {
             let text = trouble.text(lang);
@@ -1366,7 +1850,7 @@ fn troubles_are_told_without_naming_the_server() {
         }
     }
     // les seuls essais automatiques sont ceux d'un réseau ou d'une sauvegarde qui peuvent revenir
-    assert!(all.iter().filter(|t| !t.stops()).all(|t| matches!(t, NoHost | Unreachable | Timeout | Lost | Odd | SaveGone | Changing | Save(_))));
+    assert!(all.iter().filter(|t| !t.stops()).all(|t| matches!(t, NoHost | Unreachable | Timeout | Lost | Odd | SaveGone | Changing | Copies | Save(_))));
 }
 
 /// Une vue inventée pour les rendus.

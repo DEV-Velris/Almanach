@@ -69,6 +69,8 @@ pub enum St {
     LowPh,
     Lime,
     Unanalysed,
+    /// d'après une sauvegarde : la culture n'a pas de fiche sur ce PC, son stade ne dit rien
+    Unsure,
     Growing,
     /// récolté : chaumes (le mod exporte `cut`), le stade de croissance dépasse alors le maximum (11 / 8)
     Harvested,
@@ -83,6 +85,8 @@ pub struct Pf {
     pub ph_target: Option<f64>,
     pub soil: i64,
     pub sampled: f64,
+    /// d'après une sauvegarde : Precision Farming est actif mais ses relevés ne se lisent pas ; ce n'est pas « non analysé »
+    pub unread: bool,
 }
 
 impl Pf {
@@ -106,6 +110,8 @@ pub struct Row<'a> {
     pub withered: bool,
     pub empty: bool,
     pub cut: bool,
+    /// voir `St::Unsure`
+    pub unsure: bool,
     pub pasture: bool,
     pub forced: bool,
     /// parcelle plantée sans objet champ (vigne, caféiers…) : culture et stade seulement, aucune donnée de sol
@@ -141,6 +147,11 @@ pub fn n_target(crop: &str, soil: i64) -> Option<f64> {
     } else {
         None
     }
+}
+
+/// Une surface ; « — » si la source ne la donne pas (sauvegarde sans la carte).
+pub fn hectares(lang: Lang, v: &Value, key: &str) -> String {
+    v.get(key).and_then(Value::as_f64).map_or("—".into(), |ha| format!("{} ha", fmt_dec(lang, ha, 2)))
 }
 
 pub fn soil_name(lang: Lang, soil: i64) -> &'static str {
@@ -187,7 +198,7 @@ pub fn build_rows<'a>(snap: &'a Snapshot, ignored: &[String], settings: &Setting
             let pasture = !plantation && (forced || is_pasture(v, husb));
             let soil = v.get("soil").unwrap_or(&Value::Null);
             let crop_key = s(v, "crop");
-            let pf = v.get("pf").map(|p| Pf { nitrogen: f(p, "nitrogen"), ph: f(p, "ph"), ph_target: ph_target(p), soil: f(p, "soilType") as i64, sampled: f(p, "sampled") });
+            let pf = v.get("pf").map(|p| Pf { nitrogen: f(p, "nitrogen"), ph: f(p, "ph"), ph_target: ph_target(p), soil: f(p, "soilType") as i64, sampled: f(p, "sampled"), unread: b(p, "unread") });
             let mut r = Row {
                 v,
                 id,
@@ -201,6 +212,7 @@ pub fn build_rows<'a>(snap: &'a Snapshot, ignored: &[String], settings: &Setting
                 withered: b(v, "withered"),
                 empty: crop_key.is_empty(),
                 cut: past_harvest(v),
+                unsure: b(v, "unsure"),
                 pasture,
                 forced,
                 plantation,
@@ -227,6 +239,8 @@ pub fn classify(r: &Row, settings: &Settings) -> St {
         St::Withered
     } else if r.empty {
         St::Empty
+    } else if r.unsure {
+        St::Unsure
     } else if r.cut {
         St::Harvested
     } else if r.plantation {
@@ -234,7 +248,9 @@ pub fn classify(r: &Row, settings: &Settings) -> St {
     } else if rules.weeds_hit(&r.wd) {
         St::Weeds
     } else if let Some(pf) = &r.pf {
-        if !pf.analysed() {
+        if pf.unread {
+            St::Growing
+        } else if !pf.analysed() {
             St::Unanalysed
         } else if rules.ph_low(pf.ph, pf.ph_target) {
             St::LowPh
@@ -260,6 +276,7 @@ pub fn state_style(lang: Lang, st: St) -> (&'static str, Color32) {
         St::LowPh => (tr(lang, "fields.state.low_ph"), pal().orange),
         St::Lime => (tr(lang, "fields.state.lime"), pal().orange),
         St::Unanalysed => (tr(lang, "fields.state.unanalysed"), pal().muted),
+        St::Unsure => (tr(lang, "fields.state.unsure"), pal().muted),
         St::Growing => (tr(lang, "fields.state.growing"), pal().accent),
     }
 }
@@ -306,7 +323,7 @@ fn sort_value(r: &Row, col: Col) -> (String, f64) {
         Col::Id => (String::new(), r.id.parse::<f64>().unwrap_or(0.0)),
         Col::Area => (String::new(), r.area),
         Col::Crop => (r.crop.to_lowercase(), 0.0),
-        Col::Growth => (String::new(), if r.empty || r.cut { -1.0 } else { r.gs / r.gmax }),
+        Col::Growth => (String::new(), if r.empty || r.cut || r.unsure { -1.0 } else { r.gs / r.gmax }),
         Col::Lime => (String::new(), r.lime),
         Col::Spray => (String::new(), r.spray),
         Col::Nitrogen => (String::new(), r.pf.as_ref().filter(|p| p.analysed()).map(|p| p.nitrogen).unwrap_or(-1.0)),
@@ -320,14 +337,14 @@ fn sort_value(r: &Row, col: Col) -> (String, f64) {
 fn matches(r: &Row, f: Filter, rules: &crate::settings::Rules) -> bool {
     match f {
         Filter::All => true,
-        Filter::Growing => !r.empty && !r.cut && !r.pasture,
+        Filter::Growing => !r.empty && !r.cut && !r.unsure && !r.pasture,
         Filter::Empty => (r.empty || r.cut) && !r.pasture,
         Filter::Ready => r.state == St::Ready,
         Filter::Pasture => r.pasture,
         Filter::NeedLime => r.state == St::Lime || (r.pf.is_none() && !r.pasture && !r.plantation && r.lime < LIME_LOW),
         Filter::LowPh => !r.pasture && r.pf.as_ref().map(|p| p.analysed() && rules.ph_low(p.ph, p.ph_target)).unwrap_or(false),
-        Filter::Weeds => !r.pasture && rules.weeds_warn(r.v, &r.wd),
-        Filter::Unanalysed => r.pf.as_ref().map(|p| !p.analysed()).unwrap_or(false) && !r.pasture,
+        Filter::Weeds => !r.pasture && !r.unsure && rules.weeds_warn(r.v, &r.wd),
+        Filter::Unanalysed => r.pf.as_ref().map(|p| !p.analysed() && !p.unread).unwrap_or(false) && !r.pasture,
     }
 }
 
@@ -491,6 +508,14 @@ fn pf_stats_card(ui: &mut egui::Ui, lang: Lang, units: &crate::units::Units, sta
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut FieldsState) -> FieldsAction {
     let mut act = FieldsAction::default();
+    if let Some(save) = snap.save.as_deref() {
+        super::source::ground_notes(ui, lang, snap, save, true);
+        // rien de lisible : des zéros se liraient comme « aucun champ »
+        if save.ground.no_fields || (snap.fields().is_empty() && save.ground.unread > 0) {
+            return act;
+        }
+        ui.add_space(8.0);
+    }
     let rows = build_rows(snap, &hist.ignored, settings);
     let units = crate::units::Units::new(snap, settings);
     let pf_mode = rows.iter().any(|r| r.pf.is_some());
@@ -501,7 +526,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
 
     // --- KPI ---
     let total = rows.len();
-    let growing = rows.iter().filter(|r| !r.empty && !r.cut && !r.pasture).count();
+    let growing = rows.iter().filter(|r| matches(r, Filter::Growing, rules)).count();
     let empty = rows.iter().filter(|r| (r.empty || r.cut) && !r.pasture).count();
     let pastures = rows.iter().filter(|r| r.pasture).count();
     let ready = rows.iter().filter(|r| r.state == St::Ready).count();
@@ -509,12 +534,16 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let analysed = rows.iter().filter(|r| r.pf.as_ref().map(|p| p.analysed()).unwrap_or(false)).count();
     let low_ph = rows.iter().filter(|r| matches(r, Filter::LowPh, rules)).count();
     let need_lime = rows.iter().filter(|r| !r.pasture && !r.plantation && r.pf.is_none() && r.lime < LIME_LOW).count();
+    // Precision Farming actif mais illisible : pas un champ à 0 % analysé
+    let unread = rows.iter().any(|r| r.pf.as_ref().is_some_and(|p| p.unread));
     let soiled = || rows.iter().filter(|r| !r.pasture && !r.plantation);
     let lime_avg = if total > 0 { soiled().map(|r| r.lime).sum::<f64>() / soiled().count().max(1) as f64 } else { 0.0 };
 
     layout::kpis(ui, 4, |i, ui| match i {
         0 => kpi(ui, tr(lang, "fields.kpi.growing"), &format!("{growing} / {total}"), &trf(lang, "fields.kpi.growing_detail", &[("empty", &empty), ("pastures", &pastures)]), pal().muted, pal().text),
         1 => kpi(ui, tr(lang, "fields.kpi.ready"), &ready.to_string(), &trf(lang, "fields.kpi.ready_detail", &[("n", &pastures)]), pal().muted, if ready > 0 { pal().green } else { pal().text }),
+        2 if unread => kpi(ui, tr(lang, "fields.kpi.low_ph"), "—", tr(lang, "source.pf_unread"), pal().muted, pal().text),
+        3 if unread => kpi(ui, tr(lang, "fields.kpi.analysed"), "—", tr(lang, "source.pf_unread"), pal().muted, pal().text),
         2 => {
             if pf_mode {
                 kpi(ui, tr(lang, "fields.kpi.low_ph"), &trf(lang, "fields.n_fields", &[("n", &low_ph)]), &trf(lang, "fields.kpi.low_ph_detail", &[("n", &analysed)]), pal().orange, if low_ph > 0 { pal().orange } else { pal().text })
@@ -572,7 +601,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     vec![(Col::Id, tr(lang, "fields.col.field")), (Col::Area, tr(lang, "fields.col.area")), (Col::Crop, tr(lang, "fields.col.crop")), (Col::Growth, tr(lang, "fields.col.growth")), (Col::Lime, tr(lang, "fields.col.lime")), (Col::Spray, tr(lang, "fields.col.spray")), (Col::Weed, tr(lang, "fields.col.weed")), (Col::State, tr(lang, "fields.col.state"))]
                 };
                 let kinds: Vec<Col> = heads.iter().map(|(c, _)| *c).collect();
-                let area = |r: &Row| format!("{} ha", fmt_dec(lang, r.area, 2));
+                let area = |r: &Row| hectares(lang, r.v, "areaHa");
                 let gap = ui.spacing().item_spacing.x;
                 let spec: Vec<layout::Column> = heads
                     .iter()
@@ -623,7 +652,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         Col::Area => cell_text(ui, RichText::new(area(r)).size(12.0)),
                         Col::Crop => cell_text(ui, RichText::new(if r.empty { tr(lang, "fields.cell.empty") } else { r.crop }).size(12.0).color(if r.empty { pal().muted } else { pal().text })),
                         Col::Growth => {
-                            if r.empty {
+                            if r.empty || r.unsure {
                                 ui.label(muted("—"));
                             } else if r.cut {
                                 ui.label(muted(tr(lang, "fields.cell.harvested")));
@@ -660,7 +689,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                             if r.weeds_na {
                                 ui.label(muted("—"));
                             } else if r.wd.active >= 0.05 {
-                                weed_bar(ui, lang, &r.wd, 84.0, 10.0, rules.weeds_warn(r.v, &r.wd));
+                                weed_bar(ui, lang, &r.wd, 84.0, 10.0, !r.unsure && rules.weeds_warn(r.v, &r.wd));
                             } else if r.wd.treated >= 0.5 {
                                 weed_bar(ui, lang, &r.wd, 84.0, 10.0, false);
                             } else {
@@ -691,7 +720,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         });
                     }
                 });
-                if pf_mode {
+                if pf_mode && !unread {
                     ui.add_space(6.0);
                     ui.label(RichText::new(tr(lang, "fields.table.pf_note")).size(11.0).color(pal().faint));
                 }
@@ -709,7 +738,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 let title = format!("{}{}", trf(lang, title, &[("id", &r.id)]), if r.empty { String::new() } else { format!(" · {}", r.crop) });
                 layout::lead(ui, None, RichText::new(title).strong(), |ui| state_tag(ui, lang, r.state));
                 ui.add_space(6.0);
-                if r.cut && !r.empty {
+                if r.unsure {
+                    kv(ui, tr(lang, "fields.card.growth"), tr(lang, "fields.state.unsure"), pal().muted);
+                } else if r.cut && !r.empty {
                     kv(ui, tr(lang, "fields.card.growth"), tr(lang, "fields.card.stubble"), pal().muted);
                 } else if !r.empty {
                     layout::pair(ui, muted(tr(lang, "fields.card.growth")), RichText::new(trf(lang, "fields.card.stage", &[("stage", &(r.gs as i64)), ("max", &(r.gmax as i64))])).size(12.0).strong());
@@ -722,9 +753,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     ui.label(muted(tr(lang, "fields.card.plantation_note")));
                     return;
                 }
-                kv(ui, tr(lang, "fields.card.area"), trf(lang, "fields.card.area_value", &[("area", &fmt_dec(lang, r.area, 2)), ("field", &fmt_dec(lang, f(r.v, "fieldAreaHa"), 2))]), pal().text);
+                kv(ui, tr(lang, "fields.card.area"), if r.v.get("areaHa").is_none() { "—".to_string() } else { trf(lang, "fields.card.area_value", &[("area", &fmt_dec(lang, r.area, 2)), ("field", &fmt_dec(lang, f(r.v, "fieldAreaHa"), 2))]) }, pal().text);
                 let soil = r.v.get("soil").unwrap_or(&Value::Null);
-                if let Some(p) = &r.pf {
+                if r.pf.as_ref().is_some_and(|p| p.unread) {
+                    kv(ui, tr(lang, "fields.card.nitrogen_ph_soil"), tr(lang, "source.pf_unread"), pal().muted);
+                } else if let Some(p) = &r.pf {
                     if p.analysed() {
                         let target = n_target(r.crop_key, p.soil);
                         kv(ui, tr(lang, "fields.card.nitrogen"), match target { Some(t) => format!("{:.0} / {:.0} kg/ha", p.nitrogen, t), None => format!("{:.0} kg/ha", p.nitrogen) }, n_color(p.nitrogen, target));
@@ -755,7 +788,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                 if r.weeds_na {
                     kv(ui, tr(lang, "fields.weeds.title"), tr(lang, "fields.card.weeds_na"), pal().muted);
                 } else if r.wd.active >= 0.05 {
-                    kv(ui, tr(lang, "fields.weeds.title"), format!("{:.0}{pc} · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant), pc = percent(lang)), if rules.weeds_warn(r.v, &r.wd) { pal().orange } else { pal().text });
+                    kv(ui, tr(lang, "fields.weeds.title"), format!("{:.0}{pc} · {}", r.wd.active * 100.0, weed_level_name(lang, r.wd.dominant), pc = percent(lang)), if !r.unsure && rules.weeds_warn(r.v, &r.wd) { pal().orange } else { pal().text });
                 } else if r.wd.treated < 0.05 {
                     kv(ui, tr(lang, "fields.weeds.title"), tr(lang, "fields.card.weeds_none"), pal().green);
                 }

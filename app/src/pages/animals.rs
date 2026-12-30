@@ -255,16 +255,7 @@ fn known(v: &Value, key: &str) -> Option<f64> {
 
 /// Ce que la sauvegarde ne permet pas de savoir, et pourquoi : (texte, le joueur peut y remédier).
 fn missing(lang: Lang, all: &[&Value]) -> Vec<(String, bool)> {
-    let mut out = Vec::new();
-    for (code, key, fixable) in [("no_game", "source.barns_no_game", true), ("no_mod", "source.barns_no_mod", true), ("unreadable", "source.barns_unreadable", false), ("dlc", "source.barns_dlc", false)] {
-        let these: Vec<&&Value> = all.iter().filter(|h| s(h, "sheet") == code).collect();
-        if !these.is_empty() {
-            let names: std::collections::BTreeSet<&str> = these.iter().map(|h| s(h, "source")).filter(|n| !n.is_empty()).collect();
-            let more = if names.len() > 3 { format!(" +{}", names.len() - 3) } else { String::new() };
-            let mods = names.into_iter().take(3).collect::<Vec<_>>().join(", ") + &more;
-            out.push((trn(lang, key, these.len() as i64, &[("n", &these.len()), ("mods", &mods)]), fixable));
-        }
-    }
+    let mut out = super::source::missing_sheets(lang, all, ["source.barns_no_game", "source.barns_no_mod", "source.barns_unreadable", "source.barns_dlc"]);
     let rules = all.iter().map(|h| s(h, "rules")).find(|r| !r.is_empty()).unwrap_or("");
     let fixable = matches!(rules, "no_game" | "no_mod");
     out.extend(match rules {
@@ -323,9 +314,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     ui.label(muted(summary(lang, total, all.len())));
     if saved {
         super::source::cut_notes(ui, lang, snap, &[crate::save::Cut::Barns, crate::save::Cut::Products]);
-        for (text, fixable) in missing(lang, &all) {
-            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(if fixable { pal().orange } else { pal().muted })).wrap());
-        }
+        super::source::sheet_notes(ui, missing(lang, &all));
     }
     // depuis une sauvegarde, sans aucune taille de mangeoire, « 0 bâtiment » serait faux
     let food_known = !saved || with_animals.is_empty() || with_animals.iter().any(|h| food_pct(h).is_some());
@@ -421,12 +410,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         0 => {
                             ui.vertical(|ui| {
                                 ui.add(egui::Label::new(RichText::new(s(h, "name")).size(12.5).strong().color(if is_muted(hist, id) { pal().muted } else { pal().text })).truncate());
-                                if saved {
-                                    cell_text(ui, muted(building_label(lang, h)));
-                                    return;
-                                }
                                 let kind = muted(format!("{}{}", building_label(lang, h), if is_muted(hist, id) { tr(lang, "animals.not_monitored") } else { "" }));
-                                if layout::tight(ui) {
+                                if saved || layout::tight(ui) {
                                     cell_text(ui, kind);
                                 } else {
                                     ui.label(kind);
@@ -508,8 +493,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                     }
                 }
                 let muted_now = is_muted(hist, s(h, "id"));
-                // pas d'alertes d'après une sauvegarde : rien à couper
-                if !saved && button(ui, tr(lang, if muted_now { "animals.sheet.monitor" } else { "animals.sheet.mute" })).clicked() {
+                if button(ui, tr(lang, if muted_now { "animals.sheet.monitor" } else { "animals.sheet.mute" })).clicked() {
                     act.mute = Some((format!("husb:{}", s(h, "id")), !muted_now));
                 }
                 ui.add_space(4.0);

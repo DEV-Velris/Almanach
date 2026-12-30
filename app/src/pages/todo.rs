@@ -91,7 +91,8 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
         c: 0.0,
         text: String::new(),
     };
-    for r in rows.iter().filter(|r| !r.pasture) {
+    // un champ à l'état inconnu (sauvegarde sans la fiche de sa culture) ne demande rien : il est peut-être prêt
+    for r in rows.iter().filter(|r| !r.pasture && !r.unsure) {
         let soil = r.v.get("soil").unwrap_or(&Value::Null);
         if r.withered {
             out.push(mk(Kind::Withered, r, 1.0, 0.0, 0.0));
@@ -163,7 +164,11 @@ pub fn compute(snap: &Snapshot, ignored: &[String], settings: &Settings) -> Vec<
 }
 
 pub fn label(lang: Lang, k: Kind) -> &'static str {
-    let key = match k {
+    tr(lang, label_key(k))
+}
+
+pub fn label_key(k: Kind) -> &'static str {
+    match k {
         Kind::Contract => "todo.kind.contract",
         Kind::Withered => "todo.kind.withered",
         Kind::Harvest => "todo.kind.harvest",
@@ -172,8 +177,7 @@ pub fn label(lang: Lang, k: Kind) -> &'static str {
         Kind::Lime => "todo.kind.lime",
         Kind::Sow => "todo.kind.sow",
         Kind::Stones => "todo.kind.stones",
-    };
-    tr(lang, key)
+    }
 }
 
 fn dot_color(t: &Task) -> Color32 {
@@ -339,17 +343,52 @@ pub struct TodoState {
     pub asc: bool,
     pub selected: Option<(Kind, String)>,
     pub page: usize,
+    /// l'écran d'après une sauvegarde
+    pub saved: super::chores::State,
 }
 
 impl Default for TodoState {
     fn default() -> Self {
-        Self { filter: Filter::All, sort: Col::Priority, asc: true, selected: None, page: 0 }
+        Self { filter: Filter::All, sort: Col::Priority, asc: true, selected: None, page: 0, saved: Default::default() }
     }
 }
 
 const ROW_H: f32 = 30.0;
 
+/// Carte « Prévisions ». D'après une sauvegarde, elles partent du moment où elle a été faite.
+pub fn forecast_card(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, fc: &Forecast) {
+    card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(tr(lang, "todo.forecast.title")).strong());
+        if snap.save.is_some() {
+            ui.label(muted(tr(lang, "source.at_save")));
+        }
+        ui.add_space(4.0);
+        if crate::weather::slots(snap).is_empty() {
+            ui.label(RichText::new(forecast_sentence(lang, fc)).size(13.0).strong().color(if fc.raining_now || fc.next_wet.is_some() { pal().blue } else { pal().green }));
+        } else {
+            crate::pages::farm::outlook_lines(ui, snap, lang);
+        }
+        if let Some((start, n)) = fc.dry_run {
+            ui.label(muted(trn(lang, "todo.forecast.dry_spell", n, &[("n", &n), ("when", &in_days(lang, start))])));
+        }
+        ui.add_space(6.0);
+        for (off, ty) in fc.days.iter().take(7) {
+            let (name, glyph, color) = crate::pages::farm::weather(lang, ty);
+            ui.horizontal(|ui| {
+                ui.add_sized([74.0, 18.0], egui::Label::new(muted(match *off { 1 => tr(lang, "todo.forecast.tomorrow").to_string(), o => trf(lang, "todo.forecast.plus_days", &[("n", &o)]) })));
+                let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                crate::icons::paint(ui, r.center(), glyph, 14.0, color);
+                ui.label(RichText::new(name).size(12.0).color(if is_wet(ty) { pal().blue } else { pal().text }));
+            });
+        }
+    });
+}
+
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, hist: &HistoryView, st: &mut TodoState) -> Option<(&'static str, String)> {
+    if snap.save.is_some() {
+        return super::chores::show(ui, snap, lang, settings, hist, &mut st.saved);
+    }
     let tasks = compute(snap, &hist.ignored, settings);
     let fc = forecast(snap);
     let mut go: Option<(&'static str, String)> = None;
@@ -486,29 +525,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
             });
         } else {
             // --- prévisions + détail du travail sélectionné ---
-            card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(tr(lang, "todo.forecast.title")).strong());
-                ui.add_space(4.0);
-                if crate::weather::slots(snap).is_empty() {
-                    ui.label(RichText::new(forecast_sentence(lang, &fc)).size(13.0).strong().color(if fc.raining_now || fc.next_wet.is_some() { pal().blue } else { pal().green }));
-                } else {
-                    crate::pages::farm::outlook_lines(ui, snap, lang);
-                }
-                if let Some((start, n)) = fc.dry_run {
-                    ui.label(muted(trn(lang, "todo.forecast.dry_spell", n, &[("n", &n), ("when", &in_days(lang, start))])));
-                }
-                ui.add_space(6.0);
-                for (off, ty) in fc.days.iter().take(7) {
-                    let (name, glyph, color) = crate::pages::farm::weather(lang, ty);
-                    ui.horizontal(|ui| {
-                        ui.add_sized([74.0, 18.0], egui::Label::new(muted(match *off { 1 => tr(lang, "todo.forecast.tomorrow").to_string(), o => trf(lang, "todo.forecast.plus_days", &[("n", &o)]) })));
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                        crate::icons::paint(ui, r.center(), glyph, 14.0, color);
-                        ui.label(RichText::new(name).size(12.0).color(if is_wet(ty) { pal().blue } else { pal().text }));
-                    });
-                }
-            });
+            forecast_card(ui, snap, lang, &fc);
             ui.add_space(12.0);
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());

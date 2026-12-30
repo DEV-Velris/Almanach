@@ -1,6 +1,7 @@
 pub mod alerts;
 pub mod animals;
 pub mod appearance;
+pub mod chores;
 pub mod contracts;
 pub mod diagnostic;
 pub mod discord;

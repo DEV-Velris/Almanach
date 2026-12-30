@@ -344,6 +344,19 @@ impl History {
         rows.collect()
     }
 
+    /// Les sourdines en cours au jour `today`, sans supprimer les autres : on peut ouvrir une sauvegarde plus récente, puis revenir.
+    pub fn snoozed_at(&self, today: i64) -> rusqlite::Result<Vec<Snoozed>> {
+        let mut st = self.conn.prepare("SELECT key, kind, subject, value, until_day FROM snoozed WHERE until_day > ?1 ORDER BY until_day, key")?;
+        let rows = st.query_map(params![today], |r| Ok(Snoozed { key: r.get(0)?, kind: r.get(1)?, subject: r.get(2)?, value: r.get(3)?, until_day: r.get(4)? }))?;
+        rows.collect()
+    }
+
+    /// Une sauvegarde plus ancienne est ouverte : une alerte ouverte ne peut pas dater d'après elle.
+    pub fn date_alerts_back(&self, day: i64, clock: &str, hour: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE alerts SET day = ?1, clock = ?2, raised_hour = ?3 WHERE raised_hour > ?3", params![day, clock, hour])?;
+        Ok(())
+    }
+
     /// Un point par heure de jeu pour chaque stock suivi ; on garde 14 jours.
     pub fn record_levels(&self, hour: i64, levels: &std::collections::HashMap<String, f64>) -> rusqlite::Result<()> {
         let tx = self.conn.unchecked_transaction()?;

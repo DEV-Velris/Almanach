@@ -1,5 +1,7 @@
 //! Écran « Alertes » : journal daté (conservé par sauvegarde), règles réglables, notifications Windows.
 use crate::alerts::{category_of, title_for, Severity};
+use crate::data::Snapshot;
+use crate::save::{Cut, SaveView};
 use crate::history::{AlertRow, HistoryView};
 use crate::i18n::{percent, tr, trf, trn};
 use crate::icons;
@@ -43,7 +45,7 @@ fn row_text(lang: Lang, r: &AlertRow) -> String {
     title_for(lang, &r.kind, &r.subject, r.value)
 }
 
-fn category_label(lang: Lang, cat: &str) -> &'static str {
+pub fn category_label(lang: Lang, cat: &str) -> &'static str {
     match cat {
         "fields" => tr(lang, "alerts_page.cat_fields"),
         "animals" => tr(lang, "alerts_page.cat_animals"),
@@ -77,9 +79,35 @@ fn rule_row(ui: &mut egui::Ui, lang: Lang, label: &str, on: &mut bool, threshold
     changed
 }
 
-pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: &mut AlertsState) -> AlertsAction {
+/// D'après une sauvegarde : de quand datent les alertes, et ce qu'elles ne voient pas.
+fn saved_notes(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, hist: &HistoryView, save: &SaveView) {
+    use super::source;
+    source::as_of(ui, lang, save);
+    if !crate::data::list(snap.data("productions")).is_empty() {
+        ui.add(egui::Label::new(muted(tr(lang, "source.sites_note"))).wrap());
+    }
+    source::cut_notes(ui, lang, snap, &Cut::ALL);
+    source::blind_spots(ui, lang, snap, save);
+    let mut warn = |text: String| ui.add(egui::Label::new(RichText::new(text).size(12.0).color(pal().orange)).wrap());
+    if save.no_contracts {
+        warn(tr(lang, "source.no_contracts").into());
+    }
+    if save.no_market || save.no_economy {
+        warn(tr(lang, if save.no_market { "source.no_market" } else { "source.no_economy" }).into());
+    }
+    if hist.current.len() >= crate::alerts::MAX_SAVED {
+        warn(trf(lang, "source.alerts_cut", &[("n", &crate::alerts::MAX_SAVED)]));
+    }
+    ui.add_space(8.0);
+}
+
+pub fn show(ui: &mut egui::Ui, snap: &Snapshot, hist: &HistoryView, settings: &mut Settings, st: &mut AlertsState) -> AlertsAction {
     let lang = settings.lang;
     let mut act = AlertsAction::default();
+    let saved = snap.save.is_some();
+    if let Some(save) = snap.save.as_deref() {
+        saved_notes(ui, snap, lang, hist, save);
+    }
 
     layout::panes(ui, &[2.1, 1.0], layout::SIDE_BY_SIDE, |i, ui, stacked| {
         if i == 0 {
@@ -145,7 +173,12 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                 }
                 if rows.is_empty() {
                     ui.add_space(20.0);
-                    ui.label(muted(tr(lang, "alerts_page.empty")));
+                    let key = match saved {
+                        true if hist.save_key.is_empty() => "source.alerts_no_base",
+                        true => "watch.none",
+                        false => "alerts_page.empty",
+                    };
+                    ui.add(egui::Label::new(muted(tr(lang, key))).wrap());
                 }
                 // empilé, le journal garde une hauteur fixe : les règles sont dessous
                 let screen = ui.ctx().content_rect();
@@ -259,7 +292,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                     ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_days_left"), &mut r.days_left, Some((&mut r.days_min, 0.25, 10.0, tr(lang, "alerts_page.unit_days"))));
                     ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_straw"), &mut r.straw, Some((&mut r.straw_min, 5.0, 90.0, percent(lang))));
                     ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_contract"), &mut r.contract, Some((&mut r.contract_hours, 1.0, 48.0, " h")));
-                    ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_fuel"), &mut r.fuel, Some((&mut r.fuel_min, 5.0, 50.0, percent(lang))));
+                    ch |= rule_row(ui, lang, tr(lang, if saved { "source.rule_fuel" } else { "alerts_page.rule_fuel" }), &mut r.fuel, Some((&mut r.fuel_min, 5.0, 50.0, percent(lang))));
                     ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_silo"), &mut r.silo, Some((&mut r.silo_max, 50.0, 100.0, percent(lang))));
                     ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_production"), &mut r.production, None);
                     ch |= rule_row(ui, lang, tr(lang, "alerts_page.rule_prod_in"), &mut r.prod_in, Some((&mut r.prod_in_min, 2.0, 80.0, percent(lang))));
@@ -308,7 +341,7 @@ pub fn show(ui: &mut egui::Ui, hist: &HistoryView, settings: &mut Settings, st: 
                             act.test_toast = true;
                         }
                     });
-                    ui.label(muted(tr(lang, "alerts_page.notify_help")));
+                    ui.label(muted(tr(lang, if saved { "source.notify_help" } else { "alerts_page.notify_help" })));
                     act.settings_changed |= ch;
                 });
             });

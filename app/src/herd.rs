@@ -6,6 +6,7 @@
 //!   `atLeast` est alors ce que contient le bâtiment, sans les tas.
 use crate::catalog::{Catalog, El, Missing};
 use crate::i18n::{tr, trf};
+use crate::products::name as product_name;
 use crate::save::{attr, child, children, clean, document, number, put, usable_id, Cut, Cuts};
 use crate::settings::Lang;
 use roxmltree::Node;
@@ -29,7 +30,7 @@ const DEFAULT_RADIUS: f64 = 50.0;
 /// Animal Food Calculator peut changer la consommation et les places ; il range ses réglages dans la sauvegarde.
 const SCALING_MOD: &str = "FS25_AnimalFoodCalculator";
 
-fn round(v: f64, dec: i32) -> f64 {
+pub fn round(v: f64, dec: i32) -> f64 {
     let k = 10f64.powi(dec);
     (v * k).round() / k
 }
@@ -57,7 +58,8 @@ pub struct Barn {
     extension: BTreeMap<String, f64>,
 }
 
-fn size(el: &El, name: &str) -> Option<f64> {
+/// Une contenance ou un débit de fiche ; une valeur absurde compte comme absente.
+pub fn size(el: &El, name: &str) -> Option<f64> {
     el.number(name).filter(|c| (0.0..1e9).contains(c))
 }
 
@@ -234,43 +236,6 @@ impl AnimalRules {
 
 // --- textes -------------------------------------------------------------------------------------------------------------
 
-/// Produits que l'écran Animaux peut nommer. Les noms du jeu sont dans une archive illisible : ce sont nos traductions.
-const PRODUCTS: &[(&str, &str)] = &[
-    ("MILK", "animals.product.milk"),
-    ("BUFFALOMILK", "animals.product.buffalo_milk"),
-    ("GOATMILK", "animals.product.goat_milk"),
-    ("MANURE", "animals.product.manure"),
-    ("LIQUIDMANURE", "animals.product.slurry"),
-    ("FORAGE", "animals.food.forage"),
-    ("SILAGE", "animals.food.silage"),
-    ("DRYGRASS_WINDROW", "animals.food.hay"),
-    ("GRASS_WINDROW", "animals.food.grass"),
-    ("PIGFOOD", "animals.product.pig_food"),
-    ("WHEAT", "animals.product.wheat"),
-    ("BARLEY", "animals.product.barley"),
-    ("OAT", "animals.product.oat"),
-    ("MAIZE", "animals.product.maize"),
-    ("SORGHUM", "animals.product.sorghum"),
-    ("SOYBEAN", "animals.product.soybean"),
-    ("CANOLA", "animals.product.canola"),
-    ("SUNFLOWER", "animals.product.sunflower"),
-    ("POTATO", "animals.product.potato"),
-    ("SUGARBEET", "animals.product.sugar_beet"),
-    ("SUGARBEET_CUT", "animals.product.sugar_beet_cut"),
-    ("CARROT", "animals.product.carrot"),
-    ("PARSNIP", "animals.product.parsnip"),
-    ("BEETROOT", "animals.product.beetroot"),
-];
-
-fn product_name(lang: Lang, product: &str) -> String {
-    if let Some((_, key)) = PRODUCTS.iter().find(|(p, _)| *p == product) {
-        return tr(lang, key).to_string();
-    }
-    let words = clean(product).replace('_', " ").to_lowercase();
-    let mut c = words.chars();
-    c.next().map(|first| first.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
 /// Type d'animal d'après le nom de la race, quand aucun fichier ne le dit.
 fn kind_of(breed: &str) -> &'static str {
     let known = [("COW_", "COW"), ("WATERBUFFALO", "COW"), ("PIG_", "PIG"), ("SHEEP_", "SHEEP"), ("GOAT", "SHEEP"), ("HORSE_", "HORSE"), ("CHICKEN", "CHICKEN"), ("ALPACA", "ALPACA")];
@@ -364,14 +329,45 @@ fn fenced_area(p: Node) -> Option<f64> {
     Some(doubled.abs() / 2.0)
 }
 
-/// Quantités enregistrées, par produit.
-fn levels(node: Option<Node>, item: &'static str, cut: &mut Cuts) -> BTreeMap<String, f64> {
+/// Le nom d'un bâtiment : celui que le joueur lui a donné, celui de sa fiche, ou son fichier. Sans fiche, `sheet` (la raison) et
+/// `source` (titre du mod ou du DLC) s'y ajoutent.
+pub fn identity(p: Node, file: &str, sheet: Result<&str, Missing>, lang: Lang, titles: &HashMap<String, String>) -> Map<String, Value> {
+    let mut out = Map::new();
+    // pour la carte
+    if let Some((x, z)) = position(p) {
+        out.insert("x".into(), round(x, 1).into());
+        out.insert("z".into(), round(z, 1).into());
+    }
+    let renamed = p.attribute("name").map(clean).filter(|n| !n.is_empty());
+    let stem = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    let stem = clean(stem.strip_suffix(".xml").unwrap_or(stem));
+    match sheet {
+        Ok(name) => {
+            out.insert("name".into(), renamed.or_else(|| Some(name.to_string()).filter(|n| !n.is_empty())).unwrap_or(stem).into());
+        }
+        Err(why) => {
+            out.insert("sheet".into(), why.code().into());
+            let key = match why {
+                Missing::Dlc => "source.vehicle_dlc",
+                Missing::NoMod => "source.vehicle_no_mod",
+                _ => "source.vehicle_no_sheet",
+            };
+            out.insert("name".into(), renamed.unwrap_or_else(|| trf(lang, key, &[("file", &stem)])).into());
+            let source = p.attribute("modName").map(str::to_string).or_else(|| Some(file.strip_prefix("$moddir$")?.split_once('/')?.0.to_string()));
+            put(&mut out, "source", source.map(|n| titles.get(&n.to_lowercase()).cloned().unwrap_or_else(|| clean(&n))));
+        }
+    }
+    out
+}
+
+/// Quantités enregistrées, par produit. `flag` signale une liste coupée.
+pub fn levels(node: Option<Node>, item: &'static str, flag: Cut, cut: &mut Cuts) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for n in node.into_iter().flat_map(|n| children(n, item)) {
         if let Some((product, level)) = n.attribute("fillType").zip(attr(n, "fillLevel").filter(|l| *l >= 0.0)) {
             let product = clean(product).to_uppercase();
             if out.len() >= MAX_STORED && !out.contains_key(&product) {
-                cut.insert(Cut::Products);
+                cut.insert(flag);
                 continue;
             }
             *out.entry(product).or_insert(0.0) += level;
@@ -469,7 +465,7 @@ impl Extension<'_, '_> {
         let read = || {
             let extension = child(self.node, "siloExtension")?;
             let adds = self.node.attribute("filename").and_then(|f| catalog.barn(f).ok()).map(|b| b.extension.clone()).filter(|e| !e.is_empty());
-            Some(Tank { stored: levels(Some(extension), "node", cut), adds })
+            Some(Tank { stored: levels(Some(extension), "node", Cut::Products, cut), adds })
         };
         self.tank.get_or_init(read).as_ref()
     }
@@ -492,36 +488,12 @@ fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog, cut: &mut Cuts) -> Opt
     let mut out = Map::from_iter([("id".to_string(), id.into())]);
 
     let sheet = catalog.barn(file);
-    let renamed = p.attribute("name").map(clean).filter(|n| !n.is_empty());
-    match &sheet {
-        Ok(b) => {
-            let stem = file.rsplit(['/', '\\']).next().unwrap_or(file);
-            let name = renamed.or_else(|| Some(b.name.clone()).filter(|n| !n.is_empty()));
-            out.insert("name".into(), name.unwrap_or_else(|| clean(stem.strip_suffix(".xml").unwrap_or(stem))).into());
-        }
-        Err(why) => {
-            out.insert("sheet".into(), why.code().into());
-            let stem = file.rsplit(['/', '\\']).next().unwrap_or(file);
-            let key = match why {
-                Missing::Dlc => "source.vehicle_dlc",
-                Missing::NoMod => "source.vehicle_no_mod",
-                _ => "source.vehicle_no_sheet",
-            };
-            let unnamed = trf(lang, key, &[("file", &clean(stem.strip_suffix(".xml").unwrap_or(stem)))]);
-            out.insert("name".into(), renamed.unwrap_or(unnamed).into());
-            let source = p.attribute("modName").map(str::to_string).or_else(|| Some(file.strip_prefix("$moddir$")?.split_once('/')?.0.to_string()));
-            put(&mut out, "source", source.map(|n| farm.titles.get(&n.to_lowercase()).cloned().unwrap_or_else(|| clean(&n))));
-        }
-    }
+    out.extend(identity(p, file, sheet.as_ref().map(|b| b.name.as_str()).map_err(|why| *why), lang, &farm.titles));
     let known = sheet.is_ok();
     let barn = sheet.unwrap_or_default();
     let rules = &farm.rules;
 
     let here = position(p);
-    if let Some((x, z)) = here {
-        out.insert("x".into(), round(x, 1).into());
-        out.insert("z".into(), round(z, 1).into());
-    }
 
     // --- animaux ---
     let lots = lots(p);
@@ -548,7 +520,7 @@ fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog, cut: &mut Cuts) -> Opt
     // --- nourriture ---
     // le jeu n'écrit rien pour une mangeoire vide : 0, si la fiche dit qu'il y en a une
     let saved_food = child(p, "husbandryFood");
-    let food = levels(saved_food, "fillLevel", cut);
+    let food = levels(saved_food, "fillLevel", Cut::Products, cut);
     let diet = rules.diets.get(&kind);
     if saved_food.is_some() || barn.food.is_some() {
         out.insert("foodTotal".into(), food.values().fold(0.0, |a, v| a + v).into());
@@ -561,7 +533,7 @@ fn husbandry(p: Node, farm: &Farm, catalog: &mut Catalog, cut: &mut Cuts) -> Opt
     }
 
     // --- stocks du bâtiment et de ses extensions ---
-    let inside = levels(child(state, "storage"), "node", cut);
+    let inside = levels(child(state, "storage"), "node", Cut::Products, cut);
     let mut held = inside.clone();
     let mut capacity: BTreeMap<String, Option<f64>> = barn.stocks.iter().map(|(p, c)| (p.clone(), Some(*c))).collect();
     let near = |other: &Extension| -> Option<bool> { Some(distance(other.at?, here?) <= barn.radius?) };

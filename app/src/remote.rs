@@ -237,6 +237,8 @@ pub enum Trouble {
     TooMany,
     SaveGone,
     Changing,
+    /// une copie est affichée, et `savegameBackup` ne se lit plus
+    Copies,
     Save(Problem),
 }
 
@@ -274,6 +276,7 @@ impl Trouble {
             Trouble::TooMany => return trf(lang, "server.trouble_too_many", &[("n", &MAX_ENTRIES)]),
             Trouble::SaveGone => "server.trouble_save_gone",
             Trouble::Changing => "server.trouble_changing",
+            Trouble::Copies => "server.trouble_copies",
             Trouble::Save(problem) => return problem.text(lang),
         };
         tr(lang, key).into()
@@ -281,7 +284,7 @@ impl Trouble {
 
     /// Recommencer tout seul ne servirait à rien, ou ferait bannir le joueur : on attend qu'il agisse.
     fn stops(&self) -> bool {
-        !matches!(self, Trouble::NoHost | Trouble::Unreachable | Trouble::Timeout | Trouble::Lost | Trouble::Odd | Trouble::SaveGone | Trouble::Changing | Trouble::Save(_))
+        !matches!(self, Trouble::NoHost | Trouble::Unreachable | Trouble::Timeout | Trouble::Lost | Trouble::Odd | Trouble::SaveGone | Trouble::Changing | Trouble::Copies | Trouble::Save(_))
     }
 }
 
@@ -295,6 +298,8 @@ pub struct Timing {
     pub idle: Duration,
     /// pour une connexion ou une lecture entière
     pub total: Duration,
+    /// pour toutes les couches du terrain d'un tour, regardé entre deux couches : la suite attend le tour suivant
+    pub layers: Duration,
     /// entre deux regards sur la date de la sauvegarde
     pub poll: Duration,
     /// le jeu écrit ses fichiers un par un : temps sans changement avant de lire
@@ -307,7 +312,7 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         let s = Duration::from_secs;
-        Self { connect: s(15), idle: s(20), total: s(180), poll: s(60), quiet: s(5), retry: s(15), retry_max: s(600) }
+        Self { connect: s(15), idle: s(20), total: s(180), layers: s(600), poll: s(60), quiet: s(5), retry: s(15), retry_max: s(600) }
     }
 }
 

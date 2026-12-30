@@ -84,13 +84,13 @@ pub fn hits(snap: &Snapshot, lang: Lang, pages: &[(&'static str, &str)], query: 
     };
 
     for v in snap.fields() {
-        let area = f(v, "areaHa");
-        let crop = s(v, "cropTitle");
+        let area = v.get("areaHa").and_then(serde_json::Value::as_f64).map(|ha| format!("{} ha", fmt_dec(lang, ha, 1)));
+        let crop = Some(s(v, "cropTitle").to_string()).filter(|c| !c.is_empty());
         push(
             "fields",
             s(v, "id").to_string(),
             trf(lang, "search.field_title", &[("id", &s(v, "id"))]),
-            if crop.is_empty() { format!("{} ha", fmt_dec(lang, area, 1)) } else { format!("{crop} · {} ha", fmt_dec(lang, area, 1)) },
+            crop.into_iter().chain(area).collect::<Vec<_>>().join(" · "),
             2,
         );
     }
