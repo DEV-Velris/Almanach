@@ -220,7 +220,7 @@ fn saved_kpis(snap: &Snapshot, lang: Lang) -> [(&'static str, String, String); 4
     [
         (tr(lang, "kpi.money"), money_text(lang, farm), tr(lang, "source.at_save").into()),
         (tr(lang, "kpi.loan"), loan, loan_sub),
-        (tr(lang, "kpi.area"), "—".into(), lands),
+        (tr(lang, "kpi.area"), farm.get("counts").and_then(|c| c.get("areaHa")).and_then(Value::as_f64).map_or("—".into(), |ha| format!("{} ha", fmt_dec(lang, ha, 1))), lands),
         (tr(lang, "kpi.upkeep"), upkeep, upkeep_sub),
     ]
 }
@@ -251,49 +251,73 @@ fn watch_rows(ui: &mut egui::Ui, lang: Lang, rows: &[Watch]) -> Option<(&'static
     clicked
 }
 
-/// Les élevages à surveiller, avec les mêmes seuils que les alertes du mode mod. Le niveau passe devant le nom : il reste lisible
-/// quand la colonne est étroite.
-fn herds_to_watch(snap: &Snapshot, lang: Lang, rules: &Rules) -> Vec<Watch> {
-    let mut found: Vec<Alert> = crate::alerts::compute(snap, rules, &[], &Default::default()).into_iter().filter(|a| a.category() == "animals").collect();
-    let reason = |a: &Alert| match a.kind.as_str() {
-        "food" | "fooddays" => "source.watch_food",
-        "water" | "waterdays" => "source.watch_water",
-        _ => "source.watch_straw",
+/// Les alertes d'une sauvegarde en lignes, par groupe : échéances, animaux, usines et stockages, machines, ventes, champs. Le niveau
+/// passe devant le nom : il reste lisible quand la colonne est étroite.
+fn saved_groups(alerts: &[Alert], lang: Lang) -> [Vec<Watch>; 9] {
+    // (groupe, raison, types d'alerte) : dans un groupe, les raisons se suivent dans cet ordre. Les champs ont un groupe par raison :
+    // chacun ne montre que ses premières lignes
+    const REASONS: [(usize, &str, &[&str]); 16] = [
+        (5, "source.watch_harvest", &["harvest"]),
+        (6, "source.watch_rain", &["rain"]),
+        (7, "source.watch_weeds", &["weeds"]),
+        (8, "source.watch_ph", &["ph"]),
+        (0, "source.watch_contract", &["contract"]),
+        (0, "source.watch_loan", &["loan"]),
+        (1, "source.watch_food", &["food", "fooddays"]),
+        (1, "source.watch_water", &["water", "waterdays"]),
+        (1, "source.watch_straw", &["straw"]),
+        (2, "source.watch_stopped", &["production"]),
+        (2, "source.watch_input", &["prodin"]),
+        (2, "source.watch_output", &["prodout"]),
+        (2, "source.watch_silo", &["silo"]),
+        (2, "source.watch_bunker", &["bunker"]),
+        (3, "vehicles.filter.fuel_low", &["fuel"]),
+        (4, "source.watch_demand", &["demand"]),
+    ];
+    let text = |a: &Alert| match a.kind.as_str() {
+        "production" => a.subject.clone(),
+        "harvest" | "weeds" | "ph" => {
+            let level = match a.kind.as_str() {
+                "weeds" => Some(format!("{:.0}{}", a.value, percent(lang))),
+                "ph" => Some(format!("pH {}", fmt_dec(lang, a.value, 2))),
+                _ => None,
+            };
+            let crop = Some(a.detail.clone()).filter(|c| !c.is_empty());
+            level.into_iter().chain([trf(lang, "map.field_n", &[("id", &a.subject)])]).chain(crop).collect::<Vec<_>>().join(" · ")
+        }
+        "fooddays" | "waterdays" => format!("{} · {}", crate::autonomy::describe(lang, crate::autonomy::Estimate::Observed(a.value)), a.subject),
+        "contract" => format!("{:.0} h · {} {}", a.value, a.subject, a.detail),
+        "loan" | "bunker" | "demand" | "rain" => a.title(lang),
+        _ => format!("{:.0}{} · {}", a.value, percent(lang), a.subject),
     };
-    let order = ["source.watch_food", "source.watch_water", "source.watch_straw"];
-    found.sort_by_key(|a| order.iter().position(|r| *r == reason(a))); // tri stable : le plus urgent reste devant
-    let level = |a: &Alert| match a.kind.as_str() {
-        "fooddays" | "waterdays" => crate::autonomy::describe(lang, crate::autonomy::Estimate::Observed(a.value)),
-        _ => format!("{:.0}{}", a.value, percent(lang)),
-    };
-    found.iter().map(|a| (reason(a), format!("{} · {}", level(a), a.subject), "animals", a.id.clone())).collect()
+    let mut out: [Vec<Watch>; 9] = Default::default();
+    for (group, reason, kinds) in REASONS {
+        // l'ordre des alertes reste : la plus pressée devant
+        out[group].extend(alerts.iter().filter(|a| kinds.contains(&a.kind.as_str())).map(|a| (reason, text(a), a.category(), a.id.clone())));
+    }
+    out
 }
 
-/// « À surveiller » d'après une sauvegarde : les élevages et les machines. Rend l'écran et l'objet cliqués.
-fn saved_watch(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, save: &crate::save::SaveView) -> Option<(&'static str, String)> {
+/// « À surveiller » d'après une sauvegarde : ses alertes et les machines à réparer. Rend l'écran et l'objet cliqués.
+fn saved_watch(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, hist: &HistoryView, save: &crate::save::SaveView) -> Option<(&'static str, String)> {
     use super::vehicles::{fuel_low, needs_repair, title};
+    let mut groups = saved_groups(&crate::alerts::of_save(snap, hist, rules), lang);
     let all = list(snap.data("vehicles"));
     let machine = |v: &Value, reason| (reason, title(lang, v), "machines", s(v, "id").to_string());
-    let repair = all.iter().filter(|v| needs_repair(v)).map(|v| machine(v, "vehicles.filter.repair"));
-    let machines: Vec<Watch> = repair.chain(all.iter().filter(|v| fuel_low(v)).map(|v| machine(v, "vehicles.filter.fuel_low"))).collect();
-    let herds = herds_to_watch(snap, lang, rules);
-    let clicked = watch_rows(ui, lang, &herds);
-    let clicked = watch_rows(ui, lang, &machines).or(clicked);
-    let mut note = |key: &str| {
-        ui.add_space(4.0);
-        ui.add(egui::Label::new(muted(tr(lang, key))).wrap());
-    };
-    if save.no_animals {
-        note("source.no_animals");
-    } else if herds.is_empty() {
-        note("source.watch_no_herd");
+    groups[3].splice(0..0, all.iter().filter(|v| needs_repair(v)).map(|v| machine(v, "vehicles.filter.repair")));
+    // la règle du carburant est coupée au départ : la liste suit alors le filtre de l'écran Véhicules
+    if !rules.fuel {
+        groups[3].extend(all.iter().filter(|v| fuel_low(v)).map(|v| machine(v, "vehicles.filter.fuel_low")));
     }
-    if save.no_vehicles {
-        note("source.no_vehicles");
-    } else if machines.is_empty() {
-        note("source.watch_none");
+    let mut clicked = None;
+    for rows in &groups {
+        clicked = watch_rows(ui, lang, rows).or(clicked);
     }
-    note("source.watch_rest");
+    if groups.iter().all(Vec::is_empty) {
+        ui.label(muted(tr(lang, "watch.none")));
+    }
+    ui.add_space(4.0);
+    super::source::blind_spots(ui, lang, snap, save);
     clicked
 }
 
@@ -313,6 +337,28 @@ fn saved_machines(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang) {
     }
     ui.add_space(4.0);
     ui.add(egui::Label::new(muted(tr(lang, "source.machines_note"))).wrap());
+}
+
+/// Les contrats acceptés d'après une sauvegarde. Rend celui qu'on clique.
+fn saved_contracts(ui: &mut egui::Ui, lang: Lang, mine: &[&Value]) -> Option<(&'static str, String)> {
+    use super::contracts::{left_text, name, reward_text};
+    let mut clicked = None;
+    if mine.is_empty() {
+        ui.label(muted(tr(lang, "contracts.none")));
+    }
+    for c in mine.iter().take(3) {
+        let widths = col_widths(ui.available_width(), &[1.0]);
+        if table_row(ui, &widths, 28.0, false, |_, ui| cell_text(ui, RichText::new(name(lang, c, true)).size(12.5))).clicked() {
+            clicked = Some(("contracts", s(c, "id").to_string()));
+        }
+        ui.label(muted(format!("{} · {:.0}{} · {} {}", reward_text(lang, c, true), f(c, "completion"), percent(lang), left_text(c, true), tr(lang, "contracts.left"))));
+        bar(ui, (f(c, "completion") / 100.0) as f32, pal().accent, ui.available_width());
+        ui.add_space(8.0);
+    }
+    if mine.len() > 3 {
+        ui.label(muted(trf(lang, "source.watch_more", &[("n", &(mine.len() - 3))])));
+    }
+    clicked
 }
 
 /// Rend l'écran et l'objet que le joueur veut ouvrir (« machines » ou « animals », identifiant).
@@ -443,15 +489,15 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, rules: &Rules, alert
                 ui.add_space(6.0);
                 let save = snap.save.as_deref().unwrap();
                 match i {
-                    0 => open = saved_watch(ui, snap, lang, rules, save).or(open.take()),
+                    0 => open = saved_watch(ui, snap, lang, rules, hist, save).or(open.take()),
                     2 if save.no_vehicles => {
                         ui.add(egui::Label::new(muted(tr(lang, "source.no_vehicles"))).wrap());
                     }
                     2 => saved_machines(ui, snap, lang),
-                    // rien n'est lu ici pour l'instant : le dire, plutôt que « aucun contrat »
-                    _ => {
-                        ui.add(egui::Label::new(muted(tr(lang, "source.not_read"))).wrap());
+                    _ if save.no_contracts => {
+                        ui.add(egui::Label::new(muted(tr(lang, "source.no_contracts"))).wrap());
                     }
+                    _ => open = saved_contracts(ui, lang, &mine).or(open.take()),
                 }
                 return;
             }

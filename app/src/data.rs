@@ -272,6 +272,10 @@ fn alert_source_read(snap: &Snapshot, kind: &str) -> bool {
 /// champ (plantation) demande le catalogue, les parcelles et un relevé des plantations terminé : ils arrivent après les champs au
 /// chargement d'une partie.
 fn alert_can_resolve(snap: &Snapshot, key: &str) -> bool {
+    // une sauvegarde arrive d'un bloc : ce qui n'y est pas ne viendra plus, et une alerte ne repose jamais sur une valeur inconnue
+    if snap.save.is_some() {
+        return true;
+    }
     let (kind, id) = key.split_once(':').unwrap_or((key, ""));
     if !alert_source_read(snap, kind) {
         return false;
@@ -288,7 +292,7 @@ fn alert_can_resolve(snap: &Snapshot, key: &str) -> bool {
 /// Met le journal en accord avec les alertes du moment (`now`) et renvoie (titre, détail) des notifications à envoyer (aucune si `notify`
 /// est vide). `active` : clé -> (ligne du journal, gravité). Une alerte qui s'aggrave est traitée comme une nouvelle alerte ; une alerte
 /// absente n'est retirée que si ses données ont été lues.
-fn sync_alerts(
+pub fn sync_alerts(
     db: &crate::history::History,
     snap: &Snapshot,
     now: &[crate::alerts::Alert],
@@ -410,7 +414,7 @@ pub fn spawn_loader(
         let mut force = true;
         let mut follower: Option<crate::save::Follower> = None;
         loop {
-            // source « sauvegarde » ou « serveur » : un autre lecteur, une autre base d'historique, ni alertes ni notifications
+            // source « sauvegarde » ou « serveur » : un autre lecteur, une autre base d'historique (où il tient ses alertes), et ses propres notifications
             if settings.read().unwrap().source != crate::settings::Source::Mod {
                 if follower.is_none() {
                     if let Some(old) = db.take() {

@@ -85,7 +85,6 @@ impl States {
         let lang = self.settings.lang;
         let settings = self.settings.clone();
         match page {
-            page if snap.save.is_some() && !matches!(page, Page::Farm | Page::Finances | Page::Vehicles | Page::Animals | Page::Settings) => source::not_read(ui, lang, crate::page_name(lang, page)),
             Page::Farm => drop(farm::show(ui, snap, lang, &settings.rules, &hist.current, hist, Some(1000.0))),
             Page::Todo => drop(todo::show(ui, snap, lang, &settings, hist, &mut self.todo)),
             Page::Map => drop(map::show(ui, snap, lang, &settings, &[], &mut self.map)),
@@ -97,7 +96,7 @@ impl States {
             Page::Market => market::show(ui, snap, lang, &settings, hist, &mut self.market),
             Page::Finances => finances::show(ui, snap, lang, hist, &mut self.finances),
             Page::Contracts => contracts::show(ui, snap, lang, &mut self.contracts),
-            Page::Alerts => drop(alerts::show(ui, hist, &mut self.settings, &mut self.alerts)),
+            Page::Alerts => drop(alerts::show(ui, snap, hist, &mut self.settings, &mut self.alerts)),
             Page::Settings => {
                 let state = crate::update::State::Available([1, 3, 9]);
                 let _ = updates::show(ui, lang, "1.3.8", state, &mut true);
@@ -133,9 +132,8 @@ fn history(snap: &Snapshot, lang: Lang) -> HistoryView {
         hist.prices.insert(fill.clone(), pts.iter().map(|p| (p.0, best * p.1 / 1_100_000.0)).collect());
         hist.stock.insert(fill, pts.clone());
     }
-    if snap.save.is_none() {
-        hist.current = crate::alerts::compute(snap, &Default::default(), &[], &Default::default());
-    }
+    hist.current = crate::alerts::compute(snap, &Default::default(), &[], &Default::default());
+    hist.save_key = "essai".into();
     hist.journal = hist
         .current
         .iter()
@@ -164,6 +162,13 @@ fn sets(lang: Lang) -> Vec<(&'static str, Snapshot)> {
         Some(real) => out.push(("sauvegarde", real)),
         None => out.push(("sauvegarde", crate::save::tests::invented_herds(&format!("responsive_{lang:?}"), lang, true, crate::herd::tests::MAP))),
     }
+    // usines et stockages sans fiche, de DLC, au contenu inconnu
+    out.push(("sauvegarde_usines", crate::save::tests::invented_works(&format!("responsive_works_{lang:?}"), lang, true)));
+    out.push(("sauvegarde_sans_jeu", crate::save::tests::invented_works(&format!("responsive_bare_{lang:?}"), lang, false)));
+    // prix estimés, grande demande, contrat en cours
+    out.push(("sauvegarde_marche", crate::save::tests::invented_trade(&format!("responsive_trade_{lang:?}"), lang, true)));
+    // champs lus sans la carte ni la fiche des cultures
+    out.push(("sauvegarde_champs", crate::save::tests::invented_fields(&format!("responsive_fields_{lang:?}"), lang, false)));
     out
 }
 
@@ -203,9 +208,17 @@ fn window(ui: &mut egui::Ui, st: &mut States, page: Page, snap: &Snapshot, hist:
     crate::shell(ui, lang, &mut page.clone(), snap, hist.unread, Some("1.3.9"), |_| {}, |ui, page| st.draw(ui, page, snap, hist));
 }
 
-/// Écrans qu'une sauvegarde remplit : les autres montrent tous la même carte, vue une fois (Champs).
+/// Les écrans qui ont quelque chose à montrer de ces données.
 fn drawn(set: &str, page: Page) -> bool {
-    set.starts_with("mod") || matches!(page, Page::Farm | Page::Finances | Page::Vehicles | Page::Animals | Page::Settings | Page::Fields)
+    // les parties inventées pour les usines, les stockages et le marché ne servent qu'à ces écrans, et aux alertes qu'elles donnent
+    let works = match page {
+        Page::Productions | Page::Storage | Page::Todo | Page::Alerts => true,
+        Page::Market | Page::Contracts | Page::Farm => set == "sauvegarde_marche",
+        // champs sans contour, sans surface ou sans état
+        Page::Fields | Page::Map => set == "sauvegarde_champs",
+        _ => false,
+    };
+    !set.starts_with("sauvegarde_") || works
 }
 
 /// Une image par écran, taille et langue : `resp_<données>_<écran>_<largeur>_<langue>.png`. Sous 1280, une seconde image de 2600 px de
@@ -353,7 +366,7 @@ fn check(lang: Lang) {
         for w in WIDTHS {
             for (page, name) in PAGES.into_iter().filter(|p| drawn(set, p.0)) {
                 // la carte a onze pages : une par largeur suffit, dans les deux jeux de données
-                let map_pages = if page == Page::Map && *set == "mod" { 0..11usize } else { 0..1 };
+                let map_pages = if page == Page::Map && matches!(*set, "mod" | "sauvegarde") { 0..11usize } else { 0..1 };
                 for n in map_pages {
                     for h in [(w * 0.64).max(300.0), 2600.0] {
                         let mut st = States::new(snap, lang);

@@ -141,16 +141,65 @@ fn a_sheet_cannot_fill_the_memory() {
     assert_eq!(c.sheet("data/full.xml").unwrap().name, "Série T");
     assert_eq!(c.sheet("data/over.xml").err(), Some(Missing::Unreadable));
 
-    // plus de place : la fiche suivante est refusée, celles qui sont là restent, et tout repart à zéro quand on les oublie
+    // plus de place : le cache est vidé une fois ; plein de nouveau dans la même lecture, la fiche suivante est refusée et celles qui sont
+    // là restent, jusqu'à la lecture d'après
     let weight = s.weight();
     assert!(weight < 1000, "{weight}");
+    let one = weight + "data/long.xml".len() + KEY_COST;
     c.forget();
-    c.room = weight;
+    c.room = one;
+    assert!(c.sheet("data/long.xml").is_ok() && c.room == 0);
+    assert!(c.sheet("data/full.xml").is_ok());
+    assert_eq!((c.sheets.len(), c.emptied), (1, true), "vidé, puis rempli de nouveau");
+    c.room = one;
     assert!(c.sheet("data/long.xml").is_ok());
-    assert_eq!(c.sheet("data/full.xml").err(), Some(Missing::Unreadable));
-    assert!(c.sheet("data/long.xml").is_ok());
+    assert_eq!(c.sheet("data/over.xml").err(), Some(Missing::Unreadable));
+    assert_eq!(c.sheets.len(), 2, "rien n'est vidé ni retenu de plus");
+    c.begin(std::iter::empty());
+    assert!(c.sheet("data/vehicles/acme/t/tractor.xml").is_ok());
+    assert_eq!(c.sheets.len(), 1);
     c.forget();
     assert!(c.sheet("data/full.xml").is_ok() && c.room > MAX_KEPT - 10_000);
+    let _ = std::fs::remove_dir_all(docs.parent().unwrap());
+}
+
+/// Un serveur qui invente d'autres noms de fiches à chaque version : ce qui en est retenu reste borné, et les vraies fiches se lisent.
+#[test]
+fn endless_missing_sheets_do_not_fill_the_memory() {
+    let (docs, game) = world("endless");
+    let mut c = catalog(Lang::Fr, &docs, &game);
+    let kept = |c: &Catalog| {
+        let keys = c.sheets.keys().chain(c.barns.keys()).chain(c.buildings.keys()).chain(&c.used);
+        keys.map(|k| k.len() + KEY_COST).sum::<usize>()
+    };
+    let long = "x".repeat(200);
+    let start = Instant::now();
+    let (mut most, mut sent) = (0, 0);
+    for version in 0..60 {
+        c.begin(std::iter::empty());
+        for n in 0..1000 {
+            let file = format!("$moddir$FS25_{version}_{n}_{long}/{long}.xml");
+            sent += 3 * file.len();
+            let found = [c.sheet(&file).err(), c.barn(&file).err(), c.building(&file).err()];
+            assert_eq!(found, [Some(Missing::NoMod); 3]);
+        }
+        assert!(c.sheet("$moddir$FS25_Pack/xml/child.xml").is_ok(), "version {version}");
+        assert!(c.used.contains("fs25_pack"), "un mod présent reste suivi");
+        c.end();
+        most = most.max(kept(&c));
+    }
+    println!("{} Mo de noms reçus, {} Mo gardés au plus, en {:?}", sent >> 20, most >> 20, start.elapsed());
+    assert!(sent > MAX_KEPT && most > MAX_KEPT / 2 && most <= MAX_KEPT, "{sent} {most}");
+
+    // un nom démesuré n'est pas retenu du tout, ni celui de son mod
+    let (sheets, used) = (c.buildings.len(), c.used.len());
+    for n in 0..100 {
+        let name = format!("{n}{}", "y".repeat(16_000));
+        assert_eq!(c.building(&format!("$moddir$FS25/{name}.xml")).err(), Some(Missing::Unreadable));
+        assert!(c.product_names("", vec![name]).is_empty());
+    }
+    assert_eq!((c.buildings.len(), c.used.len()), (sheets, used));
+    assert!(c.building(&format!("data/{}", "z".repeat(MAX_PATH - 5))).is_err() && c.buildings.len() == sheets + 1, "la limite elle-même est permise");
     let _ = std::fs::remove_dir_all(docs.parent().unwrap());
 }
 

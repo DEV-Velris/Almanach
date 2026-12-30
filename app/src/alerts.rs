@@ -291,6 +291,10 @@ pub fn is_pasture(field: &Value, husbandries: &[Value]) -> bool {
     if b(field, "plantation") {
         return false;
     }
+    // sans position (sauvegarde lue sans la carte), rien à comparer
+    if field.get("x").is_none() {
+        return false;
+    }
     let (x, z) = (f(field, "x"), f(field, "z"));
     husbandries.iter().any(|h| {
         let (hx, hz) = (f(h, "x"), f(h, "z"));
@@ -361,7 +365,20 @@ pub fn silo_pct(si: &Value) -> Option<f64> {
     }
 }
 
+/// Alertes gardées pour une sauvegarde, les plus pressées d'abord : un fichier piégé ne doit pas remplir la base (une vraie ferme en a
+/// quelques dizaines).
+pub const MAX_SAVED: usize = 500;
+
+/// Les alertes d'une sauvegarde : celles que son suivi a rangées dans sa base (sans les sourdines), ou calculées sur place tant que
+/// cette base n'est pas ouverte.
+pub fn of_save<'a>(snap: &Snapshot, hist: &'a crate::history::HistoryView, rules: &Rules) -> std::borrow::Cow<'a, [Alert]> {
+    if hist.save_key.is_empty() { compute(snap, rules, &hist.ignored, &hist.prod_thr).into() } else { hist.current.as_slice().into() }
+}
+
+/// D'après une sauvegarde (`Snapshot::save`), une valeur inconnue est absente et ne donne aucune alerte ; les moteurs en marche n'y sont
+/// pas, donc toutes les machines comptent pour le carburant.
 pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_thr: &std::collections::HashMap<String, f64>) -> Vec<Alert> {
+    let saved = snap.save.is_some();
     let mut out = Vec::new();
     let fields = snap.fields();
     let husb = list(snap.data("husbandries"));
@@ -376,7 +393,8 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
             out.push(Alert { severity: Severity::Info, kind: "harvest".into(), id: id.into(), subject: id.into(), value: 0.0, detail: crop.clone() });
         }
         let w = weeds(fl);
-        if rules.weeds && rules.weeds_warn(fl, &w) {
+        // `unsure` : culture sans fiche, on ne sait ni si elle est récoltée ni si ses herbes comptent
+        if rules.weeds && !b(fl, "unsure") && rules.weeds_warn(fl, &w) {
             out.push(Alert { severity: Severity::Warn, kind: "weeds".into(), id: id.into(), subject: id.into(), value: rules.weeds_share(&w) * 100.0, detail: crop.clone() });
         }
         // pH bas : seulement si Precision Farming a analysé le champ (≥ 0,99), sinon la valeur est masquée dans le jeu
@@ -395,7 +413,8 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
         if animals <= 0.0 || ignored_fields.iter().any(|i| i.strip_prefix("husb:") == Some(id)) {
             continue;
         }
-        let detail = format!("{} / {}", animals as i64, f(h, "maxAnimals") as i64);
+        // places inconnues : l'effectif seul
+        let detail = if saved && h.get("maxAnimals").is_none() { (animals as i64).to_string() } else { format!("{} / {}", animals as i64, f(h, "maxAnimals") as i64) };
         let cap = f(h, "foodCapacity");
         let mut food_low = false;
         let mut water_low = false;
@@ -449,10 +468,12 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
 
     if rules.contract {
         for c in list(snap.data("contracts")) {
-            if b(c, "mine") && !b(c, "finished") {
+            // `unsure` : état que `trade.rs` ne connaît pas
+            if b(c, "mine") && !b(c, "finished") && !b(c, "unsure") {
+                let field = if saved && c.get("field").is_none() { String::new() } else { format!("#{}", f(c, "field") as i64) };
                 let hours = f(c, "minutesLeft") / 60.0;
                 if hours > 0.0 && hours < rules.contract_hours {
-                    out.push(Alert { severity: if hours < 3.0 { Severity::Critical } else { Severity::Warn }, kind: "contract".into(), id: s(c, "id").into(), subject: s(c, "title").into(), value: hours.ceil(), detail: format!("#{}", f(c, "field") as i64) });
+                    out.push(Alert { severity: if hours < 3.0 { Severity::Critical } else { Severity::Warn }, kind: "contract".into(), id: s(c, "id").into(), subject: s(c, "title").into(), value: hours.ceil(), detail: field });
                 }
             }
         }
@@ -460,7 +481,7 @@ pub fn compute(snap: &Snapshot, rules: &Rules, ignored_fields: &[String], prod_t
 
     if rules.fuel {
         for v in list(snap.data("vehicles")) {
-            if !b(v, "motorOn") {
+            if !saved && !b(v, "motorOn") {
                 continue;
             }
             for fu in arr(v, "fuels") {
@@ -529,7 +550,9 @@ pub fn bunker_alerts(storage: &Value) -> Vec<Alert> {
             if f(c, "level") <= 0.0 {
                 return None;
             }
-            Some(Alert { severity: Severity::Info, kind: "bunker".into(), id: s(si, "id").into(), subject: format!("{}|{}", s(si, "name"), s(c, "title")), value: f(c, "level"), detail: String::new() })
+            // sans produit : d'après une sauvegarde, celui d'un silo sans fiche est inconnu
+            let product = if s(c, "fillType").is_empty() && si.get("sheet").is_some() { "" } else { s(c, "title") };
+            Some(Alert { severity: Severity::Info, kind: "bunker".into(), id: s(si, "id").into(), subject: format!("{}|{product}", s(si, "name")), value: f(c, "level"), detail: String::new() })
         })
         .collect()
 }
@@ -546,6 +569,10 @@ pub fn demand_alerts(snap: &Snapshot) -> Vec<Alert> {
 /// Prélèvement des prêts de « Bank And Credit » : la banque prélève tout au changement de période (règles lues dans LoanService.lua,
 /// prélèvement du 10 déc. vérifié au centime). Alerte si le solde est sous le prélèvement (critique) ou sous le prélèvement + marge (avertissement).
 pub fn loan_alert(snap: &Snapshot, rules: &Rules) -> Option<Alert> {
+    // liste de prêts coupée (sauvegarde) : le prélèvement calculé serait trop petit
+    if snap.save.as_ref().is_some_and(|save| save.cut.contains(&crate::save::Cut::Loans)) {
+        return None;
+    }
     let bank = crate::pages::bank::Bank::read(snap)?;
     let due = bank.next_due().total();
     if due < 1.0 {

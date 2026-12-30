@@ -14,12 +14,14 @@ mod fonts;
 mod herd;
 mod history;
 mod icons;
+mod layers;
 mod layout;
 mod notify;
 mod i18n;
 mod mapimg;
 mod modinstall;
 mod pages;
+mod products;
 mod remote;
 mod save;
 mod search;
@@ -29,11 +31,14 @@ mod render_test;
 #[cfg(test)]
 mod responsive_test;
 mod settings;
+mod soil;
 mod theme;
+mod trade;
 mod units;
 mod update;
 mod weather;
 mod window;
+mod works;
 
 use data::{Shared, Snapshot};
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke};
@@ -614,7 +619,6 @@ impl eframe::App for App {
                 page if page != Page::Settings && snap.save.as_ref().is_some_and(|save| save.status() != save::Status::Ready) => {
                     source_go = pages::source::waiting(ui, lang, snap.save.as_ref().unwrap());
                 }
-                page if snap.save.is_some() && !matches!(page, Page::Farm | Page::Finances | Page::Vehicles | Page::Animals | Page::Settings) => pages::source::not_read(ui, lang, page_name(lang, page)),
                 Page::Farm => farm_go = pages::farm::show(ui, &snap, lang, &self.settings.rules, &hist.current, &hist, self.money_start),
                 Page::Todo => todo_go = pages::todo::show(ui, &snap, lang, &self.settings, &hist, &mut self.todo),
                 Page::Contracts => pages::contracts::show(ui, &snap, lang, &mut self.contracts),
@@ -626,7 +630,7 @@ impl eframe::App for App {
                 Page::Market => pages::market::show(ui, &snap, lang, &self.settings, &hist, &mut self.market),
                 Page::Finances => pages::finances::show(ui, &snap, lang, &hist, &mut self.finances),
                 Page::Storage => pages::storage::show(ui, &snap, lang, &self.settings, &hist, &mut self.storage),
-                Page::Alerts => action = pages::alerts::show(ui, &hist, &mut self.settings, &mut self.alerts_state),
+                Page::Alerts => action = pages::alerts::show(ui, &snap, &hist, &mut self.settings, &mut self.alerts_state),
                 Page::Settings => self.settings_page(ui, &snap),
                 _ => {
                     ui.label(muted(tr(lang, "coming")));

@@ -1,14 +1,18 @@
-//! Sources « sauvegarde » et « serveur » (détail dans `server.rs`) : carte de choix dans les Paramètres, carte d'état de la barre latérale, écrans pas encore lus, diagnostic.
-use crate::data::{b, list, s, Snapshot};
-use crate::i18n::{tr, trf};
+//! Sources « sauvegarde » et « serveur » (détail dans `server.rs`) : carte de choix dans les Paramètres, carte d'état de la barre latérale, ce qui manque à un écran, diagnostic.
+use crate::catalog::Missing;
+use crate::data::{arr, b, list, s, Snapshot};
+use crate::i18n::{tr, trf, trn};
 use crate::layout;
 use crate::pages::diagnostic::ago;
 use crate::pages::server;
 use crate::save::{cut_farms_text, farm_label, show_date, Cut, SaveView, Status};
 use crate::remote::link::Step;
 use crate::settings::{Lang, Settings, Source};
+use crate::soil::{Detail, Report};
 use crate::theme::*;
 use eframe::egui::{self, RichText};
+use serde_json::Value;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// Ce que le joueur demande depuis une carte affichée à la place d'un écran.
@@ -116,6 +120,104 @@ pub fn cut_notes(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot, lists: &[Cut]) 
     }
 }
 
+/// Les bâtiments dont la fiche manque, et pourquoi : (texte, le joueur peut y remédier). `keys` : jeu introuvable, mod absent, fiche
+/// illisible, DLC.
+pub fn missing_sheets(lang: Lang, all: &[&Value], keys: [&'static str; 4]) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for ((code, fixable), key) in [("no_game", true), ("no_mod", true), ("unreadable", false), ("dlc", false)].into_iter().zip(keys) {
+        let these: Vec<&&Value> = all.iter().filter(|v| s(v, "sheet") == code).collect();
+        // un bâtiment peut avoir plusieurs stockages
+        let n = these.iter().map(|v| s(v, "id")).collect::<BTreeSet<_>>().len();
+        if n > 0 {
+            let names: BTreeSet<&str> = these.iter().map(|v| s(v, "source")).filter(|n| !n.is_empty()).collect();
+            let more = if names.len() > 3 { format!(" +{}", names.len() - 3) } else { String::new() };
+            let mods = names.into_iter().take(3).collect::<Vec<_>>().join(", ") + &more;
+            out.push((trn(lang, key, n as i64, &[("n", &n), ("mods", &mods)]), fixable));
+        }
+    }
+    out
+}
+
+/// Ces textes au-dessus d'un écran, en orange quand le joueur peut y remédier.
+pub fn sheet_notes(ui: &mut egui::Ui, notes: Vec<(String, bool)>) {
+    for (text, fixable) in notes {
+        wrapped(ui, RichText::new(text).size(12.0).color(if fixable { pal().orange } else { pal().muted }));
+    }
+}
+
+/// De quand datent À faire et Alertes.
+pub fn as_of(ui: &mut egui::Ui, lang: Lang, save: &SaveView) {
+    wrapped(ui, muted(format!("{}. {}", save_title(lang, save), tr(lang, "source.as_of"))));
+}
+
+/// Bâtiments et machines sans fiche : leur contenance est inconnue, donc leurs niveaux ne donnent pas d'alerte.
+fn unwatched(snap: &Snapshot) -> usize {
+    let machines = list(snap.data("vehicles")).iter().filter(|v| b(v, "motorized"));
+    let places = list(snap.data("husbandries")).iter().chain(list(snap.data("productions"))).chain(arr(snap.data("storage"), "silos"));
+    machines.chain(places).filter(|v| !s(v, "sheet").is_empty()).map(|v| s(v, "id")).collect::<BTreeSet<_>>().len()
+}
+
+/// Ce que les alertes d'une sauvegarde ne peuvent pas voir : fichiers illisibles, prêts inconnus, fiches absentes.
+pub fn blind_spots(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot, save: &SaveView) {
+    let bank = snap.data("rules").get("bank").is_some_and(|m| b(m, "present"));
+    for (unread, key) in [(save.no_animals, "source.watch_unread"), (save.no_vehicles, "source.no_vehicles"), (bank && snap.data("bank").is_null(), "source.watch_loans_unread")] {
+        if unread {
+            wrapped(ui, RichText::new(tr(lang, key)).size(12.0).color(pal().orange));
+        }
+    }
+    ground_notes(ui, lang, snap, save, false);
+    let n = unwatched(snap);
+    if n > 0 {
+        wrapped(ui, muted(trn(lang, "source.unwatched", n as i64, &[("n", &n)])));
+    }
+}
+
+/// Pourquoi l'état des champs est moins sûr, ou absent : (texte, le joueur peut y remédier).
+pub fn ground_text(lang: Lang, ground: &Report) -> Option<(&'static str, bool)> {
+    let (key, fixable) = match (ground.no_map, ground.detail) {
+        _ if ground.no_fields => ("source.no_fields", true),
+        (Some(Missing::Dlc | Missing::Locked), _) => ("source.ground_dlc", false),
+        (Some(Missing::NoGame), _) => ("source.ground_no_game", true),
+        (Some(Missing::NoMod), _) => ("source.ground_no_mod", true),
+        (Some(Missing::Unreadable), _) => ("source.ground_unreadable", false),
+        (None, Detail::Mismatch) => ("source.ground_mismatch", true),
+        (None, Detail::Pending) => ("source.ground_pending", false),
+        (None, Detail::Single) => ("source.ground_single", true),
+        (None, Detail::Full) => return None,
+    };
+    Some((tr(lang, key), fixable))
+}
+
+/// D'où vient l'état des champs, et ce qui en manque. `all` : aussi ce qui n'est qu'approché, pour l'écran Champs.
+pub fn ground_notes(ui: &mut egui::Ui, lang: Lang, snap: &Snapshot, save: &SaveView, all: bool) {
+    let ground = &save.ground;
+    let mut note = |text: &str, orange: bool| wrapped(ui, RichText::new(text).size(12.0).color(if orange { pal().orange } else { pal().muted }));
+    if let Some((text, fixable)) = ground_text(lang, ground) {
+        note(text, fixable);
+    }
+    if ground.no_fields {
+        return;
+    }
+    let unsure = snap.fields().iter().filter(|v| b(v, "unsure")).count();
+    for (n, key) in [(ground.unread, "source.fields_unread"), (unsure, "source.fields_unsure"), (if all { ground.skipped } else { 0 }, "source.fields_skipped")] {
+        if n > 0 {
+            note(&trn(lang, key, n as i64, &[("n", &n)]), key != "source.fields_unsure");
+        }
+    }
+    if ground.no_precision {
+        note(tr(lang, "source.no_precision"), true);
+    }
+    if save.cut.contains(&Cut::Fields) && all {
+        note(&Cut::Fields.text(lang), true);
+    }
+    if all && ground.detail == Detail::Full {
+        note(tr(lang, "source.ground_approx"), false);
+    }
+}
+
+/// Usines et stockages : ce que les fiches absentes empêchent de montrer.
+pub const WORKS_NOTES: [&str; 4] = ["source.works_no_game", "source.works_no_mod", "source.works_unreadable", "source.works_dlc"];
+
 /// Pas de ferme à montrer (rien de choisi, illisible, plusieurs fermes) : une carte prend la place de l'écran.
 pub fn waiting(ui: &mut egui::Ui, lang: Lang, save: &SaveView) -> Option<Go> {
     let mut go = None;
@@ -156,16 +258,6 @@ pub fn waiting(ui: &mut egui::Ui, lang: Lang, save: &SaveView) -> Option<Go> {
         }
     });
     go
-}
-
-/// Écran que l'application ne sait pas encore remplir depuis une sauvegarde.
-pub fn not_read(ui: &mut egui::Ui, lang: Lang, page: &str) {
-    card().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(trf(lang, "source.not_read_title", &[("page", &page)])).size(15.0).strong());
-        ui.add_space(4.0);
-        wrapped(ui, muted(tr(lang, "source.not_read_page")));
-    });
 }
 
 /// Ce qui empêche de relire la sauvegarde affichée : elle-même, ou le serveur d'où elle vient.
@@ -377,6 +469,27 @@ fn report(snap: &Snapshot, lang: Lang, save: &SaveView) -> Vec<(String, String)>
     } else if !herds.is_empty() {
         add("source.diag_barns", format!("{} / {}", herds.iter().filter(|h| s(h, "sheet").is_empty()).count(), herds.len()));
         add("source.diag_rules", tr(lang, if herds.iter().any(|h| !s(h, "rules").is_empty()) { "source.diag_not_found" } else { "source.diag_found" }).into());
+    }
+    // un bâtiment peut être une usine et un entrepôt : compté une fois
+    let works: std::collections::BTreeMap<&str, bool> = list(snap.data("productions")).iter().chain(arr(snap.data("storage"), "silos")).map(|v| (s(v, "id"), s(v, "sheet").is_empty())).collect();
+    if !works.is_empty() {
+        add("source.diag_works", format!("{} / {}", works.values().filter(|known| **known).count(), works.len()));
+    }
+    if save.farm.is_some() && save.no_items {
+        add("nav.storage", tr(lang, "source.no_bales").into());
+    }
+    if save.farm.is_some() {
+        for (missing, page, text) in [(save.no_market, "nav.market", "source.no_market"), (save.no_economy, "nav.market", "source.no_economy"), (save.no_contracts, "nav.contracts", "source.no_contracts")] {
+            if missing {
+                add(page, tr(lang, text).into());
+            }
+        }
+    }
+    if save.farm.is_some() {
+        add("source.fields_diag", ground_text(lang, &save.ground).map_or(tr(lang, "source.diag_found"), |(text, _)| text).into());
+        if save.ground.no_precision {
+            rows.push(("Precision Farming".into(), tr(lang, "source.no_precision").into()));
+        }
     }
     let rules = snap.data("rules");
     if !rules.is_null() {

@@ -559,6 +559,157 @@ mod tests {
         }
     }
 
+    /// Productions et Stockage d'après une sauvegarde, inventée puis réelle, avec et sans le jeu ; fichiers illisibles ; listes coupées.
+    #[test]
+    fn render_save_works() {
+        use crate::pages::{productions, storage};
+        let dir = out_dir();
+        let shoot = |name: &str, lang: Lang, snap: &Snapshot, sizes: &[(f32, f32)]| {
+            let (hist, settings) = (crate::history::HistoryView::default(), Settings { lang, ..Default::default() });
+            for size in sizes {
+                let mut st = productions::ProductionsState::default();
+                window_frame(*size, lang, crate::Page::Productions, snap, |ui| {
+                    let action = productions::show(ui, snap, lang, &settings, &hist, &mut st);
+                    assert!(action.mute.is_none() && action.threshold.is_none());
+                })
+                .save(&dir.join(format!("save_productions_{name}_{}_{lang:?}.png", size.0)));
+                let mut st = storage::StorageState::default();
+                window_frame(*size, lang, crate::Page::Storage, snap, |ui| storage::show(ui, snap, lang, &settings, &hist, &mut st)).save(&dir.join(format!("save_storage_{name}_{}_{lang:?}.png", size.0)));
+            }
+        };
+        std::thread::scope(|scope| {
+            for lang in Lang::ALL {
+                let shoot = &shoot;
+                scope.spawn(move || {
+                    let full = crate::save::tests::invented_works(&format!("render_works_{lang:?}"), lang, true);
+                    shoot("invented", lang, &full, &[(1280.0, 1000.0), (600.0, 2600.0)]);
+                    shoot("cut", lang, &with_cuts(full), &[(900.0, 1000.0)]);
+                    shoot("nogame", lang, &crate::save::tests::invented_works(&format!("render_works_bare_{lang:?}"), lang, false), &[(900.0, 1400.0)]);
+                    shoot("unread", lang, &crate::save::tests::invented_snapshot(None), &[(900.0, 600.0)]);
+                    // vehicles.xml seul : les palettes, sans silos ni balles
+                    shoot("partial", lang, &crate::save::tests::invented_fleet(&format!("render_works_fleet_{lang:?}"), lang, true, "0.9.2.8"), &[(900.0, 600.0)]);
+                    if let Some(real) = crate::save::tests::real_snapshot(lang, true, true) {
+                        shoot("real", lang, &real, &[(1280.0, 1400.0), (1920.0, 1080.0), (600.0, 2600.0)]);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Marché et Contrats d'après une sauvegarde, inventée puis réelle, avec et sans le jeu ; fichiers illisibles ; listes coupées.
+    #[test]
+    fn render_save_trade() {
+        use crate::pages::{contracts, market};
+        let dir = out_dir();
+        let shoot = |name: &str, lang: Lang, snap: &Snapshot, sizes: &[(f32, f32)]| {
+            let (hist, settings) = (crate::history::HistoryView::default(), Settings { lang, ..Default::default() });
+            for size in sizes {
+                let mut st = market::MarketState { selected: Some("WHEAT".into()), ..Default::default() };
+                window_frame(*size, lang, crate::Page::Market, snap, |ui| market::show(ui, snap, lang, &settings, &hist, &mut st)).save(&dir.join(format!("save_market_{name}_{}_{lang:?}.png", size.0)));
+                let mut st = contracts::ContractsState::default();
+                window_frame(*size, lang, crate::Page::Contracts, snap, |ui| contracts::show(ui, snap, lang, &mut st)).save(&dir.join(format!("save_contracts_{name}_{}_{lang:?}.png", size.0)));
+            }
+        };
+        std::thread::scope(|scope| {
+            for lang in Lang::ALL {
+                let shoot = &shoot;
+                scope.spawn(move || {
+                    let full = crate::save::tests::invented_trade(&format!("render_trade_{lang:?}"), lang, true);
+                    shoot("invented", lang, &full, &[(1280.0, 1000.0), (600.0, 2600.0)]);
+                    shoot("cut", lang, &with_cuts(full), &[(900.0, 1000.0)]);
+                    shoot("nogame", lang, &crate::save::tests::invented_trade(&format!("render_trade_bare_{lang:?}"), lang, false), &[(900.0, 1400.0)]);
+                    shoot("unread", lang, &crate::save::tests::invented_snapshot(None), &[(900.0, 600.0)]);
+                    if let Some(real) = crate::save::tests::real_snapshot(lang, true, true) {
+                        shoot("real", lang, &real, &[(1280.0, 1000.0), (1920.0, 1080.0), (600.0, 2600.0)]);
+                    }
+                });
+            }
+        });
+    }
+
+    /// À faire, Alertes et Ferme d'après une sauvegarde, inventée puis réelle, avec et sans le jeu ; fichiers illisibles ; base fermée.
+    #[test]
+    fn render_save_alerts() {
+        use crate::pages::{alerts, farm, todo};
+        let dir = out_dir();
+        let shoot = |name: &str, lang: Lang, snap: &Snapshot, sizes: &[(f32, f32)]| {
+            let mut settings = Settings { lang, source: crate::settings::Source::Save, ..Default::default() };
+            let current = crate::alerts::compute(snap, &settings.rules, &[], &Default::default());
+            let row = |(i, a): (usize, &crate::alerts::Alert)| crate::history::AlertRow { id: i as i64, kind: a.kind.clone(), obj_id: a.id.clone(), subject: a.subject.clone(), detail: a.detail.clone(), value: a.value, severity: a.severity as i64, day: 10, clock: "10:00".into(), resolved: false, read: i > 2 };
+            let journal = current.iter().enumerate().map(row).collect();
+            let hist = crate::history::HistoryView { save_key: if name == "unread" { String::new() } else { "essai".into() }, unread: 3.min(current.len()), journal, current, game_day: 10, ..Default::default() };
+            for size in sizes {
+                let file = |page: &str| dir.join(format!("save_{page}_{name}_{}_{lang:?}.png", size.0));
+                window_frame(*size, lang, crate::Page::Farm, snap, |ui| drop(farm::show(ui, snap, lang, &settings.rules, &hist.current, &hist, None))).save(&file("watch"));
+                let mut st = todo::TodoState::default();
+                window_frame(*size, lang, crate::Page::Todo, snap, |ui| drop(todo::show(ui, snap, lang, &settings, &hist, &mut st))).save(&file("todo"));
+                let mut st = alerts::AlertsState::default();
+                window_frame(*size, lang, crate::Page::Alerts, snap, |ui| {
+                    let action = alerts::show(ui, snap, &hist, &mut settings, &mut st);
+                    assert!(!action.settings_changed && action.snooze.is_none());
+                })
+                .save(&file("alerts"));
+            }
+        };
+        std::thread::scope(|scope| {
+            for lang in Lang::ALL {
+                let shoot = &shoot;
+                scope.spawn(move || {
+                    shoot("trade", lang, &crate::save::tests::invented_trade(&format!("render_alerts_{lang:?}"), lang, true), &[(1280.0, 1300.0), (600.0, 2600.0)]);
+                    shoot("herds", lang, &crate::save::tests::invented_herds(&format!("render_alerts_herds_{lang:?}"), lang, true, crate::herd::tests::MAP), &[(900.0, 1400.0)]);
+                    shoot("nogame", lang, &with_cuts(crate::save::tests::invented_trade(&format!("render_alerts_bare_{lang:?}"), lang, false)), &[(900.0, 1400.0)]);
+                    shoot("unread", lang, &crate::save::tests::invented_snapshot(None), &[(900.0, 1400.0)]);
+                    if let Some(real) = crate::save::tests::real_snapshot(lang, true, true) {
+                        shoot("real", lang, &real, &[(1280.0, 1300.0), (1920.0, 1080.0), (600.0, 2600.0)]);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Champs et Carte d'après une sauvegarde, inventée puis réelle : avec la carte, sans elle, et fichiers illisibles.
+    #[test]
+    fn render_save_fields() {
+        use crate::pages::{fields, map};
+        let dir = out_dir();
+        let shoot = |name: &str, lang: Lang, snap: &Snapshot, sizes: &[(f32, f32)]| {
+            let settings = Settings { lang, source: crate::settings::Source::Save, ..Default::default() };
+            let hist = crate::history::HistoryView::default();
+            let first = crate::data::list(snap.data("fields")).first().map(|v| crate::data::s(v, "id").to_string());
+            for size in sizes {
+                let file = |page: &str| dir.join(format!("save_{page}_{name}_{}_{lang:?}.png", size.0));
+                let mut st = fields::FieldsState { selected: first.clone(), ..Default::default() };
+                window_frame(*size, lang, crate::Page::Fields, snap, |ui| drop(fields::show(ui, snap, lang, &settings, &hist, &mut st))).save(&file("fields"));
+                for (page, tag) in [(0, "crops"), (1, "growth"), (3, "points"), (4, "lands"), (5, "todo"), (6, "pf")] {
+                    let mut st = map::MapState::default();
+                    (st.page, st.mode, st.selected) = (page, map::page_mode(map::pages(true)[page], 0), first.clone().map(|id| (map::Kind::Field, id)));
+                    window_frame(*size, lang, crate::Page::Map, snap, |ui| drop(map::show(ui, snap, lang, &settings, &[], &mut st))).save(&file(&format!("map_{tag}")));
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            for lang in Lang::ALL {
+                let shoot = &shoot;
+                scope.spawn(move || {
+                    shoot("invented", lang, &crate::save::tests::invented_fields(&format!("render_fields_{lang:?}"), lang, true), &[(1280.0, 900.0), (600.0, 1800.0)]);
+                    shoot("nomap", lang, &crate::save::tests::invented_fields(&format!("render_fields_bare_{lang:?}"), lang, false), &[(900.0, 900.0)]);
+                    shoot("unread", lang, &crate::save::tests::invented_snapshot(None), &[(900.0, 600.0)]);
+                    if let Some(real) = crate::save::tests::real_snapshot(lang, true, true) {
+                        shoot("real", lang, &real, &[(1280.0, 900.0), (600.0, 1800.0)]);
+                    }
+                });
+            }
+        });
+    }
+
+    /// La recherche trouve les usines, avec le nom de leur fiche ou celui de leur fichier.
+    #[test]
+    fn search_finds_the_factories_of_a_save() {
+        let snap = crate::save::tests::invented_works("search_works", Lang::Fr, true);
+        let hits = |q: &str| crate::search::hits(&snap, Lang::Fr, &[], q, 10).into_iter().map(|h| (h.cat, h.id)).collect::<Vec<_>>();
+        assert_eq!((hits("moulin"), hits("conserverie")), (vec![("productions", "moulin".to_string())], vec![("productions", "usine_dlc".to_string())]));
+    }
+
     /// La recherche d'après une sauvegarde trouve les machines, même sans fiche, et les élevages.
     #[test]
     fn render_save_search() {
@@ -594,9 +745,9 @@ mod tests {
             save.game = (*name == "ready").then(|| "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Farming Simulator 25".into());
             save.wrong_game = *name == "kept";
             for lang in Lang::ALL {
-                window_frame((900.0, 600.0), lang, crate::Page::Storage, snap, |ui| {
+                window_frame((900.0, 600.0), lang, crate::Page::Fields, snap, |ui| {
                     if save.status() == crate::save::Status::Ready {
-                        source::not_read(ui, lang, crate::page_name(lang, crate::Page::Storage));
+                        source::ground_notes(ui, lang, snap, &save, true);
                     } else {
                         assert!(source::waiting(ui, lang, &save).is_none());
                     }
@@ -927,7 +1078,7 @@ mod tests {
         let mut st = crate::pages::alerts::AlertsState::default();
         let _ = render((1400.0, 800.0), 4, |ctx| { crate::theme::apply(ctx); crate::fonts::install(ctx); }, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::pal().bg).inner_margin(egui::Margin::symmetric(28, 6))).show(ui, |ui| {
-                let _ = crate::pages::alerts::show(ui, &hist, &mut settings, &mut st);
+                let _ = crate::pages::alerts::show(ui, &Snapshot::default(), &hist, &mut settings, &mut st);
             });
         })
         .save(&dir.join("alerts_snoozed.png"));
@@ -1080,7 +1231,7 @@ mod tests {
         let mut set_a = settings.clone();
         set_a.lang = lang; // l'écran Alertes prend la langue des réglages
         let mut st = alerts::AlertsState::default();
-        shot("04_alertes", &mut |ui| { let _ = alerts::show(ui, &hist, &mut set_a, &mut st); });
+        shot("04_alertes", &mut |ui| { let _ = alerts::show(ui, &g, &hist, &mut set_a, &mut st); });
         let mut st = fields::FieldsState::default();
         st.selected = first("fields", "id");
         shot("05_champs", &mut |ui| { let _ = fields::show(ui, &g, lang, &settings, &hist, &mut st); });
@@ -1217,7 +1368,7 @@ mod tests {
                             market::show(ui, &g, lang, &settings, &hist, &mut st_m);
                             finances::show(ui, &g, lang, &hist, &mut st_fi);
                             storage::show(ui, &g, lang, &settings, &hist, &mut st_s);
-                            let _ = alerts::show(ui, &hist, &mut set_a, &mut alerts_state);
+                            let _ = alerts::show(ui, &g, &hist, &mut set_a, &mut alerts_state);
                             let _ = map::show(ui, &g, lang, &settings, &[], &mut st_map);
                         });
                     });

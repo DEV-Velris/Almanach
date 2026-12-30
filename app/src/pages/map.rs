@@ -286,6 +286,8 @@ pub struct FieldInfo {
     pub owned: bool,
     /// un état a été lu pour ce champ (sinon : « pas encore lu »)
     pub known: bool,
+    /// culture connue, mais pas ce que son stade veut dire (voir `fields::St::Unsure`)
+    pub unsure: bool,
     /// clé de la culture du jeu (WHEAT…), vide = pas de culture
     pub crop: String,
     pub crop_title: String,
@@ -340,6 +342,7 @@ fn info_from(v: &Value, owned: bool, engine: &HashMap<String, [f32; 3]>) -> Fiel
     FieldInfo {
         owned,
         known: true,
+        unsure: b(v, "unsure"),
         crop: s(v, "crop").to_string(),
         crop_title: s(v, "cropTitle").to_string(),
         gs: f(v, "growthState"),
@@ -413,17 +416,20 @@ pub enum Growth {
     Harvested,
     Withered,
     Other,
+    Unsure,
     Unknown,
 }
 
-pub const GROWTH_ORDER: [Growth; 10] = [Growth::Stubble, Growth::Cultivated, Growth::Plowed, Growth::Seedbed, Growth::Growing, Growth::Ready, Growth::Harvested, Growth::Withered, Growth::Other, Growth::Unknown];
+pub const GROWTH_ORDER: [Growth; 11] = [Growth::Stubble, Growth::Cultivated, Growth::Plowed, Growth::Seedbed, Growth::Growing, Growth::Ready, Growth::Harvested, Growth::Withered, Growth::Other, Growth::Unsure, Growth::Unknown];
 
 pub fn growth_class(i: &FieldInfo) -> Growth {
     if !i.known {
         return Growth::Unknown;
     }
     if !i.crop.is_empty() {
-        return if i.withered {
+        return if i.unsure {
+            Growth::Unsure
+        } else if i.withered {
             Growth::Withered
         } else if i.ready {
             Growth::Ready
@@ -468,7 +474,7 @@ pub fn growth_color(g: Growth, frac: f32) -> Color32 {
         Growth::Harvested => rgb(0xa159c1),
         Growth::Withered => rgb(0x73391d),
         Growth::Other => rgb(NO_CROP),
-        Growth::Unknown => rgb(UNKNOWN),
+        Growth::Unsure | Growth::Unknown => rgb(UNKNOWN),
     }
 }
 
@@ -488,6 +494,7 @@ pub fn growth_label(lang: Lang, g: Growth) -> &'static str {
         Growth::Harvested => tr(lang, "map.growth.harvested"),
         Growth::Withered => tr(lang, "map.growth.withered"),
         Growth::Other => tr(lang, "map.growth.no_crop"),
+        Growth::Unsure => tr(lang, "fields.state.unsure"),
         Growth::Unknown => tr(lang, "map.growth.unread"),
     }
 }
@@ -783,7 +790,7 @@ pub fn legend(lang: Lang, mode: Mode, shapes: &[FieldShape], infos: &HashMap<i64
                 let key = format!("{g:?}");
                 match acc.remove(&key) {
                     Some(e) => out.push(e),
-                    None if !matches!(g, Growth::Other | Growth::Unknown) => out.push(LegendEntry { key, label: growth_label(lang, g).to_string(), color: growth_color(g, 0.0), count: 0, ha: 0.0, stops: if g == Growth::Growing { growth_stops() } else { Vec::new() } }),
+                    None if !matches!(g, Growth::Other | Growth::Unsure | Growth::Unknown) => out.push(LegendEntry { key, label: growth_label(lang, g).to_string(), color: growth_color(g, 0.0), count: 0, ha: 0.0, stops: if g == Growth::Growing { growth_stops() } else { Vec::new() } }),
                     None => {}
                 }
             }
@@ -864,6 +871,10 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
     let placeables = arr(snap.data("placeables"), "placeables");
     let by_id: HashMap<&str, (f32, f32)> = placeables.iter().filter(|p| !s(p, "id").is_empty()).map(|p| (s(p, "id"), xz(p))).collect();
     let by_name: HashMap<&str, (f32, f32)> = placeables.iter().map(|p| (s(p, "name"), xz(p))).collect();
+    // une sauvegarde donne la position avec l'usine ou le stockage lui-même
+    let saved = snap.save.is_some();
+    let own = |v: &Value| (saved && v.get("x").is_some()).then(|| xz(v));
+    let placed = |v: &&Value| !saved || v.get("x").is_some();
 
     if layers.storage {
         // bâtiment -> (repère, remplissage affiché)
@@ -873,7 +884,7 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
                 continue;
             }
             let id = s(si, "id").to_string();
-            let Some(&pos) = by_id.get(id.as_str()) else { continue };
+            let Some(pos) = own(si).or_else(|| by_id.get(id.as_str()).copied()) else { continue };
             let pct = silo_pct(si);
             let color = match pct {
                 Some(p) if p > settings.rules.silo_max => pal().orange,
@@ -900,24 +911,27 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
     if layers.production {
         for p in list(snap.data("productions")) {
             // par identifiant (deux usines peuvent porter le même nom) ; le nom ne sert que si l'identifiant est inconnu
-            let Some(&pos) = by_id.get(s(p, "id")).or_else(|| by_name.get(s(p, "name"))) else { continue };
+            let Some(pos) = own(p).or_else(|| by_id.get(s(p, "id")).or_else(|| by_name.get(s(p, "name"))).copied()) else { continue };
             let (label, color) = match productions::site_state(p) {
                 productions::Site::Running => (tr(lang, "map.marker.running"), pal().green),
                 productions::Site::Blocked => (tr(lang, "map.marker.blocked"), pal().red),
                 productions::Site::Idle => (tr(lang, "map.marker.idle"), pal().muted),
+                // d'après une sauvegarde seulement
+                productions::Site::Unsure => (tr(lang, "source.chain_unsure"), pal().muted),
             };
             out.push(Marker { kind: Kind::Production, id: s(p, "id").to_string(), title: s(p, "name").replace('\u{a0}', " "), sub: label.to_string(), pos, color, ring: false });
         }
     }
 
     if layers.animals {
-        for h in list(snap.data("husbandries")) {
-            out.push(Marker { kind: Kind::Husbandry, id: s(h, "id").to_string(), title: s(h, "name").to_string(), sub: trf(lang, "map.marker.animals", &[("n", &(f(h, "animals") as i64))]), pos: xz(h), color: pal().accent, ring: false });
+        for h in list(snap.data("husbandries")).iter().filter(placed) {
+            let count = if saved && h.get("animals").is_none() { String::new() } else { trf(lang, "map.marker.animals", &[("n", &(f(h, "animals") as i64))]) };
+            out.push(Marker { kind: Kind::Husbandry, id: s(h, "id").to_string(), title: s(h, "name").to_string(), sub: count, pos: xz(h), color: pal().accent, ring: false });
         }
     }
 
     if layers.vehicles {
-        for v in list(snap.data("vehicles")) {
+        for v in list(snap.data("vehicles")).iter().filter(placed) {
             // un outil attelé voyage avec son tracteur : pas de repère en double
             if v.get("rootId").and_then(Value::as_str).is_some() {
                 continue;
@@ -930,7 +944,8 @@ pub fn markers(snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[Stri
                 vehicles::St::Broken => (tr(lang, "map.marker.broken"), pal().red),
                 vehicles::St::Workshop => (tr(lang, "map.marker.workshop"), pal().orange),
                 vehicles::St::Contract => (tr(lang, "map.marker.contract"), pal().accent),
-                vehicles::St::Stopped => (tr(lang, "map.marker.stopped"), Color32::from_rgb(214, 222, 216)),
+                // une sauvegarde ne dit pas quels moteurs tournaient
+                vehicles::St::Stopped => (if saved { "" } else { tr(lang, "map.marker.stopped") }, Color32::from_rgb(214, 222, 216)),
             };
             out.push(Marker { kind: Kind::Vehicle, id: s(v, "id").to_string(), title: s(v, "fullName").to_string(), sub: label.to_string(), pos: xz(v), color, ring: false });
         }
@@ -1250,6 +1265,13 @@ fn swatch(ui: &mut egui::Ui, color: Color32, stops: &[Color32]) {
 
 pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings, ignored: &[String], st: &mut MapState) -> MapAction {
     let mut act = MapAction::default();
+    let save = snap.save.as_deref();
+    // une ligne au plus, au-dessus de la carte ; le reste est dans Champs
+    let trouble = save.and_then(|save| crate::pages::source::ground_text(lang, &save.ground));
+    if let Some((text, fixable)) = trouble {
+        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(if fixable { pal().orange } else { pal().muted })).wrap());
+        ui.add_space(6.0);
+    }
     let hints = map_hints(snap, settings);
     let map_id = hints.map_id.as_str();
     if st.tex_map != map_id {
@@ -1329,7 +1351,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
     let has_pf = infos.values().any(|i| i.owned && i.pf.is_some());
     let catalog = catalog_crops(snap);
     let has_shapes = !st.shapes.is_empty();
-    let all = markers(snap, lang, settings, ignored, &st.layers, st.mode, &infos, !has_shapes);
+    // d'après une sauvegarde, un champ sans contour n'a pas de position non plus : pas de rond
+    let all = markers(snap, lang, settings, ignored, &st.layers, st.mode, &infos, !has_shapes && save.is_none());
     let bounds = world_bounds(art_extent, &all, &st.shapes);
     let contract_fields: HashSet<i64> = list(snap.data("contracts")).iter().filter(|c| b(c, "mine") && !b(c, "finished")).map(|c| f(c, "field") as i64).collect();
     let mode = st.mode;
@@ -1616,7 +1639,11 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                 layer_row(ui, &mut l.storage, &format!("{} ({})", tr(lang, "map.layer.storage"), n(Kind::Storage)), Some(Kind::Storage), None);
                             }
                             _ => {
-                                ui.label(muted(tr(lang, "map.no_outlines")));
+                                ui.label(muted(match (save, trouble) {
+                                    (None, _) => tr(lang, "map.no_outlines"),
+                                    (_, Some((text, _))) => text,
+                                    _ => tr(lang, "source.ground_unreadable"),
+                                }));
                             }
                         }
                     });
@@ -1637,12 +1664,12 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                         match page {
                             Page::Soil => {
                                 ui.label(muted(tr(lang, "map.note.soil")));
-                                if !infos.values().any(|i| !i.owned && i.soil.is_some()) {
+                                if save.is_none() && !infos.values().any(|i| !i.owned && i.soil.is_some()) {
                                     ui.label(muted(tr(lang, "map.note.soil_others")));
                                 }
                             }
                             Page::Pf => {
-                                ui.label(muted(tr(lang, "map.note.pf")));
+                                ui.label(muted(tr(lang, if save.is_some_and(|s| s.ground.no_precision) { "source.no_precision" } else { "map.note.pf" })));
                             }
                             _ => {}
                         }
@@ -1680,7 +1707,7 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                 kv(ui, tr(lang, "map.title.growth"), format!("{:.0}{pc}", (info.gs / info.gmax * 100.0).clamp(0.0, 100.0), pc = percent(lang)), pal().text);
                             }
                         } else {
-                            ui.label(muted(tr(lang, "map.info.not_read")));
+                            ui.label(muted(tr(lang, if save.is_some() { "source.field_unknown" } else { "map.info.not_read" })));
                         }
                         if info.owned && primary_button(ui, tr(lang, "map.open.fields")).clicked() {
                             act.go = Some(("fields", sh.id.clone()));
@@ -1700,7 +1727,9 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                         ui.label(title);
                                     }
                                 });
-                                ui.label(muted(&m.sub));
+                                if !m.sub.is_empty() {
+                                    ui.label(muted(&m.sub));
+                                }
                                 ui.add_space(4.0);
                                 match m.kind {
                                     Kind::Field => {
@@ -1722,7 +1751,8 @@ pub fn show(ui: &mut egui::Ui, snap: &Snapshot, lang: Lang, settings: &Settings,
                                                 kv(ui, tr(lang, "map.info.diesel"), format!("{:.0}{pc}", fr_ * 100.0, pc = percent(lang)), if fr_ * 100.0 < vehicles::FUEL_LOW { pal().orange } else { pal().text });
                                             }
                                             kv(ui, tr(lang, "map.info.condition"), vehicles::pct_text(lang, vehicles::condition_known(v), 0), if vehicles::condition_low(v) { pal().orange } else { pal().text });
-                                            kv(ui, tr(lang, "map.info.value"), format!("{} €", fmt_int(lang, f(v, "sellValue"))), pal().text);
+                                            let value = if save.is_some() && v.get("sellValue").is_none() { "—".into() } else { format!("{} €", fmt_int(lang, f(v, "sellValue"))) };
+                                            kv(ui, tr(lang, "map.info.value"), value, pal().text);
                                         }
                                     }
                                     _ => {}
