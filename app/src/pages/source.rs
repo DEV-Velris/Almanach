@@ -9,6 +9,7 @@ use crate::remote::link::Step;
 use crate::settings::{Lang, Settings, Source};
 use crate::theme::*;
 use eframe::egui::{self, RichText};
+use std::time::Duration;
 
 /// Ce que le joueur demande depuis une carte affichée à la place d'un écran.
 #[derive(Debug, PartialEq)]
@@ -23,6 +24,26 @@ fn wrapped(ui: &mut egui::Ui, text: RichText) {
 
 fn age(lang: Lang, save: &SaveView) -> Option<String> {
     save.modified.and_then(|m| m.elapsed().ok()).map(|d| ago(lang, d.as_secs()))
+}
+
+/// Une sauvegarde de serveur plus vieille que ça n'est plus présentée comme suivie en direct (le jeu enregistre toutes les 10 min).
+const OLD: Duration = Duration::from_secs(3600);
+
+/// De quand date le fichier lu ; sans heure sûre, la date écrite par le jeu.
+fn when(lang: Lang, save: &SaveView) -> Option<String> {
+    let date = || save.info.as_ref().map(|i| show_date(lang, &i.date)).filter(|d| !d.is_empty());
+    age(lang, save).map(|age| trf(lang, "server.age", &[("age", &age)])).or_else(date)
+}
+
+/// D'où viennent les données d'un serveur quand ce n'est pas du dossier de la partie, ou depuis quand rien de plus récent n'y arrive.
+pub fn origin_text(lang: Lang, save: &SaveView) -> Option<String> {
+    save.server.as_ref()?;
+    save.info.as_ref()?; // rien n'est encore lu
+    let old = save.modified.and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= OLD);
+    let copy = save.copy.then(|| trf(lang, "source.copy", &[("when", &when(lang, save).unwrap_or_else(|| "?".into()))]));
+    let stale = old.then(|| tr(lang, "source.nothing_newer").to_string());
+    let lines: Vec<String> = copy.into_iter().chain(stale).collect();
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 /// « Sauvegarde du 31/01/2026 », ou « Sauvegarde lue » si elle ne porte pas de date.
@@ -64,8 +85,12 @@ pub fn status(ui: &mut egui::Ui, lang: Lang, save: &SaveView) {
         let line = [info.map.as_str(), farm.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         ui.add(egui::Label::new(muted(line)).truncate());
     }
-    if let Some(age) = age(lang, save) {
-        ui.add(egui::Label::new(RichText::new(trf(lang, "status.file_changed", &[("age", &age)])).size(11.0).color(pal().faint)).truncate());
+    let line = match save.copy {
+        true => when(lang, save).map(|when| trf(lang, "status.copy", &[("when", &when)])),
+        false => age(lang, save).map(|age| trf(lang, "status.file_changed", &[("age", &age)])),
+    };
+    if let Some(line) = line {
+        ui.add(egui::Label::new(RichText::new(line).size(11.0).color(pal().faint)).truncate());
     }
 }
 
@@ -238,6 +263,9 @@ pub fn settings_card(ui: &mut egui::Ui, lang: Lang, settings: &mut Settings, edi
             Status::ChooseFarm | Status::Ready => {
                 let name = save.info.as_ref().map(|i| i.name.clone()).unwrap_or_default();
                 wrapped(ui, RichText::new([name, save_title(lang, save)].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ")).size(12.5).color(pal().green));
+                if let Some(text) = origin_text(lang, save) {
+                    wrapped(ui, RichText::new(text).size(12.5).color(pal().orange));
+                }
                 // un problème du serveur est déjà écrit au-dessus
                 if let Some(text) = kept_text(lang, save).filter(|_| save.server.is_none() || save.problem.is_some()) {
                     wrapped(ui, RichText::new(text).size(12.5).color(pal().orange));
@@ -319,6 +347,9 @@ fn report(snap: &Snapshot, lang: Lang, save: &SaveView) -> Vec<(String, String)>
     // l'état de la connexion, jamais l'hôte ni le compte
     if let Some(view) = &save.server {
         add("source.server", server::headline(lang, view));
+    }
+    if let Some(text) = origin_text(lang, save) {
+        add("source.diag_origin", text);
     }
     if let Some(p) = &save.problem {
         add("source.diag_problem", p.text(lang));

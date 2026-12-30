@@ -644,7 +644,8 @@ mod tests {
         use crate::settings::{Protocol, Server, Source};
         let dir = out_dir();
         let ready = crate::save::tests::invented_snapshot(Some(true));
-        let states: [(&str, Protocol, ServerView); 9] = [
+        let states: [(&str, Protocol, ServerView); 10] = [
+            ("copie", Protocol::Sftp, view(Step::Following, None, true)),
             ("vide", Protocol::Sftp, ServerView::default()),
             ("mot_de_passe", Protocol::Ftp, view(Step::NeedPassword, None, false)),
             ("connexion", Protocol::Ftps, view(Step::Connecting, None, false)),
@@ -657,8 +658,12 @@ mod tests {
         ];
         for (name, protocol, server) in states {
             // une ferme est affichée quand une sauvegarde a déjà été lue
-            let shown = matches!(name, "suivie" | "coupee" | "cle_changee");
+            let shown = matches!(name, "suivie" | "coupee" | "cle_changee" | "copie");
             let mut save = if shown { SaveView::clone(ready.save.as_ref().unwrap()) } else { SaveView::default() };
+            if name == "copie" {
+                save.copy = true;
+                save.modified = Some(std::time::SystemTime::now() - std::time::Duration::from_secs(5 * 3600));
+            }
             save.server = Some(server);
             let snap = Snapshot { sections: if shown { ready.sections.clone() } else { Default::default() }, epoch: 1, save: Some(Arc::new(save.clone())) };
             assert_eq!(save.status() == Status::Ready, shown);

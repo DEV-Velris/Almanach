@@ -175,6 +175,8 @@ pub struct SaveView {
     pub farm: Option<i64>,
     /// date du fichier lu
     pub modified: Option<SystemTime>,
+    /// lu dans une copie de secours du serveur, pas dans le dossier de la partie
+    pub copy: bool,
     pub files: Vec<&'static str>,
     /// avec une ferme affichée : la dernière relecture a échoué, l'état précédent est gardé
     pub problem: Option<Problem>,
@@ -773,9 +775,28 @@ pub struct Content {
     files: Files,
     info: Info,
     modified: Option<SystemTime>,
+    /// vient d'une copie de secours du serveur
+    copy: bool,
 }
 
 impl Content {
+    /// `received` pour une copie de secours, que le serveur est peut-être en train de recopier : ce que le jeu écrit toujours doit y
+    /// être en entier, même ce dont l'affichage pourrait se passer.
+    pub fn received_copy(received: Vec<(&'static str, Vec<u8>)>, modified: Option<SystemTime>) -> Result<Self, Problem> {
+        if let Some((name, _)) = received.iter().find(|(_, bytes)| bytes.is_empty()) {
+            return Err(Problem::Unreadable(name));
+        }
+        let content = Self::received(received, modified)?;
+        for name in [VEHICLES, PLACEABLES] {
+            let text = content.files.get(name).ok_or(Problem::Missing(name))?;
+            // vide : trop gros, déjà écarté par `read_wanted`
+            if !text.is_empty() && document(text).is_none() {
+                return Err(Problem::Unreadable(name));
+            }
+        }
+        Ok(Content { copy: true, ..content })
+    }
+
     /// Les fichiers reçus d'un serveur, dans l'ordre de `WANTED`. Refusés tant que les trois indispensables ne se lisent pas : le jeu
     /// était peut-être en train d'écrire.
     pub fn received(received: Vec<(&'static str, Vec<u8>)>, modified: Option<SystemTime>) -> Result<Self, Problem> {
@@ -786,7 +807,7 @@ impl Content {
         let files = complete(files)?;
         let info = info(&files)?;
         Clock::read(parse(&files, ENVIRONMENT, "environment")?.root_element()).ok_or(Problem::Unreadable(ENVIRONMENT))?;
-        Ok(Content { files, info, modified })
+        Ok(Content { files, info, modified, copy: false })
     }
 }
 
@@ -900,7 +921,7 @@ impl Follower {
             let files = read_files(&place)?;
             let info = info(&files)?;
             let file = if place.zip { place.path } else { place.path.join(CAREER) };
-            Ok(Content { files, info, modified: std::fs::metadata(file).and_then(|m| m.modified()).ok() })
+            Ok(Content { files, info, modified: std::fs::metadata(file).and_then(|m| m.modified()).ok(), copy: false })
         });
         if observe(path) != now {
             return None; // réécrite pendant la lecture
@@ -949,7 +970,7 @@ impl Follower {
         }
         let served = (cfg.source == Source::Server).then(|| cfg.server.history_base());
         let key = farm.map(|id| format!("{}-{}-f{id}", served.as_deref().unwrap_or("sauvegarde"), content.info.id)).unwrap_or_default();
-        let modified = content.modified;
+        let (modified, copy) = (content.modified, content.copy);
         let mut g = snap.write().unwrap();
         g.sections.clear();
         if let Some(b) = built {
@@ -971,7 +992,7 @@ impl Follower {
         self.view.info = Some(content.info.clone());
         self.view.files = WANTED.into_iter().filter(|w| content.files.contains_key(w)).collect();
         self.view.farm = farm;
-        self.view.modified = modified;
+        (self.view.modified, self.view.copy) = (modified, copy);
         // seules les fiches ont changé : une relecture ratée de la sauvegarde reste signalée
         if fresh || other_farm {
             self.view.problem = None;

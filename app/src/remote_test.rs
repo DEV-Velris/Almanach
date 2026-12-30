@@ -4,7 +4,7 @@ use super::*;
 use crate::data::{Shared, Snapshot};
 use crate::history::SharedView;
 use crate::save::tests::{on_a_server, tmp};
-use crate::save::{Follower, SaveView, Status, MAX_FILE};
+use crate::save::{Follower, SaveView, Status, MAX_FILE, WANTED};
 use crate::pages::server::{stop_remembering, Edit};
 use crate::secret::{self, vault};
 use crate::settings::{Settings, Source};
@@ -25,6 +25,10 @@ struct Disk {
     files: BTreeMap<String, (Vec<u8>, u32)>,
     /// entrées de plus à la racine : (nom, est un lien)
     odd: Vec<(String, bool)>,
+    /// entrées de plus dans `savegameBackup`
+    odd_copies: Vec<(String, Kind)>,
+    /// `savegameBackup` se voit mais ne s'ouvre pas
+    no_copies: bool,
     /// tout ce que le client a demandé, sauf les mots de passe
     asked: Vec<String>,
     /// mots de passe reçus
@@ -40,6 +44,10 @@ struct Disk {
 
 type Shelf = Arc<Mutex<Disk>>;
 
+fn copy_dir(slot: u32, when: &str) -> String {
+    format!("{COPIES}/savegame{slot}_backup{when}")
+}
+
 impl Disk {
     fn put(&mut self, slot: u32, name: &str, money: f64, date: u32) {
         for (file, bytes) in on_a_server(name, money) {
@@ -47,9 +55,30 @@ impl Disk {
         }
     }
 
+    /// Une copie de secours, avec les fichiers que le jeu écrit toujours.
+    fn copy(&mut self, slot: u32, when: &str, name: &str, money: f64, date: u32) {
+        let more = [("vehicles.xml", &b"<vehicles></vehicles>"[..]), ("placeables.xml", b"<placeables></placeables>")];
+        for (file, bytes) in on_a_server(name, money).into_iter().chain(more.map(|(f, b)| (f, b.to_vec()))) {
+            self.files.insert(format!("{}/{file}", copy_dir(slot, when)), (bytes, date));
+        }
+    }
+
+    fn remove(&mut self, dir: &str) {
+        self.files.retain(|path, _| !path.starts_with(&format!("{dir}/")));
+    }
+
     /// (nom, type, taille, date)
     fn list(&self, dir: &str) -> Option<Vec<(String, Kind, u64, u32)>> {
         let dir = dir.trim_matches('/').trim_start_matches("./");
+        if dir == COPIES {
+            if self.no_copies {
+                return None;
+            }
+            let mut dirs: Vec<&str> = self.files.keys().filter_map(|k| k.strip_prefix(COPIES)?.strip_prefix('/')?.split_once('/')).map(|(d, _)| d).collect();
+            dirs.dedup();
+            let dirs: Vec<_> = dirs.into_iter().map(|d| (d.to_string(), Kind::Dir, 0, 1)).chain(self.odd_copies.iter().map(|(n, kind)| (n.clone(), *kind, 0, 1))).collect();
+            return (!dirs.is_empty()).then_some(dirs);
+        }
         if dir.is_empty() || dir == "." {
             let mut dirs: Vec<&str> = self.files.keys().filter_map(|k| k.split_once('/')).map(|(d, _)| d).collect();
             dirs.dedup();
@@ -845,6 +874,257 @@ fn a_save_being_written_is_never_shown() {
     p.until("disparue", |p| p.view().trouble == Some(Trouble::SaveGone));
     shelf.lock().unwrap().files = kept;
     p.until("revenue", |p| p.view().trouble.is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn at(seconds: u64) -> Option<SystemTime> {
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+}
+
+/// Un joueur qui suit déjà l'emplacement `slot` d'un disque lu directement.
+fn following(shelf: &Shelf, slot: u32, before: Script) -> Player {
+    let mut p = Player::with(Protocol::Sftp, "exemple", 1, fake(shelf, before));
+    p.cfg.server.slot = slot;
+    p.connect(PASSWORD);
+    p
+}
+
+const T1: &str = "2026-12-30_09-50";
+const T2: &str = "2026-12-30_10-00";
+const T3: &str = "2026-12-30_10-10";
+
+/// Par les vrais protocoles : emplacement en retard, emplacement qui n'existe que dans les copies, puis `savegameN` qui rattrape.
+#[test]
+fn copies_are_read_when_the_savegame_is_late_or_missing() {
+    let (_lock, dir) = home("copies");
+    let (config, roots) = certificate();
+    let kinds = [(Protocol::Sftp, FtpKind::default()), (Protocol::Ftp, FtpKind { facts: true, tls: None }), (Protocol::Ftp, FtpKind::default()), (Protocol::Ftps, FtpKind { facts: true, tls: Some(config) })];
+    for (protocol, kind) in kinds {
+        let shelf = shelf();
+        {
+            let mut disk = shelf.lock().unwrap();
+            disk.copy(1, T1, "Ancienne", 140.0, 2010);
+            disk.copy(1, T2, "Ancienne", 150.0, 2020);
+            disk.copy(7, T2, "Neuve", 700.0, 3000);
+        }
+        let port = if protocol == Protocol::Sftp { ssh::start(&shelf, 1, russh::MethodKind::Password) } else { start_ftp(&shelf, kind) };
+        let mut p = Player::with(protocol, "localhost", port, trusting(roots.clone()));
+        p.connect(PASSWORD);
+        if protocol == Protocol::Sftp {
+            p.accept_key();
+        }
+        p.until("choix", |p| p.view().step == Step::ChooseSave);
+        let saves: Vec<_> = p.view().saves.iter().map(|s| (s.slot, s.name.clone())).collect();
+        assert_eq!(saves, vec![(7, "Neuve".into()), (1, "Ancienne".into()), (2, "Récente".into())], "{protocol:?}");
+
+        p.cfg.server.slot = 7;
+        p.until("seulement dans les copies", |p| p.money() == Some(700.0));
+        assert!(p.save().copy && p.view().trouble.is_none(), "{protocol:?}");
+        p.cfg.server.slot = 2;
+        p.until("dossier normal", |p| p.money() == Some(200.0));
+        assert!(!p.save().copy, "{protocol:?}");
+        p.cfg.server.slot = 1;
+        p.until("la copie la plus récente", |p| p.money() == Some(150.0));
+        assert!(p.save().copy, "{protocol:?}");
+        for lang in Lang::ALL {
+            let text = crate::pages::source::origin_text(lang, &p.save()).unwrap();
+            assert!(text.contains(tr(lang, "source.nothing_newer")) && !text.contains(['{', '?']), "{text}");
+        }
+
+        // rien ne change : rien n'est téléchargé
+        p.spend(300);
+        let reads = shelf.lock().unwrap().reads();
+        p.spend(400);
+        assert_eq!(shelf.lock().unwrap().reads(), reads, "{protocol:?}");
+
+        // une copie de plus, puis le dossier rattrape la même date : à égalité, c'est lui
+        shelf.lock().unwrap().copy(1, T3, "Ancienne", 160.0, 2030);
+        p.until("nouvelle copie", |p| p.money() == Some(160.0) && p.save().copy);
+        shelf.lock().unwrap().put(1, "Ancienne", 161.0, 2030);
+        p.until("égalité", |p| p.money() == Some(161.0) && !p.save().copy);
+        let bases = std::fs::read_dir(crate::history::base_dir()).unwrap().flatten().filter(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.starts_with(&p.cfg.server.history_base()) && name.ends_with(".sqlite")
+        });
+        assert_eq!(bases.count(), 1, "une copie garde l'historique de son emplacement");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Le nom d'une copie ne décide de rien, et un serveur sain ne la télécharge jamais.
+#[test]
+fn only_the_date_of_the_file_makes_a_copy_win() {
+    let (_lock, dir) = home("copy_dates");
+    let shelf = shelf();
+    // la copie nommée à l'heure T contient la sauvegarde d'avant
+    shelf.lock().unwrap().copy(1, "2099-01-01_00-00", "Ancienne", 90.0, 990);
+    let mut p = following(&shelf, 1, Box::new(|_, _| {}));
+    p.until("serveur sain", |p| p.money() == Some(100.0));
+    let start = shelf.lock().unwrap().asked.len();
+    p.spend(600);
+    {
+        let disk = shelf.lock().unwrap();
+        assert!(!disk.asked.iter().any(|a| a.starts_with("RETR savegameBackup")), "{:?}", disk.asked);
+        // un tour : la date du dossier, la liste des copies, la date de la dernière (et une seule vérification après la lecture)
+        let later = &disk.asked[start..];
+        let looks = later.iter().filter(|a| *a == "STAT savegame1").count();
+        assert!(looks >= 2 && later.len() <= 3 * (looks + 1) + 1, "{later:?}");
+    }
+    assert!(!p.save().copy);
+
+    // le dossier prend du retard, puis une sauvegarde plus ancienne y est restaurée avec une date plus récente
+    shelf.lock().unwrap().copy(1, "2099-01-01_00-10", "Ancienne", 300.0, 1500);
+    p.until("copie en avance", |p| p.money() == Some(300.0));
+    assert_eq!((p.save().copy, p.save().modified), (true, at(1500)));
+    shelf.lock().unwrap().put(1, "Ancienne", 50.0, 1600);
+    p.until("restaurée", |p| p.money() == Some(50.0));
+    assert_eq!((p.save().copy, p.save().modified), (false, at(1600)));
+
+    // le dossier disparaît : la copie ; il revient : lui, même s'il n'était plus dans la liste
+    let mut kept = shelf.lock().unwrap().files.clone();
+    kept.retain(|path, _| path.starts_with("savegame1/"));
+    shelf.lock().unwrap().remove("savegame1");
+    p.until("dossier absent", |p| p.money() == Some(300.0) && p.save().copy);
+    shelf.lock().unwrap().files.append(&mut kept);
+    p.until("dossier revenu", |p| p.money() == Some(50.0) && !p.save().copy);
+
+    // sans date sûre, on ne sait pas dire laquelle est la plus récente
+    let entry = |modified| Entry { name: "x".into(), kind: Kind::File, size: None, modified, raw: String::new() };
+    let newer = |a, b| link::newer(&entry(a), Some(&entry(b)));
+    assert!(newer(at(2), at(1)) && !newer(at(1), at(1)) && !newer(at(1), at(2)) && !newer(None, at(1)) && !newer(at(1), None));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `savegameBackup` absent, fermé, ou qui fait couper la connexion : la partie se lit comme avant.
+#[test]
+fn unreadable_copies_change_nothing() {
+    let (_lock, dir) = home("no_copies");
+    for case in ["absent", "fermé", "coupe"] {
+        let shelf = shelf();
+        if case != "absent" {
+            shelf.lock().unwrap().copy(1, T1, "Ancienne", 500.0, 5000);
+        }
+        shelf.lock().unwrap().no_copies = case == "fermé";
+        let files = shelf.clone();
+        let remote = Remote::with(quick(), Arc::new(move |_, _, _, _, _| {
+            let disk = Fake { shelf: files.clone(), before: Arc::new(Mutex::new(Box::new(|_, _| {}))) };
+            Ok(if case == "coupe" { Box::new(Cutter(disk)) as Box<dyn Transport> } else { Box::new(disk) })
+        }));
+        let mut p = Player::with(Protocol::Sftp, "exemple", 1, remote);
+        p.cfg.server.slot = 1;
+        p.connect(PASSWORD);
+        p.until(case, |p| p.money() == Some(100.0) && p.view().trouble.is_none());
+        p.spend(400);
+        assert!(!p.save().copy && p.view().step == Step::Following, "{case} : {:?}", p.view());
+        shelf.lock().unwrap().put(1, "Ancienne", 101.0, 1100);
+        p.until(case, |p| p.money() == Some(101.0));
+        let asked = shelf.lock().unwrap().asked.iter().filter(|a| *a == "LIST savegameBackup").count();
+        assert!(case != "absent" || asked == 0);
+        assert!(case != "coupe" || asked == 2, "{asked} demandes");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Un serveur qui raccroche quand on lui demande la liste des copies.
+struct Cutter(Fake);
+
+impl Transport for Cutter {
+    fn list(&mut self, dir: &str) -> Reply<Vec<Entry>> {
+        let found = self.0.list(dir);
+        if dir == COPIES { Err(Fault::Lost) } else { found }
+    }
+    fn stamp(&mut self, dir: &str, name: &str) -> Reply<Option<Entry>> {
+        self.0.stamp(dir, name)
+    }
+    fn read(&mut self, dir: &str, file: &Entry, max: u64) -> Reply<Vec<u8>> {
+        self.0.read(dir, file, max)
+    }
+}
+
+/// Une copie incomplète, coupée ou supprimée pendant la lecture n'est jamais montrée ; la précédente, ou ce qui est affiché, reste.
+#[test]
+fn a_copy_being_written_or_deleted_is_never_shown() {
+    let (_lock, dir) = home("copy_writing");
+    let shelf = shelf();
+    shelf.lock().unwrap().copy(1, T1, "Ancienne", 110.0, 1100);
+    shelf.lock().unwrap().copy(1, T2, "Ancienne", 120.0, 1200);
+    // la copie T2 disparaît au milieu de sa lecture
+    let gone = copy_dir(1, T2);
+    let deleting = move |disk: &mut Disk, what: &str| {
+        if what == format!("RETR {gone}/farms.xml") {
+            disk.remove(&gone);
+        }
+    };
+    let mut p = following(&shelf, 1, Box::new(deleting));
+    p.until("la copie d'avant", |p| p.money().is_some());
+    assert_eq!((p.money(), p.save().copy), (Some(110.0), true));
+
+    // la suivante arrive fichier par fichier : rien n'en est montré avant la fin
+    let mut whole = Disk::default();
+    whole.copy(1, T3, "Ancienne", 130.0, 1300);
+    let path = |file: &str| format!("{}/{file}", copy_dir(1, T3));
+    let cut = |bytes: &[u8]| bytes[..bytes.len() / 2].to_vec();
+    let order = ["careerSavegame.xml", "environment.xml", "farmland.xml", "farms.xml", "fields.xml", "placeables.xml", "vehicles.xml"];
+    for file in order {
+        let (bytes, date) = whole.files[&path(file)].clone();
+        for part in [Vec::new(), cut(&bytes), bytes] {
+            assert_eq!(p.money(), Some(110.0), "avant {file}");
+            shelf.lock().unwrap().files.insert(path(file), (part, date));
+            p.spend(150);
+        }
+    }
+    p.until("copie complète", |p| p.money() == Some(130.0) && p.view().trouble.is_none());
+
+    // toutes les copies s'abîment : pas de retour au vieux dossier, et pas de téléchargements en boucle
+    {
+        let mut disk = shelf.lock().unwrap();
+        disk.remove(&copy_dir(1, T1));
+        disk.files.insert(path("farms.xml"), (b"<farms>".to_vec(), 1301));
+        disk.files.get_mut(&path("careerSavegame.xml")).unwrap().1 = 1301;
+    }
+    p.until("abîmée", |p| matches!(p.view().trouble, Some(Trouble::Save(_))));
+    let reads = shelf.lock().unwrap().reads();
+    p.spend(500);
+    assert_eq!((p.money(), p.save().modified), (Some(130.0), at(1300)));
+    let more = shelf.lock().unwrap().reads() - reads;
+    assert!(more <= 3 * WANTED.len(), "{more} lectures");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn names_of_copies_are_exact() {
+    assert_eq!(copy_of("savegame3_backup2026-12-30_10-00"), Some(3));
+    let traps = [
+        "savegame3_backupLatest.txt", "savegame3_backup", "savegame03_backup2026-12-30_10-00", "savegame0_backup2026-12-30_10-00", "savegame3_backup2026-12-30_10-00/..",
+        "savegame3_backup2026-12-30_10-00 ", "savegame3_backup2026-13-30_10-00", "savegame3_backup2026-12-30_24-00", "savegame3_backup2026-12-30_10:00", "savegame3_backup+026-12-30_10-00",
+        "savegame3_backup２026-12-30_10", "../savegame3_backup2026-12-30_10-00", "savegame3_backup2026-12-30_10-00_backup2026-12-30_10-00", "Savegame3_backup2026-12-30_10-00",
+    ];
+    assert!(traps.iter().all(|t| copy_of(t).is_none()), "{:?}", traps.iter().find(|t| copy_of(t).is_some()));
+    let server = |folder: &str| Server { folder: folder.into(), ..Default::default() };
+    assert_eq!((server("").inside(COPIES), server("/").inside(COPIES), server("/p").inside(COPIES)), ("savegameBackup".into(), "/savegameBackup".into(), "/p/savegameBackup".into()));
+
+    // un lien, un fichier ou un nom piégé n'est jamais suivi ; `savegameBackup` lui-même peut être un lien
+    let (_lock, dir) = home("copy_names");
+    let shelf = shelf();
+    shelf.lock().unwrap().copy(4, T1, "Vraie", 400.0, 4000);
+    shelf.lock().unwrap().odd_copies = traps.iter().map(|t| (t.to_string(), Kind::Dir)).chain([(format!("savegame5_backup{T1}"), Kind::Other), (format!("savegame6_backup{T1}"), Kind::File)]).collect();
+    let ports = [(Protocol::Sftp, ssh::start(&shelf, 1, russh::MethodKind::Password)), (Protocol::Ftp, start_ftp(&shelf, FtpKind { facts: true, tls: None }))];
+    for (protocol, port) in ports {
+        let mut p = Player::new(protocol, "127.0.0.1", port);
+        p.connect(PASSWORD);
+        if protocol == Protocol::Sftp {
+            p.accept_key();
+        }
+        p.until("choix", |p| p.view().step == Step::ChooseSave);
+        assert_eq!(p.view().saves.iter().map(|s| s.slot).collect::<Vec<_>>(), vec![4, 2, 1], "{protocol:?}");
+        let disk = shelf.lock().unwrap();
+        assert!(!disk.asked.iter().any(|a| a.contains("..") || a.contains("savegame3") || a.contains("savegame5") || a.contains("savegame6")), "{:?}", disk.asked);
+    }
+    let linked = self::shelf();
+    linked.lock().unwrap().odd = vec![(COPIES.into(), true)];
+    let mut p = following(&linked, 1, Box::new(|_, _| {}));
+    p.until("lien", |p| p.money() == Some(100.0));
+    assert!(!linked.lock().unwrap().asked.iter().any(|a| a.contains(COPIES)));
     let _ = std::fs::remove_dir_all(dir);
 }
 
